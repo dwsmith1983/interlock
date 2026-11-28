@@ -166,4 +166,15 @@ code path first and assert the exact values it produces.
   rerun's window alerts it again. Not run: late data over the budget, the
   request-side check, and a spent budget on a date whose last run failed.
   Unit tests cover these.
+- Part of the dry-run SLA projection. `TestScenarioDryRunRelativeSLA`
+  projects a relative SLA (`maxDuration` 2h) for a dry run whose rules pass
+  on the first trigger write (`met`, the recorded first sensor arrival equal
+  to the trigger time) and one whose second rule's sensor arrives 3h later
+  (`breach`), checks that the arrival is in `dry-run-first-sensor-arrival#`
+  and not the live row, and checks the `deadline`, `marginSeconds` and
+  `sensorArrivalAt` of `DRY_RUN_SLA_PROJECTION` and the verdict in
+  `DRY_RUN_COMPLETED`. Not run: a `deadline` projection, both SLAs set, an
+  hourly date, a write after the cutoff or a failed write (trigger time
+  used), a failed read or an unparsable arrival (`n/a`), and a watchdog pass
+  after the switch to live (no relative SLA alert). Unit tests cover these.
 - Slack delivery. The dispatcher's queue mapping is off in e2e.

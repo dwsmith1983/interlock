@@ -6,6 +6,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
+	ddbtypes "github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
+
 	"github.com/dwsmith1983/interlock/pkg/types"
 )
 
@@ -52,4 +56,119 @@ func TestScenarioRelativeSLAWarning(t *testing.T) {
 
 	waitAlerts(t, id, alert{id, date, warning}, alert{id, date, breach})
 	assertLaunches(t, id, 0)
+}
+
+// A dry-run pipeline with a relative SLA (maxDuration 2h, expectedDuration
+// 30m) records the first sensor arrival when the trigger condition first
+// matches, as the live path does but in its own dry-run-first-sensor-arrival
+// row, never the live first-sensor-arrival one, and projects the trigger time plus 30m
+// against that arrival plus 2h. When the rules pass on the first write the
+// arrival is the trigger time: met with 90m margin. When a second rule's
+// sensor ("upstream") is written only 3h later, the rules pass on the next
+// trigger write and the breach (arrival plus 2h) is already past: breach by
+// about 90m. The dry run starts nothing.
+func TestScenarioDryRunRelativeSLA(t *testing.T) {
+	start, date := startDay(t)
+	would, proj, done := string(types.EventDryRunWouldTrigger), string(types.EventDryRunSLAProjection), string(types.EventDryRunCompleted)
+	for _, tc := range []struct {
+		id         string
+		rulesLater bool
+		status     string
+	}{
+		{"dry-run-relative", false, "met"},
+		{"dry-run-relative-late-rules", true, "breach"},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			cfg := scenarioConfig(tc.id)
+			cfg.DryRun = true
+			cfg.SLA = &types.SLAConfig{MaxDuration: "2h", ExpectedDuration: "30m"}
+			if tc.rulesLater {
+				cfg.Validation.Rules = append(cfg.Validation.Rules, types.ValidationRule{Key: "upstream", Check: types.CheckExists})
+			}
+			putConfig(t, cfg)
+
+			writeReady(t, tc.id, date)
+			if tc.rulesLater {
+				waitFor(t, deliverTimeout, tc.id+" first sensor arrival", func() bool { return arrivalAt(t, tc.id, dryRunArrival+date) != "" })
+				advanceTo(t, start.Add(3*time.Hour))
+				writeSensor(t, tc.id, "upstream", map[string]interface{}{"status": "ready"})
+				// A changed item, so the stream carries the second write.
+				writeSensor(t, tc.id, scenarioSensor, map[string]interface{}{"status": "ready", "date": date, "attempt": 2})
+			}
+			waitEvents(t, tc.id, date, map[string]int{would: 1, proj: 1, done: 1})
+
+			details := map[string]map[string]any{}
+			for _, e := range events(t, tc.id) {
+				details[e.Type] = e.Detail
+			}
+			triggered, _ := details[proj]["triggeredAt"].(string)
+			triggeredAt, err := time.Parse(time.RFC3339, triggered)
+			if err != nil {
+				t.Fatalf("parse %s triggeredAt %q: %v", proj, triggered, err)
+			}
+			arrival := arrivalAt(t, tc.id, dryRunArrival+date)
+			if live := arrivalAt(t, tc.id, "first-sensor-arrival#"+date); live != "" {
+				t.Errorf("live first-sensor-arrival = %q, want none", live)
+			}
+			if !tc.rulesLater && arrival != triggered {
+				t.Errorf("first sensor arrival = %q, want the trigger time %q", arrival, triggered)
+			}
+			arrivedAt, err := time.Parse(time.RFC3339, arrival)
+			if err != nil {
+				t.Fatalf("parse arrival %q: %v", arrival, err)
+			}
+			breachAt := arrivedAt.Add(2 * time.Hour).Format(time.RFC3339)
+			wantMargin := arrivedAt.Add(2 * time.Hour).Sub(triggeredAt.Add(30 * time.Minute)).Seconds()
+			if got := details[proj]["marginSeconds"]; got != wantMargin {
+				t.Errorf("%s marginSeconds = %v, want %v", proj, got, wantMargin)
+			}
+			for key, want := range map[string]string{"status": tc.status, "deadline": breachAt, "sensorArrivalAt": arrival, "maxDuration": "2h"} {
+				if got := details[proj][key]; got != want {
+					t.Errorf("%s %s = %v, want %s", proj, key, got, want)
+				}
+			}
+			if got := details[done]["slaStatus"]; got != tc.status {
+				t.Errorf("%s slaStatus = %v, want %s", done, got, tc.status)
+			}
+			if got := details[done]["deadline"]; got != breachAt {
+				t.Errorf("%s deadline = %v, want %s", done, got, breachAt)
+			}
+
+			waitAlerts(t, tc.id, alert{tc.id, date, would}, alert{tc.id, date, proj}, alert{tc.id, date, done})
+			assertLaunches(t, tc.id, 0)
+			assertTriggerStatus(t, tc.id, date, "")
+		})
+	}
+}
+
+// dryRunArrival prefixes the row a dry run records a date's first sensor
+// arrival in.
+const dryRunArrival = "dry-run-first-sensor-arrival#"
+
+// arrivalAt is the arrivedAt of the pipeline's sensor row key, "" when there
+// is none.
+func arrivalAt(t *testing.T, pipeline, key string) string {
+	t.Helper()
+	ctx, cancel := callCtx()
+	defer cancel()
+	out, err := ddb.GetItem(ctx, &dynamodb.GetItemInput{
+		TableName:      aws.String(controlTable),
+		ConsistentRead: aws.Bool(true),
+		Key: map[string]ddbtypes.AttributeValue{
+			"PK": &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK(pipeline)},
+			"SK": &ddbtypes.AttributeValueMemberS{Value: types.SensorSK(key)},
+		},
+	})
+	if err != nil {
+		t.Fatalf("get %s for %s: %v", key, pipeline, err)
+	}
+	data, _ := out.Item["data"].(*ddbtypes.AttributeValueMemberM)
+	if data == nil {
+		return ""
+	}
+	at, _ := data.Value["arrivedAt"].(*ddbtypes.AttributeValueMemberS)
+	if at == nil {
+		return ""
+	}
+	return at.Value
 }
