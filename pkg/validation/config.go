@@ -178,13 +178,17 @@ func ValidatePipelineConfig(cfg *types.PipelineConfig) []string {
 	// Relative SLA (maxDuration) validation.
 	if cfg.SLA != nil && cfg.SLA.MaxDuration != "" {
 		d, err := time.ParseDuration(cfg.SLA.MaxDuration)
-		if err != nil {
+		switch {
+		case err != nil:
 			errs = append(errs, fmt.Sprintf("sla.maxDuration invalid Go duration %q", cfg.SLA.MaxDuration))
-		} else if d > 24*time.Hour {
+		case d <= 0:
+			errs = append(errs, fmt.Sprintf("sla.maxDuration must be positive (%s)", cfg.SLA.MaxDuration))
+		case d > 24*time.Hour:
 			errs = append(errs, fmt.Sprintf("sla.maxDuration exceeds 24h (%s)", cfg.SLA.MaxDuration))
 		}
-		// expectedDuration is the warning offset before the relative breach.
-		if exp := cfg.SLA.ExpectedDuration; err == nil && exp != "" {
+		// expectedDuration is the warning offset before the relative breach;
+		// it is compared only with a maxDuration that is itself positive.
+		if exp := cfg.SLA.ExpectedDuration; err == nil && d > 0 && exp != "" {
 			if e, perr := time.ParseDuration(exp); perr != nil {
 				errs = append(errs, fmt.Sprintf("sla.expectedDuration invalid Go duration %q", exp))
 			} else if e <= 0 || e >= d {

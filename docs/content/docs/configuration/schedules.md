@@ -199,7 +199,7 @@ sla:
 | `deadline` | string | `HH:MM` (two-digit hour, `00:00` to `23:59`) for daily execution dates, `:MM` (two-digit minute) for hourly ones -- all validation rules must pass and the job must complete by this time. Any other form rejects the config as `CONFIG_INVALID` |
 | `deadlineDayOffset` | int | Days after the execution date on which a daily `HH:MM` deadline falls, 0 to 7. Default 0 (the same day) |
 | `expectedDuration` | duration | Expected time for the job to complete; the warning fires this long before the breach. Required with `deadline`, and must be a positive Go duration (`30m`, `1h30m`). With `maxDuration` it must be positive and below `maxDuration`. A relative SLA with no `expectedDuration` warns at 75% of `maxDuration` |
-| `maxDuration` | duration | Relative SLA: the time budget from the first sensor arrival, at most `24h` |
+| `maxDuration` | duration | Relative SLA: the time budget from the first sensor arrival, a positive Go duration of at most `24h`; zero or negative rejects the config as `CONFIG_INVALID` |
 | `timezone` | string | IANA time zone name (for example `America/New_York`) for `deadline`. Empty means `UTC`. An unknown name, or `Local`, rejects the config as `CONFIG_INVALID` |
 | `critical` | bool | Accepted and passed into the state machine input; nothing reads it |
 

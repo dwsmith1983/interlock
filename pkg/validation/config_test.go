@@ -255,6 +255,45 @@ func TestValidatePipelineConfig(t *testing.T) {
 			wantSubstr: "sla.maxDuration invalid Go duration",
 		},
 		{
+			name: "maxDuration zero",
+			cfg: types.PipelineConfig{
+				SLA: &types.SLAConfig{MaxDuration: "0s"},
+			},
+			wantCount:  1,
+			wantSubstr: "sla.maxDuration must be positive (0s)",
+		},
+		{
+			name: "maxDuration negative",
+			cfg: types.PipelineConfig{
+				SLA: &types.SLAConfig{MaxDuration: "-1h"},
+			},
+			wantCount:  1,
+			wantSubstr: "sla.maxDuration must be positive (-1h)",
+		},
+		{
+			name: "maxDuration zero with expectedDuration",
+			cfg: types.PipelineConfig{
+				SLA: &types.SLAConfig{MaxDuration: "0s", ExpectedDuration: "30m"},
+			},
+			wantCount:  1,
+			wantSubstr: "sla.maxDuration must be positive (0s)",
+		},
+		{
+			name: "maxDuration negative with expectedDuration",
+			cfg: types.PipelineConfig{
+				SLA: &types.SLAConfig{MaxDuration: "-1h", ExpectedDuration: "30m"},
+			},
+			wantCount:  1,
+			wantSubstr: "sla.maxDuration must be positive (-1h)",
+		},
+		{
+			name: "maxDuration one second",
+			cfg: types.PipelineConfig{
+				SLA: &types.SLAConfig{MaxDuration: "1s"},
+			},
+			wantCount: 0,
+		},
+		{
 			name: "maxDuration and deadline coexist",
 			cfg: types.PipelineConfig{
 				SLA: &types.SLAConfig{Deadline: "08:00", ExpectedDuration: "30m", MaxDuration: "2h"},
