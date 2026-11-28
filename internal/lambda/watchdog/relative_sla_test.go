@@ -38,6 +38,7 @@ func TestRelativeSLA(t *testing.T) {
 		trigger     string
 		jobRow      string // event of a job row for slaTestDate
 		noArrival   bool
+		dryRunRow   bool   // a dry-run-first-sensor-arrival row at 10:00, as a dry run before the switch to live leaves
 		arrivedAt   string // "" means 2026-03-10T10:00:00Z
 		dryRun      bool
 		failPublish bool
@@ -72,6 +73,7 @@ func TestRelativeSLA(t *testing.T) {
 		{name: "arrival the day before, not yet warned", expected: "30m", arrivedAt: "2026-03-10T23:00:00Z",
 			now: time.Date(2026, 3, 11, 0, 29, 59, 0, time.UTC)},
 		{name: "dry run", expected: "30m", dryRun: true, now: at(12, 10, 0)},
+		{name: "dry-run arrival only, after the switch to live", expected: "30m", noArrival: true, dryRunRow: true, now: at(12, 10, 0)},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -88,6 +90,12 @@ func TestRelativeSLA(t *testing.T) {
 				if err := d.Store.WriteSensor(ctx, "p", "first-sensor-arrival#"+slaTestDate,
 					map[string]interface{}{"arrivedAt": cmp.Or(tt.arrivedAt, "2026-03-10T10:00:00Z")}); err != nil {
 					t.Fatalf("write arrival: %v", err)
+				}
+			}
+			if tt.dryRunRow {
+				if err := d.Store.WriteSensor(ctx, "p", "dry-run-first-sensor-arrival#"+slaTestDate,
+					map[string]interface{}{"arrivedAt": "2026-03-10T10:00:00Z"}); err != nil {
+					t.Fatalf("write dry-run arrival: %v", err)
 				}
 			}
 			for _, key := range tt.markers {

@@ -3,6 +3,7 @@ package stream
 import (
 	"cmp"
 	"context"
+	"errors"
 	"maps"
 	"reflect"
 	"slices"
@@ -180,7 +181,12 @@ func seedDryRunMarker(mem *storetest.Mem, date, triggeredAt string) {
 // capture, late data) and records a DRY_RUN# marker, but never starts a run
 // or writes a TRIGGER or job row. The "upstream" sensor is ready and the
 // "audit-result" sensor holds sensor_count 500. Now is 2026-03-11T01:15:00Z
-// unless a row says otherwise.
+// unless a row says otherwise. When the trigger condition matches on a date
+// with no marker, before the cutoff, the dry run records the first sensor
+// arrival in its own dry-run-first-sensor-arrival row, before the rules are
+// evaluated, unless one is stored; it never writes the live
+// first-sensor-arrival row. A relative SLA (sla.maxDuration 2h) starts at the
+// recorded arrival, or at the trigger time when none is stored.
 func TestStreamDryRunTrigger(t *testing.T) {
 	const date, at = "2026-03-11", "2026-03-11T01:15:00Z"
 	wouldTrigger := dryRunEvent(types.EventDryRunWouldTrigger, map[string]interface{}{"triggeredAt": at, "rulesEvaluated": 1.0})
@@ -198,6 +204,30 @@ func TestStreamDryRunTrigger(t *testing.T) {
 				"slaStatus": status, "estimatedCompletion": estimated, "deadline": deadline}),
 		}
 	}
+	relSLA := func(deadline string) func(*types.PipelineConfig) {
+		return func(c *types.PipelineConfig) {
+			c.SLA = &types.SLAConfig{Deadline: deadline, MaxDuration: "2h", ExpectedDuration: "30m"}
+		}
+	}
+	// relProjection is projection for a relative SLA that started at arrival.
+	relProjection := func(triggeredAt, estimated, arrival, deadline string, margin float64, status string) []publishedEvent {
+		return []publishedEvent{
+			dryRunEvent(types.EventDryRunWouldTrigger, map[string]interface{}{"triggeredAt": triggeredAt, "rulesEvaluated": 1.0}),
+			dryRunEvent(types.EventDryRunSLAProjection, map[string]interface{}{"triggeredAt": triggeredAt,
+				"estimatedCompletion": estimated, "expectedDuration": "30m", "maxDuration": "2h",
+				"sensorArrivalAt": arrival, "deadline": deadline, "marginSeconds": margin, "status": status}),
+			dryRunEvent(types.EventDryRunCompleted, map[string]interface{}{"triggeredAt": triggeredAt,
+				"slaStatus": status, "estimatedCompletion": estimated, "deadline": deadline}),
+		}
+	}
+	// relNoVerdict is projection for a relative SLA whose breach time cannot
+	// be computed.
+	relNoVerdict := []publishedEvent{wouldTrigger,
+		dryRunEvent(types.EventDryRunSLAProjection, map[string]interface{}{"triggeredAt": at,
+			"estimatedCompletion": "2026-03-11T01:45:00Z", "expectedDuration": "30m", "maxDuration": "2h", "status": "n/a"}),
+		dryRunEvent(types.EventDryRunCompleted, map[string]interface{}{"triggeredAt": at,
+			"slaStatus": "n/a", "estimatedCompletion": "2026-03-11T01:45:00Z"}),
+	}
 	// noVerdict is projection for a run date the deadline does not fit.
 	noVerdict := []publishedEvent{wouldTrigger,
 		dryRunEvent(types.EventDryRunSLAProjection, map[string]interface{}{"triggeredAt": at,
@@ -211,6 +241,11 @@ func TestStreamDryRunTrigger(t *testing.T) {
 		now          string // empty means 2026-03-11T01:15:00Z
 		marker       string // a seeded DRY_RUN# marker's triggeredAt; empty means none
 		lostRace     bool   // the marker read misses the seeded marker, as when another write lands first
+		arrival      string // a stored first sensor arrival's arrivedAt; empty means none
+		arrivalFails bool   // reading the first sensor arrival fails
+		writeFails   bool   // recording the first sensor arrival fails
+		pastCutoff   bool   // the cutoff (01:00) has passed, so no arrival is recorded
+		firstMatch   string // the trigger sensor first matched then, before the stored "upstream" sensor (the rule's key) existed
 		tweak        func(*types.PipelineConfig)
 		wantEvents   []publishedEvent
 		wantMarker   string // the marker's triggeredAt afterwards; empty means none
@@ -239,6 +274,34 @@ func TestStreamDryRunTrigger(t *testing.T) {
 			wantEvents: projection(at, "2026-03-11T01:45:00Z", "2026-03-12T08:00:00Z", 108900, "met")},
 		{name: "hourly SLA deadline, daily date", tweak: sla(":30", 0), wantMarker: at, wantEvents: noVerdict},
 		{name: "daily SLA deadline, hourly date", hour: "00", tweak: sla("08:00", 0), wantMarker: at, wantEvents: noVerdict},
+		{name: "relative SLA met, arrival at the trigger", tweak: relSLA(""), wantMarker: at,
+			wantEvents: relProjection(at, "2026-03-11T01:45:00Z", at, "2026-03-11T03:15:00Z", 5400, "met")},
+		{name: "relative SLA met, earlier arrival kept", arrival: "2026-03-11T00:15:00Z", tweak: relSLA(""), wantMarker: at,
+			wantEvents: relProjection(at, "2026-03-11T01:45:00Z", "2026-03-11T00:15:00Z", "2026-03-11T02:15:00Z", 1800, "met")},
+		{name: "relative SLA breach, earlier arrival kept", arrival: "2026-03-10T23:00:00Z", tweak: relSLA(""), wantMarker: at,
+			wantEvents: relProjection(at, "2026-03-11T01:45:00Z", "2026-03-10T23:00:00Z", "2026-03-11T01:00:00Z", -2700, "breach")},
+		{name: "relative SLA, hourly date", hour: "00", arrival: "2026-03-11T00:15:00Z", tweak: relSLA(""), wantMarker: at,
+			wantEvents: relProjection(at, "2026-03-11T01:45:00Z", "2026-03-11T00:15:00Z", "2026-03-11T02:15:00Z", 1800, "met")},
+		{name: "both SLAs, relative breach earlier", tweak: relSLA("08:00"), wantMarker: at,
+			wantEvents: relProjection(at, "2026-03-11T01:45:00Z", at, "2026-03-11T03:15:00Z", 5400, "met")},
+		{name: "both SLAs, deadline earlier", tweak: relSLA("02:00"), wantMarker: at,
+			wantEvents: relProjection(at, "2026-03-11T01:45:00Z", at, "2026-03-11T02:00:00Z", 900, "met")},
+		{name: "both SLAs, daily deadline, hourly date", hour: "00", tweak: relSLA("08:00"), wantMarker: at,
+			wantEvents: relProjection(at, "2026-03-11T01:45:00Z", at, "2026-03-11T03:15:00Z", 5400, "met")},
+		{name: "relative SLA breach, rules pass 3h after the trigger sensor", firstMatch: at, now: "2026-03-11T04:15:00Z",
+			tweak: relSLA(""), wantMarker: "2026-03-11T04:15:00Z",
+			wantEvents: relProjection("2026-03-11T04:15:00Z", "2026-03-11T04:45:00Z", at, "2026-03-11T03:15:00Z", -5400, "breach")},
+		{name: "relative SLA, arrival write fails, trigger time used", writeFails: true, tweak: relSLA(""), wantMarker: at,
+			wantEvents: relProjection(at, "2026-03-11T01:45:00Z", at, "2026-03-11T03:15:00Z", 5400, "met")},
+		{name: "relative SLA, past the cutoff, trigger time used", pastCutoff: true, wantMarker: at,
+			tweak: func(c *types.PipelineConfig) {
+				relSLA("")(c)
+				c.Schedule.Trigger.Cutoff, c.Schedule.Trigger.CutoffDayOffset = "01:00", 0
+			},
+			wantEvents: relProjection(at, "2026-03-11T01:45:00Z", at, "2026-03-11T03:15:00Z", 5400, "met")},
+		{name: "relative SLA, arrival read fails", arrivalFails: true, tweak: relSLA(""), wantMarker: at, wantEvents: relNoVerdict},
+		{name: "both SLAs, arrival read fails", arrivalFails: true, tweak: relSLA("08:00"), wantMarker: at, wantEvents: relNoVerdict},
+		{name: "relative SLA, recorded arrival not a time", arrival: "yesterday", tweak: relSLA(""), wantMarker: at, wantEvents: relNoVerdict},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -261,7 +324,11 @@ func TestStreamDryRunTrigger(t *testing.T) {
 			}
 			d, mem, sfnFake, eb := jobWorld(t, cfg)
 			ctx := context.Background()
-			for key, data := range map[string]map[string]interface{}{"upstream": {"status": "ready"}, "audit-result": {"sensor_count": 500}} {
+			seeded := map[string]map[string]interface{}{"upstream": {"status": "ready"}, "audit-result": {"sensor_count": 500}}
+			if tt.firstMatch != "" {
+				delete(seeded, "upstream")
+			}
+			for key, data := range seeded {
 				if err := d.Store.WriteSensor(ctx, "p", key, data); err != nil {
 					t.Fatal(err)
 				}
@@ -269,18 +336,52 @@ func TestStreamDryRunTrigger(t *testing.T) {
 			if tt.marker != "" {
 				seedDryRunMarker(mem, runDate, tt.marker)
 			}
-			if tt.lostRace {
-				fake := d.Store.Client.(*storetest.FakeDynamo)
-				get := fake.GetItemFn
-				fake.GetItemFn = func(ctx context.Context, in *dynamodb.GetItemInput) (*dynamodb.GetItemOutput, error) {
-					if in.Key["SK"].(*ddbtypes.AttributeValueMemberS).Value == types.DryRunSK("stream", runDate) {
+			arrivalKey := "dry-run-first-sensor-arrival#" + runDate
+			var wantArrival map[string]interface{}
+			if tt.arrival != "" {
+				wantArrival = map[string]interface{}{"arrivedAt": tt.arrival}
+				if err := d.Store.WriteSensor(ctx, "p", arrivalKey, wantArrival); err != nil {
+					t.Fatal(err)
+				}
+			} else if !tt.writeFails && !tt.pastCutoff && (tt.marker == "" || tt.lostRace) {
+				wantArrival = map[string]interface{}{"arrivedAt": cmp.Or(tt.firstMatch, tt.now, at)}
+			}
+			fake := d.Store.Client.(*storetest.FakeDynamo)
+			get := fake.GetItemFn
+			fake.GetItemFn = func(ctx context.Context, in *dynamodb.GetItemInput) (*dynamodb.GetItemOutput, error) {
+				switch in.Key["SK"].(*ddbtypes.AttributeValueMemberS).Value {
+				case types.DryRunSK("stream", runDate):
+					if tt.lostRace {
 						return &dynamodb.GetItemOutput{}, nil
 					}
-					return get(ctx, in)
+				case types.SensorSK(arrivalKey):
+					if tt.arrivalFails {
+						return nil, errors.New("read failed")
+					}
 				}
+				return get(ctx, in)
 			}
-			now := mustTime(t, cmp.Or(tt.now, at))
+			put := fake.PutItemFn
+			fake.PutItemFn = func(ctx context.Context, in *dynamodb.PutItemInput) (*dynamodb.PutItemOutput, error) {
+				if tt.writeFails && in.Item["SK"].(*ddbtypes.AttributeValueMemberS).Value == types.SensorSK(arrivalKey) {
+					return nil, errors.New("write failed")
+				}
+				return put(ctx, in)
+			}
+			now := mustTime(t, cmp.Or(tt.firstMatch, tt.now, at))
 			d.NowFunc = func() time.Time { return now }
+			if tt.firstMatch != "" {
+				if err := handleRecord(ctx, d, sensorRecordWith("upstream", sensor)); err != nil {
+					t.Fatalf("first handleRecord: %v", err)
+				}
+				if len(eb.events) != 0 {
+					t.Fatalf("events before the rules pass = %+v, want none", eb.events)
+				}
+				if err := d.Store.WriteSensor(ctx, "p", "upstream", map[string]interface{}{"status": "ready"}); err != nil {
+					t.Fatal(err)
+				}
+				now = mustTime(t, cmp.Or(tt.now, at))
+			}
 
 			if err := handleRecord(ctx, d, sensorRecordWith("upstream", sensor)); err != nil {
 				t.Fatalf("handleRecord: %v", err)
@@ -299,10 +400,63 @@ func TestStreamDryRunTrigger(t *testing.T) {
 			if !reflect.DeepEqual(baseline, tt.wantBaseline) {
 				t.Errorf("baseline = %v, want %v", baseline, tt.wantBaseline)
 			}
+			fake.GetItemFn, fake.PutItemFn = get, put
+			arrival, err := d.Store.GetSensorData(ctx, "p", arrivalKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(arrival, wantArrival) {
+				t.Errorf("first sensor arrival = %v, want %v", arrival, wantArrival)
+			}
+			if live := mem.Get("control", types.PipelinePK("p"), types.SensorSK("first-sensor-arrival#"+runDate)); live != nil {
+				t.Errorf("live first-sensor-arrival row = %v, want none", live)
+			}
 			trigger := mem.Get("control", types.PipelinePK("p"), types.TriggerSK("stream", runDate))
 			if sfnFake.calls != 0 || trigger != nil || len(jobEvents(mem)) != 0 {
 				t.Errorf("StartExecution calls %d, trigger row %v, job rows %v; want 0, none and none",
 					sfnFake.calls, trigger, jobEvents(mem))
+			}
+		})
+	}
+}
+
+// TestStreamDryRunTriggerNoSLABreachTime: with no breach time the SLA
+// projection is "n/a", not "met": an sla block with expectedDuration but
+// neither deadline nor maxDuration, or a deadline whose breach cannot be
+// computed. Validation rejects both, so only a config read without validation
+// has one, and the handler is called directly.
+func TestStreamDryRunTriggerNoSLABreachTime(t *testing.T) {
+	const date, at = "2026-03-11", "2026-03-11T01:15:00Z"
+	for name, sla := range map[string]*types.SLAConfig{
+		"neither deadline nor maxDuration": {ExpectedDuration: "30m"},
+		"deadline in an unknown timezone":  {Deadline: "08:00", ExpectedDuration: "30m", Timezone: "Nowhere/Unknown"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := types.PipelineConfig{
+				Pipeline:   types.PipelineIdentity{ID: "p"},
+				DryRun:     true,
+				Validation: types.ValidationConfig{Trigger: "ALL", Rules: []types.ValidationRule{{Key: "upstream", Check: types.CheckExists}}},
+				SLA:        sla,
+			}
+			d, _, _, eb := jobWorld(t, cfg)
+			ctx := context.Background()
+			if err := d.Store.WriteSensor(ctx, "p", "upstream", map[string]interface{}{"status": "ready"}); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := handleDryRunTrigger(ctx, d, &cfg, "p", "stream", date, mustTime(t, at)); err != nil {
+				t.Fatalf("handleDryRunTrigger: %v", err)
+			}
+
+			want := []publishedEvent{
+				dryRunEvent(types.EventDryRunWouldTrigger, map[string]interface{}{"triggeredAt": at, "rulesEvaluated": 1.0}),
+				dryRunEvent(types.EventDryRunSLAProjection, map[string]interface{}{"triggeredAt": at,
+					"estimatedCompletion": "2026-03-11T01:45:00Z", "expectedDuration": "30m", "status": "n/a"}),
+				dryRunEvent(types.EventDryRunCompleted, map[string]interface{}{"triggeredAt": at,
+					"slaStatus": "n/a", "estimatedCompletion": "2026-03-11T01:45:00Z"}),
+			}
+			if !sameEvents(eb.events, want) {
+				t.Errorf("events = %+v, want %+v", eb.events, want)
 			}
 		})
 	}

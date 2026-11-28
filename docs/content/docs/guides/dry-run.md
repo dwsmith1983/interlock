@@ -68,7 +68,8 @@ Trigger sensor write → stream-router
   → Trigger condition fails: no action
   → Current day excluded by the calendar: publish PIPELINE_EXCLUDED
   → DRY_RUN# marker for the date exists: publish DRY_RUN_LATE_DATA
-  → Otherwise evaluate the validation rules once
+  → Otherwise record the date's first sensor arrival (dry-run-first-sensor-arrival#<date>), unless one is recorded or the cutoff has passed
+  → Evaluate the validation rules once
      → Rules fail: no action (the next trigger sensor write tries again)
      → Rules pass:
         → Write the DRY_RUN# marker (7-day TTL)
@@ -121,16 +122,24 @@ Route events to CloudWatch Logs, SNS, or an SQS queue for analysis. The `DRY_RUN
 
 ## SLA Projection
 
-When `sla.expectedDuration` is set, Interlock publishes a projection at the moment the validation rules pass. With `sla.deadline` it compares the projected completion with the deadline, using the same SLA calculation as production monitoring, including `sla.deadlineDayOffset`. A relative SLA (`sla.maxDuration`) is not projected: with `expectedDuration` and no `deadline` the status is `met`, with no `deadline` or `marginSeconds`. Without `expectedDuration` no projection is published, and `DRY_RUN_COMPLETED` has the status `n/a`.
+When `sla.expectedDuration` is set, Interlock publishes a projection at the moment the validation rules pass. The projected completion is the trigger time plus `expectedDuration`, the expected time for the job to complete, and it is compared with the SLA's breach time:
+
+- With `sla.deadline`, the deadline's breach time, using the same SLA calculation as production monitoring, including `sla.timezone` and `sla.deadlineDayOffset`.
+- With `sla.maxDuration` (a relative SLA), the first sensor arrival plus `maxDuration`, as the watchdog computes it. Like the live path, a dry run records the date's first sensor arrival when a trigger sensor write first passes the trigger condition, before the validation rules are evaluated, and not once `schedule.trigger.cutoff` has passed. It keeps it in its own row, `dry-run-first-sensor-arrival#<date>`, not the live `first-sensor-arrival#<date>`, so the arrival never reaches a live run (see [Going Live](#going-live)). When the rules pass on a later write, the relative SLA has been running since the write that recorded the arrival, so the projection can show `breach`. When they pass on that same write, the arrival is the trigger time and the projection is `met` with a margin of `maxDuration` minus `expectedDuration`, since validation keeps `expectedDuration` below `maxDuration`. When no arrival is recorded (a failed write, or a write after the cutoff), the trigger time is used.
+- With both, the earlier of the two breach times.
+
+The status is `n/a` when no breach time applies (a run date of the other form than the deadline, with no `maxDuration`) or one that applies cannot be computed, such as a failed read of the recorded arrival. Without `expectedDuration` no projection is published, and `DRY_RUN_COMPLETED` has the status `n/a`.
 
 The `DRY_RUN_SLA_PROJECTION` event includes:
 
 | Field | Description |
 |---|---|
-| `status` | `"met"`, `"breach"`, or `"n/a"` for a run date of the other form than the deadline (a daily date under `:MM`, or an hourly one under `HH:MM`), which has no `deadline` or `marginSeconds` |
+| `status` | `"met"`, `"breach"`, or `"n/a"` when no breach time applies (a run date of the other form than the deadline, a daily date under `:MM` or an hourly one under `HH:MM`, with no `maxDuration`) or one cannot be computed; with `n/a` there is no `deadline` or `marginSeconds` |
 | `estimatedCompletion` | Trigger time + `expectedDuration` |
-| `deadline` | Resolved breach deadline |
-| `marginSeconds` | Seconds between estimated completion and deadline (negative = breach) |
+| `deadline` | The breach time projected against (RFC 3339, UTC): the earlier one when both SLAs apply |
+| `marginSeconds` | Whole seconds from `estimatedCompletion` to `deadline` (negative = breach) |
+| `maxDuration` | `sla.maxDuration`, for a relative SLA |
+| `sensorArrivalAt` | Start of the relative SLA: the arrival the dry run recorded for the date, else the trigger time |
 
 This lets you tune `expectedDuration` before going live, avoiding false SLA alerts on day one.
 
@@ -147,7 +156,7 @@ To promote a dry-run pipeline to live:
 1. Remove `dryRun: true` from the pipeline config (or set it to `false`).
 2. Deploy the updated config.
 
-No cleanup is needed. Existing `DRY_RUN#` markers expire naturally via their 7-day TTL and do not interfere with `TRIGGER#` rows that live pipelines use.
+No cleanup is needed. Existing `DRY_RUN#` markers expire naturally via their 7-day TTL and do not interfere with `TRIGGER#` rows that live pipelines use. The dry run's `dry-run-first-sensor-arrival#<date>` rows are separate from the live `first-sensor-arrival#<date>` rows and do not affect live runs: a live run's relative SLA starts from its own first arrival, and the watchdog sends no `RELATIVE_SLA_WARNING` or `RELATIVE_SLA_BREACH` for a date that only ran in dry run. They expire 31 days after their write.
 
 ## Side-by-Side Deployment
 
@@ -174,4 +183,4 @@ Sensors belong to one pipeline: a sensor row's key is `PIPELINE#<id>`, so each p
 
 **Calendar exclusions blocking evaluation.** Calendar exclusions apply to dry-run pipelines the same way as live pipelines. On an excluded day a passing trigger sensor write publishes `PIPELINE_EXCLUDED` instead of the dry-run events. Check your calendar config if events stop appearing on expected dates.
 
-**SLA projection shows `met` but you expected `breach`.** The projection uses the same deadline resolution as production, including timezone handling and `sla.deadlineDayOffset`. Verify that `sla.deadline`, `sla.deadlineDayOffset` and `sla.timezone` match your expectations. A pipeline with `sla.expectedDuration` and `sla.maxDuration` but no `sla.deadline` always shows `met`, since a relative SLA is not projected.
+**SLA projection shows `met` but you expected `breach`.** The projection uses the same deadline resolution as production, including timezone handling and `sla.deadlineDayOffset`. Verify that `sla.deadline`, `sla.deadlineDayOffset` and `sla.timezone` match your expectations. A relative SLA (`sla.maxDuration`) counts from the first trigger sensor write that passed the trigger condition, which the dry run records as the live path does. If the validation rules passed on the write that recorded it, the projection is always `met`, since `expectedDuration` is below `maxDuration`; only an arrival recorded by an earlier write can make it `breach`.

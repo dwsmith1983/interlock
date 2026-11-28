@@ -4,11 +4,13 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/aws/aws-lambda-go/events"
 
 	lambda "github.com/dwsmith1983/interlock/internal/lambda"
+	pkgsla "github.com/dwsmith1983/interlock/pkg/sla"
 	"github.com/dwsmith1983/interlock/pkg/types"
 	"github.com/dwsmith1983/interlock/pkg/validation"
 )
@@ -44,6 +46,8 @@ func handleDryRunTrigger(ctx context.Context, d *lambda.Deps, cfg *types.Pipelin
 		}
 		return nil
 	}
+
+	recordDryRunArrival(ctx, d, cfg, pipelineID, date, now)
 
 	sensors, err := d.Store.GetAllSensors(ctx, pipelineID)
 	if err != nil {
@@ -111,6 +115,28 @@ func handleDryRunTrigger(ctx context.Context, d *lambda.Deps, cfg *types.Pipelin
 	return nil
 }
 
+// dryRunArrivalKey prefixes the row a dry run records a date's first sensor
+// arrival in. It is apart from the live first-sensor-arrival row, so a
+// pipeline switched to live neither alerts on a dry-run arrival nor starts
+// its relative SLA from one.
+const dryRunArrivalKey = "dry-run-first-sensor-arrival#"
+
+// recordDryRunArrival records now as the date's first sensor arrival unless
+// one is recorded, as the live path does when the trigger condition first
+// matches: before the rules are evaluated, and not once the cutoff has
+// passed, when the live path starts nothing. A failed write is logged.
+func recordDryRunArrival(ctx context.Context, d *lambda.Deps, cfg *types.PipelineConfig, pipelineID, date string, now time.Time) {
+	if lambda.CutoffPassed(cfg, date, now) {
+		return
+	}
+	if _, err := d.Store.WriteSensorIfAbsent(ctx, pipelineID, dryRunArrivalKey+date, map[string]interface{}{
+		"arrivedAt": now.UTC().Format(time.RFC3339),
+	}); err != nil {
+		d.Logger.WarnContext(ctx, "dry-run: failed to write first sensor arrival",
+			"pipelineId", pipelineID, "date", date, "error", err)
+	}
+}
+
 // dryRunSLAVerdict holds the SLA projection result.
 type dryRunSLAVerdict struct {
 	Status              string
@@ -118,7 +144,10 @@ type dryRunSLAVerdict struct {
 	Deadline            string
 }
 
-// publishDryRunSLAProjection computes and publishes an SLA projection event.
+// publishDryRunSLAProjection computes and publishes an SLA projection event:
+// the trigger time plus expectedDuration against the earlier breach time of
+// the date's SLAs. The status is "n/a" when no breach time applies or one
+// that applies cannot be computed.
 func publishDryRunSLAProjection(ctx context.Context, d *lambda.Deps, cfg *types.PipelineConfig, pipelineID, scheduleID, date string, triggeredAt time.Time) *dryRunSLAVerdict {
 	expectedDur, err := time.ParseDuration(cfg.SLA.ExpectedDuration)
 	if err != nil {
@@ -126,51 +155,40 @@ func publishDryRunSLAProjection(ctx context.Context, d *lambda.Deps, cfg *types.
 		return nil
 	}
 
-	estimatedCompletion := triggeredAt.Add(expectedDur)
+	// Whole seconds, as the published times, so marginSeconds is their difference.
+	estimatedCompletion := triggeredAt.Truncate(time.Second).Add(expectedDur)
 	detail := map[string]interface{}{
 		"triggeredAt":         triggeredAt.UTC().Format(time.RFC3339),
 		"estimatedCompletion": estimatedCompletion.UTC().Format(time.RFC3339),
 		"expectedDuration":    cfg.SLA.ExpectedDuration,
 	}
+	if cfg.SLA.MaxDuration != "" {
+		detail["maxDuration"] = cfg.SLA.MaxDuration
+	}
 
 	verdict := &dryRunSLAVerdict{
-		Status:              "met",
+		Status:              "n/a",
 		EstimatedCompletion: estimatedCompletion.UTC().Format(time.RFC3339),
 	}
 
-	message := fmt.Sprintf("dry-run: SLA projection for %s — estimated completion %s",
-		pipelineID, estimatedCompletion.Format(time.RFC3339))
+	message := fmt.Sprintf("dry-run: SLA projection for %s: estimated completion %s, no SLA breach time for %s",
+		pipelineID, estimatedCompletion.UTC().Format(time.RFC3339), date)
 
-	if cfg.SLA.Deadline != "" && !lambda.SLADeadlineFitsDate(cfg.SLA.Deadline, date) {
-		verdict.Status = "n/a"
-	} else if cfg.SLA.Deadline != "" {
-		slaInput := lambda.SLAMonitorInput{
-			PipelineID:       pipelineID,
-			ScheduleID:       scheduleID,
-			Date:             lambda.ResolveSLADate(cfg, date),
-			Deadline:         cfg.SLA.Deadline,
-			ExpectedDuration: cfg.SLA.ExpectedDuration,
-			Timezone:         cfg.SLA.Timezone,
+	if breachAt, arrivedAt, ok := dryRunBreachAt(ctx, d, cfg, pipelineID, scheduleID, date, triggeredAt); ok {
+		if arrivedAt != "" {
+			detail["sensorArrivalAt"] = arrivedAt
 		}
-		slaOutput, calcErr := lambda.HandleSLACalculate(slaInput, triggeredAt)
-		if calcErr != nil {
-			d.Logger.WarnContext(ctx, "dry-run: SLA deadline resolution failed", "error", calcErr)
-		} else if slaOutput.BreachAt != "" {
-			breachAt, parseErr := time.Parse(time.RFC3339, slaOutput.BreachAt)
-			if parseErr == nil {
-				detail["deadline"] = slaOutput.BreachAt
-				verdict.Deadline = slaOutput.BreachAt
-				margin := breachAt.Sub(estimatedCompletion)
-				detail["marginSeconds"] = margin.Seconds()
-				if estimatedCompletion.After(breachAt) {
-					verdict.Status = "breach"
-					message = fmt.Sprintf("dry-run: SLA projection for %s — would breach by %.0fm",
-						pipelineID, math.Abs(margin.Minutes()))
-				} else {
-					message = fmt.Sprintf("dry-run: SLA projection for %s — SLA met with %.0fm margin",
-						pipelineID, margin.Minutes())
-				}
-			}
+		verdict.Deadline = breachAt.UTC().Format(time.RFC3339)
+		detail["deadline"] = verdict.Deadline
+		margin := breachAt.Sub(estimatedCompletion)
+		detail["marginSeconds"] = margin.Seconds()
+		verdict.Status = "met"
+		message = fmt.Sprintf("dry-run: SLA projection for %s: SLA met with %.0fm margin",
+			pipelineID, margin.Minutes())
+		if estimatedCompletion.After(breachAt) {
+			verdict.Status = "breach"
+			message = fmt.Sprintf("dry-run: SLA projection for %s: would breach by %.0fm",
+				pipelineID, math.Abs(margin.Minutes()))
 		}
 	}
 
@@ -181,6 +199,66 @@ func publishDryRunSLAProjection(ctx context.Context, d *lambda.Deps, cfg *types.
 	}
 
 	return verdict
+}
+
+// dryRunBreachAt returns the earlier breach time of the date's SLAs: the
+// sla.deadline breach when the deadline fits the date's form, and the
+// relative breach, first sensor arrival plus sla.maxDuration, with that
+// arrival ("" without maxDuration). It is false when neither applies or one
+// that applies cannot be computed, which it logs.
+func dryRunBreachAt(ctx context.Context, d *lambda.Deps, cfg *types.PipelineConfig, pipelineID, scheduleID, date string, triggeredAt time.Time) (breach time.Time, arrivedAt string, ok bool) {
+	var breaches []time.Time
+	if cfg.SLA.Deadline != "" && lambda.SLADeadlineFitsDate(cfg.SLA.Deadline, date) {
+		slaOutput, err := lambda.HandleSLACalculate(lambda.SLAMonitorInput{
+			PipelineID:       pipelineID,
+			ScheduleID:       scheduleID,
+			Date:             lambda.ResolveSLADate(cfg, date),
+			Deadline:         cfg.SLA.Deadline,
+			ExpectedDuration: cfg.SLA.ExpectedDuration,
+			Timezone:         cfg.SLA.Timezone,
+		}, triggeredAt)
+		var breachAt time.Time
+		if err == nil {
+			breachAt, err = time.Parse(time.RFC3339, slaOutput.BreachAt)
+		}
+		if err != nil {
+			d.Logger.WarnContext(ctx, "dry-run: SLA deadline resolution failed", "pipelineId", pipelineID, "date", date, "error", err)
+			return time.Time{}, "", false
+		}
+		breaches = append(breaches, breachAt)
+	}
+	if cfg.SLA.MaxDuration != "" {
+		var err error
+		arrivedAt, err = dryRunSensorArrival(ctx, d, pipelineID, date, triggeredAt)
+		var breachAt time.Time
+		if err == nil {
+			breachAt, _, err = pkgsla.CalculateRelativeDeadline(arrivedAt, cfg.SLA.MaxDuration, cfg.SLA.ExpectedDuration)
+		}
+		if err != nil {
+			d.Logger.WarnContext(ctx, "dry-run: relative SLA resolution failed", "pipelineId", pipelineID, "date", date, "error", err)
+			return time.Time{}, "", false
+		}
+		breaches = append(breaches, breachAt)
+	}
+	if len(breaches) == 0 {
+		return time.Time{}, "", false
+	}
+	return slices.MinFunc(breaches, time.Time.Compare), arrivedAt, true
+}
+
+// dryRunSensorArrival is the start of the date's relative SLA: the arrival
+// the dry run recorded. A missing row, or a missing, empty or non-string
+// arrivedAt (as after a failed write, or past the cutoff), falls back to
+// triggeredAt; an arrivedAt that is not RFC 3339 fails the relative SLA.
+func dryRunSensorArrival(ctx context.Context, d *lambda.Deps, pipelineID, date string, triggeredAt time.Time) (string, error) {
+	data, err := d.Store.GetSensorData(ctx, pipelineID, dryRunArrivalKey+date)
+	if err != nil {
+		return "", fmt.Errorf("read first sensor arrival: %w", err)
+	}
+	if at, ok := data["arrivedAt"].(string); ok && at != "" {
+		return at, nil
+	}
+	return triggeredAt.UTC().Format(time.RFC3339), nil
 }
 
 // handleDryRunPostRunSensor handles post-run sensor events for dry-run pipelines.

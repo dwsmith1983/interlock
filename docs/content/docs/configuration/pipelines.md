@@ -88,7 +88,7 @@ Enables observation-only mode. When `true`, Interlock evaluates trigger conditio
 |---|---|---|---|
 | `dryRun` | bool | `false` | Enable dry-run / shadow mode |
 
-Requires `job.type` to be configured. Calendar exclusions are still honored. Remove `dryRun: true` to switch to live mode; `DRY_RUN#` markers have a 7-day TTL and don't interfere with `TRIGGER#` rows.
+Requires `job.type` to be configured. Calendar exclusions are still honored. Remove `dryRun: true` to switch to live mode; `DRY_RUN#` markers have a 7-day TTL and don't interfere with `TRIGGER#` rows. The first sensor arrivals a dry run records are its own `dry-run-first-sensor-arrival#<date>` rows, which live runs and the watchdog never read: a live run's relative SLA (`sla.maxDuration`) starts from its own first arrival, and a date that only ran in dry run gets no `RELATIVE_SLA_WARNING` or `RELATIVE_SLA_BREACH`.
 
 See [Alerting](../../reference/alerting/) for the full dry-run event reference.
 
@@ -119,7 +119,7 @@ The mode is read without regard to case (`any` is `ANY`). Any other value, or `A
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `key` | string | yes | Sensor key to evaluate (matches the sensor record's SK suffix, or a per-period `<key>#<period>` row). It may not contain `#`, and may not be one of the names Interlock uses for its own sensor rows: `postrun-baseline`, `postrun-check`, `irregular-missed-check`, `schedule-missed-check`, `first-sensor-arrival`, `relative-sla-warning-check`, `relative-sla-breach-check`, `manual-rerun-alert-late-data`, `manual-rerun-alert-data-drift` |
+| `key` | string | yes | Sensor key to evaluate (matches the sensor record's SK suffix, or a per-period `<key>#<period>` row). It may not contain `#`, and may not be one of the names Interlock uses for its own sensor rows: `postrun-baseline`, `postrun-check`, `irregular-missed-check`, `schedule-missed-check`, `first-sensor-arrival`, `dry-run-first-sensor-arrival`, `relative-sla-warning-check`, `relative-sla-breach-check`, `manual-rerun-alert-late-data`, `manual-rerun-alert-data-drift` |
 | `check` | string | yes | Comparison operator, one of those in [Supported Checks](#supported-checks) |
 | `field` | string | conditional | Field within the sensor data to compare (required for all checks except `exists`) |
 | `value` | any | conditional | Expected value to compare against (required for all checks except `exists`; see [Supported Checks](#supported-checks) for what each check takes) |

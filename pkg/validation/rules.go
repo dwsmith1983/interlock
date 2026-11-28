@@ -22,7 +22,7 @@ var checkOps = []types.CheckOp{
 // period's row instead of the per-period sensor.
 var reservedSensorKeys = []string{
 	"postrun-baseline", "postrun-check", "irregular-missed-check", "schedule-missed-check",
-	"first-sensor-arrival", "relative-sla-warning-check", "relative-sla-breach-check",
+	"first-sensor-arrival", "dry-run-first-sensor-arrival", "relative-sla-warning-check", "relative-sla-breach-check",
 	"manual-rerun-alert-late-data", "manual-rerun-alert-data-drift",
 }
 
