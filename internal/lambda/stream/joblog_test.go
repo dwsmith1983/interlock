@@ -46,7 +46,8 @@ func (r *recordingEventBridge) PutEvents(_ context.Context, in *eventbridge.PutE
 	return &eventbridge.PutEventsOutput{}, nil
 }
 
-// jobWorld is a stream-router over an in-memory store holding cfg.
+// jobWorld is a stream-router over an in-memory store holding cfg. Rerun
+// budget counts are answered from mem's rerun rows (rerunCountQuery).
 func jobWorld(t *testing.T, cfg types.PipelineConfig) (*lambda.Deps, *storetest.Mem, *countingSFN, *recordingEventBridge) {
 	t.Helper()
 	data, err := json.Marshal(cfg)
@@ -59,6 +60,7 @@ func jobWorld(t *testing.T, cfg types.PipelineConfig) (*lambda.Deps, *storetest.
 		"SK":     &ddbtypes.AttributeValueMemberS{Value: types.ConfigSK},
 		"config": &ddbtypes.AttributeValueMemberS{Value: string(data)},
 	})
+	rerunCountQuery(fake, mem)
 	s := storetest.NewStore(fake)
 	sfnFake, eb := &countingSFN{}, &recordingEventBridge{}
 	return &lambda.Deps{

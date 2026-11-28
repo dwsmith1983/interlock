@@ -22,7 +22,8 @@ import (
 // live checks in order (calendar, budget, run in progress, circuit breaker)
 // and publishes the verdict, but never starts a run or writes a rerun or job
 // row. Unless a row gives a reason the request has an empty one, so it counts
-// as manual; a late-data or data-drift request skips the circuit breaker.
+// as manual; a late-data or data-drift request skips the circuit breaker,
+// and its budget (job.maxDriftReruns) is 2 when unset.
 // Unless a row gives a trigger status the date has no trigger row. Unless a row
 // says otherwise the "upstream" sensor was last updated at 00:00, before the
 // job row (08:00) when there is one, and now is 2026-03-10T13:00:00Z.
@@ -35,6 +36,7 @@ func TestStreamDryRunRerunRequest(t *testing.T) {
 		name       string
 		job        string   // the run's job row event; empty means none
 		above      []string // newer job rows the stream-router wrote about reruns and late data
+		reruns     []string // the reasons of the date's rerun rows
 		reason     string   // the request's reason; empty counts as manual
 		trigger    string   // the date's trigger row status; empty means no row
 		updatedAt  string   // the sensor's updatedAt; empty means 00:00 as epoch milliseconds
@@ -70,7 +72,11 @@ func TestStreamDryRunRerunRequest(t *testing.T) {
 		{name: "circuit breaker under a rejected rerun", job: types.JobEventSuccess, above: []string{types.JobEventRerunRejected}, wantType: rejected,
 			wantDetail: map[string]interface{}{"reason": "circuit breaker", "circuitBreaker": "rejected"}},
 		{name: "late-data skips the circuit breaker", job: types.JobEventSuccess, reason: "late-data", wantType: wouldRerun,
-			wantDetail: map[string]interface{}{"reason": "late-data", "circuitBreaker": "skipped (automatic request)", "rerunCount": 0.0, "budget": 1.0}},
+			wantDetail: map[string]interface{}{"reason": "late-data", "circuitBreaker": "skipped (automatic request)", "rerunCount": 0.0, "budget": 2.0}},
+		{name: "second drift rerun", job: types.JobEventSuccess, reason: "data-drift", reruns: []string{"late-data"}, wantType: wouldRerun,
+			wantDetail: map[string]interface{}{"reason": "data-drift", "circuitBreaker": "skipped (automatic request)", "rerunCount": 1.0, "budget": 2.0}},
+		{name: "third drift rerun", job: types.JobEventSuccess, reason: "data-drift", reruns: []string{"late-data", "data-drift"}, wantType: rejected,
+			wantDetail: map[string]interface{}{"reason": "limit exceeded", "rerunCount": 2.0, "budget": 2.0}},
 		{name: "circuit breaker, fresh RFC3339 sensor", job: types.JobEventSuccess, updatedAt: "2026-03-10T09:00:00Z", wantType: wouldRerun,
 			wantDetail: map[string]interface{}{"reason": "manual", "circuitBreaker": "passed", "rerunCount": 0.0, "budget": 1.0}},
 	}
@@ -106,11 +112,11 @@ func TestStreamDryRunRerunRequest(t *testing.T) {
 					"event": &ddbtypes.AttributeValueMemberS{Value: event}})
 				wantJobs = append(wantJobs, event)
 			}
+			putReruns(mem, tt.reruns...)
 			ctx := context.Background()
 			if err := d.Store.WriteSensor(ctx, "p", "upstream", map[string]interface{}{"status": "ready", "updatedAt": cmp.Or(tt.updatedAt, "1773100800000")}); err != nil {
 				t.Fatal(err)
 			}
-			rerunCountQuery(d.Store.Client.(*storetest.FakeDynamo), mem)
 			now := mustTime(t, cmp.Or(tt.now, "2026-03-10T13:00:00Z"))
 			d.NowFunc = func() time.Time { return now }
 			record := events.DynamoDBEventRecord{EventName: "INSERT", Change: events.DynamoDBStreamRecord{
@@ -129,9 +135,9 @@ func TestStreamDryRunRerunRequest(t *testing.T) {
 			if len(eb.events) != 1 || eb.events[0].Type != tt.wantType || !maps.Equal(eb.events[0].Detail, tt.wantDetail) {
 				t.Errorf("events = %+v, want one %s with detail %v", eb.events, tt.wantType, tt.wantDetail)
 			}
-			if sfnFake.calls != 0 || len(mem.Items("rerun")) != 0 || !slices.Equal(jobEvents(mem), wantJobs) {
-				t.Errorf("StartExecution calls %d, rerun rows %d, job rows %v; want 0, 0 and %v",
-					sfnFake.calls, len(mem.Items("rerun")), jobEvents(mem), wantJobs)
+			if sfnFake.calls != 0 || len(mem.Items("rerun")) != len(tt.reruns) || !slices.Equal(jobEvents(mem), wantJobs) {
+				t.Errorf("StartExecution calls %d, rerun rows %d, job rows %v; want 0, %d and %v",
+					sfnFake.calls, len(mem.Items("rerun")), jobEvents(mem), len(tt.reruns), wantJobs)
 			}
 		})
 	}

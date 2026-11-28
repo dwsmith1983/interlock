@@ -127,16 +127,25 @@ func handlePostRunCompleted(ctx context.Context, d *lambda.Deps, cfg *types.Pipe
 }
 
 // handleCompletedDrift acts on drift (dr, and write.drift) of a write inside
-// the watch window of tr. While automatic reruns are allowed at write.now it
-// publishes POST_RUN_DRIFT and requests a data-drift rerun, or publishes
-// PIPELINE_EXCLUDED for a calendar-excluded date. After that it asks for a
-// manual rerun and publishes no POST_RUN_DRIFT: with no rerun the baseline
-// stays as it is, so every later write would repeat it.
+// the watch window of tr. While automatic reruns are allowed at write.now and
+// the drift rerun budget is not spent it publishes POST_RUN_DRIFT and
+// requests a data-drift rerun, or publishes PIPELINE_EXCLUDED for a
+// calendar-excluded date. Otherwise it asks for a manual rerun and publishes
+// no POST_RUN_DRIFT: with no rerun the baseline stays as it is, so every
+// later write would repeat it. A failed budget count is returned.
 func handleCompletedDrift(ctx context.Context, d *lambda.Deps, cfg *types.PipelineConfig, tr *types.ControlRecord, pipelineID, scheduleID, date string,
 	dr lambda.DriftResult, write manualRerunInput) error {
 	if !lambda.AutoRerunAllowed(cfg, tr, write.now) {
 		write.blockedBy = logAutoRerunEnded(ctx, d, cfg, tr, "post-run drift rerun not requested: automatic reruns have ended",
 			pipelineID, scheduleID, date, "data-drift")
+		return requireManualRerunOnDrift(ctx, d, cfg, pipelineID, scheduleID, date, tr, write)
+	}
+	write.reason = "data-drift"
+	write, spent, err := driftBudgetSpent(ctx, d, cfg, pipelineID, scheduleID, date, write)
+	if err != nil {
+		return err
+	}
+	if spent {
 		return requireManualRerunOnDrift(ctx, d, cfg, pipelineID, scheduleID, date, tr, write)
 	}
 	detail := maps.Clone(write.drift)

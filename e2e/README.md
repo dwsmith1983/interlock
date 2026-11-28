@@ -159,4 +159,11 @@ code path first and assert the exact values it produces.
   alert's Slack text and its broadcast into the date's thread (see Slack
   delivery below), and the Terraform alert rule itself (`deploy.py` keeps its
   own copy of the list). Unit tests cover these.
+- Part of `job.maxDriftReruns`. `TestScenarioDriftWatchWindow` leaves it
+  unset (2): two drifts rerun the job, the third publishes and alerts
+  `MANUAL_RERUN_REQUIRED` (blocked by `job.maxDriftReruns`) with no
+  `POST_RUN_DRIFT`, request or `RERUN_REJECTED`, and drift after a manual
+  rerun's window alerts it again. Not run: late data over the budget, the
+  request-side check, and a spent budget on a date whose last run failed.
+  Unit tests cover these.
 - Slack delivery. The dispatcher's queue mapping is off in e2e.

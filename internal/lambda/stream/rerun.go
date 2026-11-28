@@ -72,7 +72,8 @@ func handleRerunRequest(ctx context.Context, d *lambda.Deps, pk, sk string, reco
 	automatic := reason == "late-data" || reason == "data-drift"
 	if automatic && tr != nil && tr.Status == types.TriggerStatusCompleted && !lambda.AutoRerunAllowed(cfg, tr, d.Now()) {
 		endedBy := logAutoRerunEnded(ctx, d, cfg, tr, "rerun request skipped: automatic reruns have ended", pipelineID, schedule, date, reason)
-		return requireManualRerunOnRequest(ctx, d, cfg, pipelineID, schedule, date, tr, reason, endedBy, record)
+		_, err := requireManualRerunOnRequest(ctx, d, cfg, pipelineID, schedule, date, tr, manualRerunInput{reason: reason, blockedBy: endedBy}, record)
+		return err
 	}
 
 	// Calendar exclusion check (execution date).
@@ -91,8 +92,8 @@ func handleRerunRequest(ctx context.Context, d *lambda.Deps, pk, sk string, reco
 	var limitLabel string
 	switch reason {
 	case "data-drift", "late-data":
-		budget = types.IntOrDefault(cfg.Job.MaxDriftReruns, 1)
-		sources = []string{"data-drift", "late-data"}
+		budget = driftRerunBudget(cfg)
+		sources = driftRerunSources()
 		limitLabel = "drift rerun limit exceeded"
 	default:
 		budget = types.IntOrDefault(cfg.Job.MaxManualReruns, 1)
@@ -106,6 +107,17 @@ func handleRerunRequest(ctx context.Context, d *lambda.Deps, pk, sk string, reco
 	}
 
 	if count >= budget {
+		// A spent drift budget on a completed date asks a person to rerun; a
+		// date the manual-rerun event skips is rejected like the rest.
+		if automatic && tr != nil && tr.Status == types.TriggerStatusCompleted {
+			d.Logger.InfoContext(ctx, "rerun request skipped: drift rerun budget spent", "pipelineId", pipelineID,
+				"schedule", schedule, "date", date, "reason", reason, "rerunCount", count, "budget", budget)
+			in := manualRerunInput{reason: reason, blockedBy: blockedByDriftBudget, rerunCount: count, budget: budget}
+			recorded, err := requireManualRerunOnRequest(ctx, d, cfg, pipelineID, schedule, date, tr, in, record)
+			if err != nil || recorded {
+				return err
+			}
+		}
 		rejectRerun(ctx, d, pipelineID, schedule, date, reason, limitLabel)
 		return nil
 	}
@@ -344,9 +356,9 @@ func checkSensorFreshness(ctx context.Context, d *lambda.Deps, pipelineID, jobSK
 // checkLateDataArrival detects sensor updates after a pipeline has completed
 // and its latest job outcome is a success. Inside the date's post-run watch
 // window at now LATE_DATA_ARRIVAL is published, and a late-data rerun is
-// requested only while automatic reruns are allowed. After that, and after
-// the window with nothing published, a manual rerun is asked for, with late
-// describing the write.
+// requested only while automatic reruns are allowed and the drift rerun
+// budget is not spent. Otherwise, and after the window with nothing
+// published, a manual rerun is asked for, with late describing the write.
 func checkLateDataArrival(ctx context.Context, d *lambda.Deps, cfg *types.PipelineConfig, pipelineID, schedule, date string, now time.Time, late manualRerunInput) error {
 	trigger, err := d.Store.GetTrigger(ctx, pipelineID, schedule, date)
 	if err != nil || trigger == nil || trigger.Status != types.TriggerStatusCompleted {
@@ -385,6 +397,16 @@ func checkLateDataArrival(ctx context.Context, d *lambda.Deps, cfg *types.Pipeli
 		recordManualRerunRequired(ctx, d, cfg, pipelineID, schedule, date, trigger, job, late)
 		return nil
 	}
+	// A failed count is taken as not spent: handleRerunRequest counts again,
+	// and a failure there is retried by the stream.
+	late, spent, err := driftBudgetSpent(ctx, d, cfg, pipelineID, schedule, date, late)
+	if err != nil {
+		d.Logger.WarnContext(ctx, "drift rerun count failed, requesting the late-data rerun", "pipelineId", pipelineID, "date", date, "error", err)
+	}
+	if spent {
+		recordManualRerunRequired(ctx, d, cfg, pipelineID, schedule, date, trigger, job, late)
+		return nil
+	}
 	if writeErr := d.Store.WriteRerunRequest(ctx, pipelineID, schedule, date, "late-data"); writeErr != nil {
 		d.Logger.WarnContext(ctx, "failed to write rerun request on late data", "pipelineId", pipelineID, "error", writeErr)
 	}
@@ -393,11 +415,47 @@ func checkLateDataArrival(ctx context.Context, d *lambda.Deps, cfg *types.Pipeli
 }
 
 // endedBy labels: a row without a parseable completedAt, and the end of the
-// post-run watch window.
+// post-run watch window. blockedByDriftBudget is the blockedBy of a manual
+// rerun asked for because the drift rerun budget is spent.
 const (
-	endedByNoCompletion = "no-completion-time"
-	endedByWatchWindow  = "postRun.watchWindow"
+	endedByNoCompletion  = "no-completion-time"
+	endedByWatchWindow   = "postRun.watchWindow"
+	blockedByDriftBudget = "job.maxDriftReruns"
 )
+
+// driftRerunSources are the rerun reasons job.maxDriftReruns counts.
+func driftRerunSources() []string { return []string{"data-drift", "late-data"} }
+
+// driftRerunBudget is job.maxDriftReruns, or types.DefaultMaxDriftReruns
+// when it is unset.
+func driftRerunBudget(cfg *types.PipelineConfig) int {
+	return types.IntOrDefault(cfg.Job.MaxDriftReruns, types.DefaultMaxDriftReruns)
+}
+
+// driftBudgetSpent reports whether the date's data-drift and late-data
+// reruns have reached job.maxDriftReruns, for a sensor write that would
+// request an automatic rerun. When they have, it returns in blocked by the
+// budget, with the count and the budget. A calendar-excluded date is never
+// counted: its request is refused with PIPELINE_EXCLUDED. A request not yet
+// handled has no rerun row, so handleRerunRequest checks the budget again.
+func driftBudgetSpent(ctx context.Context, d *lambda.Deps, cfg *types.PipelineConfig, pipelineID, schedule, date string,
+	in manualRerunInput) (manualRerunInput, bool, error) {
+	if lambda.IsExcludedDate(cfg, date) {
+		return in, false, nil
+	}
+	count, err := d.Store.CountRerunsBySource(ctx, pipelineID, schedule, date, driftRerunSources())
+	if err != nil {
+		return in, false, fmt.Errorf("count drift reruns for %q: %w", pipelineID, err)
+	}
+	budget := driftRerunBudget(cfg)
+	if count < budget {
+		return in, false, nil
+	}
+	d.Logger.InfoContext(ctx, "automatic rerun not requested: drift rerun budget spent", "pipelineId", pipelineID,
+		"schedule", schedule, "date", date, "reason", in.reason, "rerunCount", count, "budget", budget)
+	in.blockedBy, in.rerunCount, in.budget = blockedByDriftBudget, count, budget
+	return in, true, nil
+}
 
 // logAutoRerunEnded logs that an automatic rerun of a completed date was not
 // requested or started because its automatic reruns have ended, naming the

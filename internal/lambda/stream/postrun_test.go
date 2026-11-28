@@ -314,6 +314,91 @@ func TestPostRunSensor_MaxAutoRerunAge(t *testing.T) {
 	}
 }
 
+// TestPostRunSensor_DriftBudget: drift inside the watch window with the
+// date's drift reruns at job.maxDriftReruns (default 2) publishes only
+// MANUAL_RERUN_REQUIRED (drift, baseline, count, budget), then STILL, and
+// writes no request. Under the budget, and for an excluded date (not
+// counted), drift is handled as before. A failed count fails the record.
+func TestPostRunSensor_DriftBudget(t *testing.T) {
+	const date = "2026-03-10"
+	drift, excluded := string(types.EventPostRunDrift), string(types.EventPipelineExcluded)
+	tests := []struct {
+		name                  string
+		reruns                []string
+		budget                *int
+		excluded, failCount   bool
+		writes                int // drifted writes; 0 means 1
+		wantEvents            []string
+		wantCount, wantBudget float64 // rerunCount and budget of a manual-rerun event
+		wantRerun             bool
+	}{
+		{name: "under the budget (guard)", reruns: []string{"data-drift"}, wantEvents: []string{drift}, wantRerun: true},
+		{name: "over a budget of 1", reruns: []string{"data-drift", "late-data"}, budget: new(1), wantEvents: []string{evManual}, wantCount: 2, wantBudget: 1},
+		{name: "spent, second write", reruns: []string{"late-data", "data-drift"}, writes: 2, wantEvents: []string{evManual, evStill}, wantCount: 2, wantBudget: 2},
+		{name: "budget 0", budget: new(int), wantEvents: []string{evManual}},
+		{name: "manual reruns not counted (guard)", reruns: []string{"manual", "manual"}, wantEvents: []string{drift}, wantRerun: true},
+		{name: "spent, excluded date", reruns: []string{"data-drift", "late-data"}, excluded: true, wantEvents: []string{drift, excluded}},
+		{name: "count fails", failCount: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			threshold := 0.0
+			cfg := types.PipelineConfig{
+				Pipeline: types.PipelineIdentity{ID: "p"},
+				Schedule: types.ScheduleConfig{Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}},
+				Job:      types.JobConfig{Type: types.TriggerHTTP, Config: httpJobConfig, MaxDriftReruns: tt.budget},
+				PostRun: &types.PostRunConfig{
+					Rules:      []types.ValidationRule{{Key: "row-count", Check: types.CheckExists}},
+					DriftField: "count", DriftThreshold: &threshold, WatchWindow: "6h",
+				},
+			}
+			if tt.excluded {
+				cfg.Schedule.Exclude = &types.ExclusionConfig{Dates: []string{date}}
+			}
+			d, mem, sfnFake, eb := jobWorld(t, cfg)
+			mem.Put("control", completedRow(date, "2026-03-10T12:00:00Z"))
+			mem.Put("joblog", jobRow(date, types.JobEventSuccess))
+			putReruns(mem, tt.reruns...)
+			if tt.failCount {
+				failRerunCount(d)
+			}
+			ctx := context.Background()
+			if err := d.Store.WriteSensor(ctx, "p", "postrun-baseline#"+date, map[string]interface{}{"row-count": map[string]interface{}{"count": 100}}); err != nil {
+				t.Fatal(err)
+			}
+			now := mustTime(t, "2026-03-10T13:00:00Z")
+			d.NowFunc = func() time.Time { return now }
+			d.Store.Now = func() time.Time { return now }
+
+			for range max(tt.writes, 1) {
+				if err := handleRecord(ctx, d, postRunRecord("count", "120")); (err != nil) != tt.failCount {
+					t.Fatalf("handleRecord = %v, want an error: %v", err, tt.failCount)
+				}
+			}
+
+			if got := publishedTypes(eb); sfnFake.calls != 0 || !slices.Equal(got, tt.wantEvents) {
+				t.Errorf("StartExecution calls %d, events %v; want 0 and %v", sfnFake.calls, got, tt.wantEvents)
+			}
+			for _, e := range eb.events {
+				if e.Type != evManual && e.Type != evStill {
+					continue
+				}
+				assertDriftDetail(t, e.Detail, "job.maxDriftReruns", "count", false)
+				if e.Detail["rerunCount"] != tt.wantCount || e.Detail["budget"] != tt.wantBudget {
+					t.Errorf("detail rerunCount %v, budget %v; want %v and %v", e.Detail["rerunCount"], e.Detail["budget"], tt.wantCount, tt.wantBudget)
+				}
+			}
+			if req := mem.Get("control", types.PipelinePK("p"), types.RerunRequestSK("stream", date)); (req != nil) != tt.wantRerun {
+				t.Errorf("rerun request written = %v, want %v", req != nil, tt.wantRerun)
+			}
+			want := map[string]interface{}{"row-count": map[string]interface{}{"count": 100.0}}
+			if got := baselineEntries(t, d, date); !reflect.DeepEqual(got, want) {
+				t.Errorf("baseline = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
 // seededField marks a baseline entry written after the run completed.
 const seededField = "_seededAfterCompletion"
 

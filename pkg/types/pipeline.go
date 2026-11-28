@@ -149,6 +149,10 @@ const DefaultPostRunWatchWindow = 4 * time.Hour
 // rerun automatically (late data or drift) when job.maxAutoRerunAge is unset.
 const DefaultMaxAutoRerunAge = 120 * time.Hour
 
+// DefaultMaxDriftReruns is how many automatic reruns (data-drift and
+// late-data together) a date gets when job.maxDriftReruns is unset.
+const DefaultMaxDriftReruns = 2
+
 // DefaultPostRunSensorTimeout is the watchdog's grace period for post-run
 // sensors when postRun.sensorTimeout is unset.
 const DefaultPostRunSensorTimeout = 2 * time.Hour

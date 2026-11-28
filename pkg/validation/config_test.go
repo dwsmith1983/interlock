@@ -98,6 +98,13 @@ func TestValidatePipelineConfig(t *testing.T) {
 			wantSubstr: "job.maxDriftReruns 6 out of range [0,5]",
 		},
 		{
+			name: "MaxDriftReruns five is valid",
+			cfg: types.PipelineConfig{
+				Job: types.JobConfig{MaxDriftReruns: intPtr(5)},
+			},
+			wantCount: 0,
+		},
+		{
 			name: "MaxDriftReruns zero is valid",
 			cfg: types.PipelineConfig{
 				Job: types.JobConfig{MaxDriftReruns: intPtr(0)},

@@ -261,8 +261,8 @@ func handleDryRunRerunRequest(ctx context.Context, d *lambda.Deps, cfg *types.Pi
 	var sources []string
 	switch reason {
 	case "data-drift", "late-data":
-		budget = types.IntOrDefault(cfg.Job.MaxDriftReruns, 1)
-		sources = []string{"data-drift", "late-data"}
+		budget = driftRerunBudget(cfg)
+		sources = driftRerunSources()
 	default:
 		budget = types.IntOrDefault(cfg.Job.MaxManualReruns, 1)
 		sources = []string{reason}
