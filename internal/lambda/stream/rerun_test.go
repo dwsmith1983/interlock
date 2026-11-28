@@ -209,6 +209,17 @@ func TestRerunRequest_WatchWindow(t *testing.T) {
 	}
 }
 
+// putReruns writes pipeline p's rerun rows for 2026-03-10, one per reason,
+// from attempt 0.
+func putReruns(mem *storetest.Mem, reasons ...string) {
+	for i, reason := range reasons {
+		mem.Put("rerun", map[string]ddbtypes.AttributeValue{
+			"PK":     &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK("p")},
+			"SK":     &ddbtypes.AttributeValueMemberS{Value: types.RerunSK("stream", "2026-03-10", i)},
+			"reason": &ddbtypes.AttributeValueMemberS{Value: reason}})
+	}
+}
+
 // rerunCountQuery answers the rerun-table budget counts (the queries with a
 // FilterExpression, which Mem does not support) from mem's rerun rows: those
 // under :pk whose SK begins with :prefix and whose reason is one of :s0..:sN.
@@ -249,8 +260,11 @@ func strAttr(v ddbtypes.AttributeValue) string {
 // success and the "upstream" sensor was updated after it (09:00). An accepted
 // request starts one run, writes a rerun row and a rerun-accepted job row,
 // deletes the date's post-run baseline and sets the trigger RUNNING; a
-// rejected one writes no job row and changes nothing else. Calendar exclusion
-// is checked on the request's date, not the wall-clock date.
+// rejected one writes no job row and changes nothing else. A late-data or
+// data-drift request over job.maxDriftReruns (default 2) asks for a manual
+// rerun of a COMPLETED date whose run succeeded, and is rejected otherwise.
+// Calendar exclusion is checked on the request's date, not the wall-clock
+// date.
 func TestRerunRequest_Outcomes(t *testing.T) {
 	const (
 		date      = "2026-03-10"
@@ -260,6 +274,8 @@ func TestRerunRequest_Outcomes(t *testing.T) {
 		stale     = "1773100800000"
 	)
 	accepted, rejected := []string{string(types.EventRerunAccepted)}, []string{string(types.EventRerunRejected)}
+	manual := []string{string(types.EventManualRerunRequired)}
+	const driftLimit = "rerun rejected for p: drift rerun limit exceeded"
 	success, fail := types.JobEventSuccess, types.JobEventFail
 	running, completed := types.TriggerStatusRunning, types.TriggerStatusCompleted
 	budgets := func(drift, manual int) func(*types.PipelineConfig) {
@@ -298,9 +314,23 @@ func TestRerunRequest_Outcomes(t *testing.T) {
 		{name: "first drift", reason: "data-drift", tweak: budgets(1, 1),
 			wantStarts: 1, wantEvents: accepted, wantJobs: []string{success, types.JobEventRerunAccepted}, wantReruns: 1, wantStatus: running},
 		{name: "second drift", reason: "data-drift", reruns: []string{"data-drift"}, tweak: budgets(1, 1),
-			wantEvents: rejected, wantJobs: []string{success}, wantReruns: 1, wantStatus: completed},
+			wantEvents: manual, wantJobs: []string{success}, wantReruns: 1, wantStatus: completed},
 		{name: "late-data vs drift row", reason: "late-data", reruns: []string{"data-drift"}, tweak: budgets(1, 1),
-			wantEvents: rejected, wantJobs: []string{success}, wantReruns: 1, wantStatus: completed},
+			wantEvents: manual, wantJobs: []string{success}, wantReruns: 1, wantStatus: completed},
+		{name: "second drift, default budget", reason: "data-drift", reruns: []string{"data-drift"},
+			wantStarts: 1, wantEvents: accepted, wantJobs: []string{success, types.JobEventRerunAccepted}, wantReruns: 2, wantStatus: running},
+		{name: "third drift, default budget", reason: "data-drift", reruns: []string{"data-drift", "late-data"},
+			wantEvents: manual, wantJobs: []string{success}, wantReruns: 2, wantStatus: completed,
+			wantMsg: "manual rerun required for p: data-drift, drift rerun limit reached (2/2)"},
+		{name: "drift budget 0", reason: "data-drift", tweak: budgets(0, 1),
+			wantEvents: manual, wantJobs: []string{success}, wantStatus: completed,
+			wantMsg: "manual rerun required for p: data-drift, drift rerun limit reached (0/0)"},
+		{name: "drift spent, last run failed", reason: "data-drift", job: fail, tweak: budgets(0, 1),
+			wantEvents: rejected, wantJobs: []string{fail}, wantStatus: completed, wantMsg: driftLimit},
+		{name: "drift spent, FAILED_FINAL", reason: "data-drift", trigger: types.TriggerStatusFailedFinal, job: fail, tweak: budgets(0, 1),
+			wantEvents: rejected, wantJobs: []string{fail}, wantStatus: types.TriggerStatusFailedFinal, wantMsg: driftLimit},
+		{name: "drift spent, no trigger row", reason: "late-data", trigger: noTrigger, tweak: budgets(0, 1),
+			wantEvents: rejected, wantJobs: []string{success}, wantMsg: driftLimit},
 		{name: "manual after drift spent", reason: "manual", reruns: []string{"data-drift"}, tweak: budgets(1, 2),
 			wantStarts: 1, wantEvents: accepted, wantJobs: []string{success, types.JobEventRerunAccepted}, wantReruns: 2, wantStatus: running},
 		{name: "second manual", reason: "manual", reruns: []string{"data-drift", "manual"}, tweak: budgets(1, 2),
@@ -324,8 +354,8 @@ func TestRerunRequest_Outcomes(t *testing.T) {
 		{name: "start fails", reason: "manual", job: fail, sfnFail: 1, wantErr: true,
 			wantJobs: []string{fail}, wantStatus: completed},
 		{name: "data-drift vs late-data row", reason: "data-drift", reruns: []string{"late-data"}, tweak: budgets(1, 1),
-			wantEvents: rejected, wantJobs: []string{success}, wantReruns: 1, wantStatus: completed,
-			wantMsg: "rerun rejected for p: drift rerun limit exceeded"},
+			wantEvents: manual, wantJobs: []string{success}, wantReruns: 1, wantStatus: completed,
+			wantMsg: "manual rerun required for p: data-drift, drift rerun limit reached (1/1)"},
 		{name: "manual spent", reason: "manual", reruns: []string{"manual"}, tweak: budgets(1, 1),
 			wantEvents: rejected, wantJobs: []string{success}, wantReruns: 1, wantStatus: completed,
 			wantMsg: "rerun rejected for p: manual rerun limit exceeded"},
@@ -379,7 +409,6 @@ func TestRerunRequest_Outcomes(t *testing.T) {
 			if err := d.Store.WriteSensor(ctx, "p", baselineKey, map[string]interface{}{"upstream": map[string]interface{}{"count": 1}}); err != nil {
 				t.Fatal(err)
 			}
-			rerunCountQuery(d.Store.Client.(*storetest.FakeDynamo), mem)
 			sfnFake.fail = tt.sfnFail
 			now := mustTime(t, cmp.Or(tt.now, "2026-03-10T13:00:00Z"))
 			d.NowFunc = func() time.Time { return now }
@@ -519,7 +548,6 @@ func rerunWorld(t *testing.T, updatedAt string, now *time.Time) (*lambda.Deps, *
 	if err := d.Store.WriteSensor(context.Background(), "p", "upstream", map[string]interface{}{"status": "ready", "updatedAt": updatedAt}); err != nil {
 		t.Fatal(err)
 	}
-	rerunCountQuery(d.Store.Client.(*storetest.FakeDynamo), mem)
 	d.NowFunc = func() time.Time { return *now }
 	d.Store.Now = func() time.Time { return *now }
 	return d, mem, sfnFake, eb
@@ -580,7 +608,6 @@ func TestRerunRequest_MaxAutoRerunAge(t *testing.T) {
 				"PK":    &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK("p")},
 				"SK":    &ddbtypes.AttributeValueMemberS{Value: types.JobSK("stream", date, "1773129600000")},
 				"event": &ddbtypes.AttributeValueMemberS{Value: types.JobEventSuccess}})
-			rerunCountQuery(d.Store.Client.(*storetest.FakeDynamo), mem)
 			logs := &bytes.Buffer{}
 			d.Logger = slog.New(slog.NewTextHandler(logs, nil))
 			now := mustTime(t, tt.now)
@@ -620,6 +647,58 @@ func TestRerunRequest_MaxAutoRerunAge(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestRerunRequest_DriftBudgetSpent: a data-drift request over job.maxDriftReruns
+// (unset, 2; three rows after a race) publishes MANUAL_RERUN_REQUIRED naming the
+// budget and the count, without the window or the age, then STILL, and starts
+// nothing. The request site is the gate: a request whose drift-site count ran
+// before an earlier rerun's row was written goes manual once that rerun ends.
+func TestRerunRequest_DriftBudgetSpent(t *testing.T) {
+	const date = "2026-03-10"
+	t.Run("spent", func(t *testing.T) {
+		now := mustTime(t, "2026-03-10T13:00:00Z")
+		d, mem, sfnFake, eb := rerunWorld(t, "1773133200000", &now)
+		putReruns(mem, "data-drift", "late-data", "data-drift")
+		handleRecords(t, d, rerunRequestRecord("data-drift", "2026-03-10T12:55:00Z"), rerunRequestRecord("data-drift", "2026-03-10T12:58:00Z"))
+
+		if got := publishedTypes(eb); !slices.Equal(got, []string{evManual, evStill}) {
+			t.Fatalf("events = %v, want [%s %s]", got, evManual, evStill)
+		}
+		if want := "manual rerun required for p: data-drift, drift rerun limit reached (3/2)"; eb.events[0].Message != want {
+			t.Errorf("message = %q, want %q", eb.events[0].Message, want)
+		}
+		got := eb.events[0].Detail
+		for k, v := range map[string]interface{}{"reason": "data-drift", "blockedBy": "job.maxDriftReruns", "source": "rerun-request",
+			"requestedAt": "2026-03-10T12:55:00Z", "rerunCount": 3.0, "budget": 2.0, "completedAt": "2026-03-10T12:00:00Z",
+			"watchWindow": nil, "maxAutoRerunAge": nil} {
+			if got[k] != v {
+				t.Errorf("detail %s = %v, want %v", k, got[k], v)
+			}
+		}
+		if sfnFake.calls != 0 || len(mem.Items("rerun")) != 3 {
+			t.Errorf("StartExecution calls %d, rerun rows %d; want 0 and 3", sfnFake.calls, len(mem.Items("rerun")))
+		}
+	})
+	t.Run("second request after a rerun completed", func(t *testing.T) {
+		now := mustTime(t, "2026-03-10T13:00:00Z")
+		d, mem, sfnFake, eb := rerunWorld(t, "1773133200000", &now)
+		putReruns(mem, "data-drift")
+		handleRecords(t, d, rerunRequestRecord("data-drift", "2026-03-10T12:58:00Z"))
+		mem.Put("control", completedRow(date, "2026-03-10T13:20:00Z"))
+		now = mustTime(t, "2026-03-10T13:30:00Z")
+		handleRecords(t, d, rerunRequestRecord("data-drift", "2026-03-10T12:59:00Z"))
+
+		if got, want := publishedTypes(eb), []string{string(types.EventRerunAccepted), evManual}; !slices.Equal(got, want) {
+			t.Fatalf("events = %v, want %v", got, want)
+		}
+		if got := eb.events[1].Detail; got["completedAt"] != "2026-03-10T13:20:00Z" || got["rerunCount"] != 2.0 {
+			t.Errorf("detail = %v, want the rerun's completedAt and rerunCount 2", got)
+		}
+		if sfnFake.calls != 1 {
+			t.Errorf("StartExecution calls %d, want 1", sfnFake.calls)
+		}
+	})
 }
 
 // TestRerunRequest_RepeatedAfterBreakerRejection: the circuit breaker judges
@@ -739,6 +818,8 @@ func TestRerunRequest_RunningDateIsRefused(t *testing.T) {
 			wantEvent: rejected, wantMsg: inProgress, wantWhy: runInProgress(date)},
 		{name: "budget spent", reason: "manual", reruns: []string{"manual"}, wantEvent: rejected,
 			wantMsg: "rerun rejected for p: manual rerun limit exceeded", wantWhy: "manual rerun limit exceeded"},
+		{name: "drift budget spent", reason: "data-drift", reruns: []string{"data-drift", "late-data"}, wantEvent: rejected,
+			wantMsg: "rerun rejected for p: drift rerun limit exceeded", wantWhy: "drift rerun limit exceeded"},
 		{name: "excluded date", reason: "manual", excluded: true, wantEvent: string(types.EventPipelineExcluded),
 			wantMsg: "rerun blocked for p: execution date 2026-03-10 excluded by calendar", wantWhy: "excluded by calendar"},
 	}
@@ -776,7 +857,6 @@ func TestRerunRequest_RunningDateIsRefused(t *testing.T) {
 			if err := d.Store.WriteSensor(ctx, "p", baselineKey, map[string]interface{}{"upstream": map[string]interface{}{"count": 1}}); err != nil {
 				t.Fatal(err)
 			}
-			rerunCountQuery(d.Store.Client.(*storetest.FakeDynamo), mem)
 			now := mustTime(t, "2026-03-10T13:00:00Z")
 			d.NowFunc = func() time.Time { return now }
 			d.Store.Now = func() time.Time { return now }

@@ -174,27 +174,23 @@ func arrivalMarker(t *testing.T, pipeline, date string) map[string]ddbtypes.Attr
 	return data.Value
 }
 
-// Drift on a completed date is acted on only inside its post-run watch window
-// (2h). The post-run sensor's count is 100 when the run completes near 06:00,
-// and complete-trigger captures it as the baseline (POST_RUN_BASELINE_CAPTURED,
-// not an alert). At 07:00 it is 120, which publishes POST_RUN_DRIFT and a
-// data-drift rerun request, rejected because maxDriftReruns is 0, so the
-// baseline stays 100. That 07:00 write, the first after completion, leaves
-// the postrun-check marker with arrived and the own-row ttl, which the write
-// before the run did not. At 08:15, after the window, a count of 130 publishes
-// only MANUAL_RERUN_REQUIRED (data-drift, blocked by the window) and writes no
-// request; a count of 140 then publishes only MANUAL_RERUN_STILL_REQUIRED,
-// which is not alerted. A manual RERUN_REQUEST written after them is rejected
-// (maxManualReruns 0). Neither rejection writes a job row; each RERUN_REJECTED names the request's reason and why.
+// Drift on a completed date is rerun inside its post-run watch window (2h), up
+// to job.maxDriftReruns (unset, 2). The baseline is 100 at the completion near
+// 06:00 and is captured again at each completion (POST_RUN_BASELINE_CAPTURED,
+// not alerted). Counts of 120 at 06:20 and 140 at 06:40 each publish
+// POST_RUN_DRIFT and rerun the job; the 06:20 write leaves the postrun-check
+// marker and its request row with the own-row ttl. At 07:00, 160 finds the
+// budget spent: only MANUAL_RERUN_REQUIRED (job.maxDriftReruns, with the drift).
+// A manual rerun gives a new completion, so 180 after its window publishes a
+// fresh MANUAL_RERUN_REQUIRED (the window) and 190 only the unalerted STILL. A
+// second manual request is rejected (maxManualReruns 1) without a job row.
 func TestScenarioDriftWatchWindow(t *testing.T) {
 	const id, postRunSensor = "drift-window", "row-count"
 	start, date := startDay(t)
 	at := func(hour, minute int) time.Time {
 		return time.Date(start.Year(), start.Month(), start.Day(), hour, minute, 0, 0, time.UTC)
 	}
-	zero := 0
 	cfg := scenarioConfig(id)
-	cfg.Job.MaxDriftReruns, cfg.Job.MaxManualReruns = &zero, &zero
 	cfg.PostRun = &types.PostRunConfig{
 		Rules:      []types.ValidationRule{{Key: postRunSensor, Check: types.CheckExists}},
 		DriftField: "count", WatchWindow: "2h",
@@ -202,58 +198,79 @@ func TestScenarioDriftWatchWindow(t *testing.T) {
 	putConfig(t, cfg)
 	jt, vp, jc := string(types.EventJobTriggered), string(types.EventValidationPassed), string(types.EventJobCompleted)
 	drift, rejected, base := string(types.EventPostRunDrift), string(types.EventRerunRejected), string(types.EventPostRunBaselineCaptured)
-	manual, still := string(types.EventManualRerunRequired), string(types.EventManualRerunStillRequired)
+	manual, still, accepted := string(types.EventManualRerunRequired), string(types.EventManualRerunStillRequired), string(types.EventRerunAccepted)
+	// run reports launch n a success and waits until it completed with want.
+	run := func(n int, want map[string]int) {
+		name := waitLaunch(t, id, n)
+		reportJob(t, id, date, name, types.JobEventSuccess)
+		waitEvents(t, id, date, want)
+		waitCompleted(t, id, date)
+		waitExecutionDone(t, name)
+	}
+	manualRequest := func() {
+		putItem(t, map[string]ddbtypes.AttributeValue{
+			"PK":          &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK(id)},
+			"SK":          &ddbtypes.AttributeValueMemberS{Value: types.RerunRequestSK(streamSchedule, date)},
+			"reason":      &ddbtypes.AttributeValueMemberS{Value: "manual"},
+			"requestedAt": &ddbtypes.AttributeValueMemberS{Value: mockNow(t).UTC().Format(time.RFC3339)},
+		})
+	}
 
 	writeSensor(t, id, postRunSensor, map[string]interface{}{"count": 100, "date": date})
 	writeReady(t, id, date)
-	run := waitLaunch(t, id, 1)
 	reported := mockNow(t)
-	reportJob(t, id, date, run, types.JobEventSuccess)
-	waitEvents(t, id, date, map[string]int{jt: 2, vp: 1, jc: 1, base: 1})
-	waitCompleted(t, id, date)
-	waitExecutionDone(t, run)
+	run(1, map[string]int{jt: 2, vp: 1, jc: 1, base: 1})
 	assertOwnRowTTL(t, id, types.SensorSK("postrun-baseline#"+date), reported)
 	if m := arrivalMarker(t, id, date); m != nil {
 		t.Fatalf("postrun-check marker before any post-run write = %v, want none", m)
 	}
 
-	advanceTo(t, at(7, 0))
+	advanceTo(t, at(6, 20))
 	writeSensor(t, id, postRunSensor, map[string]interface{}{"count": 120, "date": date})
-	waitEvents(t, id, date, map[string]int{jt: 2, vp: 1, jc: 1, base: 1, drift: 1, rejected: 1})
-	// Read before the manual request below overwrites the row.
-	assertOwnRowTTL(t, id, types.RerunRequestSK(streamSchedule, date), at(7, 0))
+	run(2, map[string]int{jt: 3, vp: 2, jc: 2, base: 2, drift: 1, accepted: 1})
+	// Read before the next drift request overwrites the row.
+	assertOwnRowTTL(t, id, types.RerunRequestSK(streamSchedule, date), at(6, 20))
 	m := arrivalMarker(t, id, date)
 	if v, ok := m["arrived"].(*ddbtypes.AttributeValueMemberS); !ok || v.Value != "true" {
 		t.Fatalf("postrun-check marker = %#v, want arrived true", m)
 	}
-	assertOwnRowTTL(t, id, types.SensorSK("postrun-check#"+date), at(7, 0))
+	assertOwnRowTTL(t, id, types.SensorSK("postrun-check#"+date), at(6, 20))
 
-	advanceTo(t, at(8, 15))
-	writeSensor(t, id, postRunSensor, map[string]interface{}{"count": 130, "date": date})
-	waitEvents(t, id, date, map[string]int{jt: 2, vp: 1, jc: 1, base: 1, drift: 1, rejected: 1, manual: 1})
+	advanceTo(t, at(6, 40))
 	writeSensor(t, id, postRunSensor, map[string]interface{}{"count": 140, "date": date})
-	waitEvents(t, id, date, map[string]int{jt: 2, vp: 1, jc: 1, base: 1, drift: 1, rejected: 1, manual: 1, still: 1})
-	putItem(t, map[string]ddbtypes.AttributeValue{
-		"PK":          &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK(id)},
-		"SK":          &ddbtypes.AttributeValueMemberS{Value: types.RerunRequestSK(streamSchedule, date)},
-		"reason":      &ddbtypes.AttributeValueMemberS{Value: "manual"},
-		"requestedAt": &ddbtypes.AttributeValueMemberS{Value: mockNow(t).UTC().Format(time.RFC3339)},
-	})
-	waitEvents(t, id, date, map[string]int{jt: 2, vp: 1, jc: 1, base: 1, drift: 1, rejected: 2, manual: 1, still: 1})
-	want := map[string]any{"reason": "data-drift", "blockedBy": "postRun.watchWindow", "source": "sensor",
-		"sensorKey": postRunSensor, "driftField": "count"}
-	assertDetails(t, id, manual, want)
-	assertDetails(t, id, still, want)
+	run(3, map[string]int{jt: 4, vp: 3, jc: 3, base: 3, drift: 2, accepted: 2})
 
-	wantLog := []string{types.JobEventSuccess}
+	advanceTo(t, at(7, 0))
+	writeSensor(t, id, postRunSensor, map[string]interface{}{"count": 160, "date": date})
+	waitEvents(t, id, date, map[string]int{jt: 4, vp: 3, jc: 3, base: 3, drift: 2, accepted: 2, manual: 1})
+	assertLaunches(t, id, 3)
+	manualRequest()
+	run(4, map[string]int{jt: 5, vp: 4, jc: 4, base: 4, drift: 2, accepted: 3, manual: 1})
+
+	advanceTo(t, at(9, 15))
+	writeSensor(t, id, postRunSensor, map[string]interface{}{"count": 180, "date": date})
+	waitEvents(t, id, date, map[string]int{jt: 5, vp: 4, jc: 4, base: 4, drift: 2, accepted: 3, manual: 2})
+	writeSensor(t, id, postRunSensor, map[string]interface{}{"count": 190, "date": date})
+	waitEvents(t, id, date, map[string]int{jt: 5, vp: 4, jc: 4, base: 4, drift: 2, accepted: 3, manual: 2, still: 1})
+	manualRequest()
+	waitEvents(t, id, date, map[string]int{jt: 5, vp: 4, jc: 4, base: 4, drift: 2, accepted: 3, manual: 2, still: 1, rejected: 1})
+	window := map[string]any{"reason": "data-drift", "blockedBy": "postRun.watchWindow", "source": "sensor",
+		"sensorKey": postRunSensor, "driftField": "count"}
+	assertDetails(t, id, manual,
+		map[string]any{"reason": "data-drift", "blockedBy": "job.maxDriftReruns", "source": "sensor", "sensorKey": postRunSensor,
+			"driftField": "count", "previousCount": 140.0, "currentCount": 160.0, "rerunCount": 2.0, "budget": 2.0},
+		window)
+	assertDetails(t, id, still, window)
+	assertDetails(t, id, rejected, map[string]any{"reason": "manual", "why": "manual rerun limit exceeded"})
+
+	wantLog := []string{types.JobEventSuccess, types.JobEventRerunAccepted, types.JobEventSuccess, types.JobEventRerunAccepted,
+		types.JobEventSuccess, types.JobEventRerunAccepted, types.JobEventSuccess}
 	if got := jobEvents(t, id); !slices.Equal(got, wantLog) {
 		t.Fatalf("job log = %v, want %v", got, wantLog)
 	}
-	assertDetails(t, id, rejected,
-		map[string]any{"reason": "data-drift", "why": "drift rerun limit exceeded"},
-		map[string]any{"reason": "manual", "why": "manual rerun limit exceeded"})
-	assertLaunches(t, id, 1)
+	assertLaunches(t, id, 4)
 	assertTriggerStatus(t, id, date, types.TriggerStatusCompleted)
-	waitAlerts(t, id, alert{id, date, jc}, alert{id, date, drift}, alert{id, date, rejected}, alert{id, date, rejected},
-		alert{id, date, manual})
+	waitAlerts(t, id, alert{id, date, jc}, alert{id, date, jc}, alert{id, date, jc}, alert{id, date, jc},
+		alert{id, date, drift}, alert{id, date, drift}, alert{id, date, accepted}, alert{id, date, accepted},
+		alert{id, date, accepted}, alert{id, date, manual}, alert{id, date, manual}, alert{id, date, rejected})
 }

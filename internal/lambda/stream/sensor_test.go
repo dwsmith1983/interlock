@@ -1,19 +1,25 @@
 package stream
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
+	"log/slog"
 	"maps"
 	"reflect"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/aws/aws-lambda-go/events"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	ddbtypes "github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 
+	lambda "github.com/dwsmith1983/interlock/internal/lambda"
 	"github.com/dwsmith1983/interlock/internal/store/storetest"
 	"github.com/dwsmith1983/interlock/pkg/types"
 	"github.com/dwsmith1983/interlock/pkg/validation"
@@ -578,49 +584,112 @@ func TestLateData_MaxAutoRerunAge(t *testing.T) {
 }
 
 // TestLateData_RepeatedWritesAddNoJobRows: with the date's run a success and
-// its drift rerun budget spent, each late trigger-sensor write publishes
-// LATE_DATA_ARRIVAL and its late-data request is rejected with RERUN_REJECTED
-// naming the request's reason and why. The joblog keeps only the run's row,
-// so the lookup of the date's outcome does not grow with late writes.
+// its drift rerun budget (default 2) spent, each late trigger-sensor write
+// publishes LATE_DATA_ARRIVAL and asks for a manual rerun, blocked by
+// job.maxDriftReruns with the count, the budget and the write, without the
+// window or the age: MANUAL_RERUN_REQUIRED the first time,
+// MANUAL_RERUN_STILL_REQUIRED after. No late-data request is written and no
+// RERUN_REJECTED published. The joblog keeps only the run's row, so the
+// lookup of the date's outcome does not grow with late writes.
 func TestLateData_RepeatedWritesAddNoJobRows(t *testing.T) {
 	const date = "2026-03-10"
 	now := mustTime(t, "2026-03-10T13:00:00Z")
 	d, mem, sfnFake, eb := rerunWorld(t, "1773133200000", &now)
-	mem.Put("rerun", map[string]ddbtypes.AttributeValue{
-		"PK":     &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK("p")},
-		"SK":     &ddbtypes.AttributeValueMemberS{Value: types.RerunSK("stream", date, 0)},
-		"reason": &ddbtypes.AttributeValueMemberS{Value: "late-data"}})
+	putReruns(mem, "late-data", "data-drift")
 	ctx := context.Background()
 
 	for i := range 3 {
 		if err := handleRecord(ctx, d, sensorRecord(date)); err != nil {
 			t.Fatalf("late write %d: %v", i, err)
 		}
-		if err := handleRecord(ctx, d, rerunRequestRecord("late-data", now.Format(time.RFC3339))); err != nil {
-			t.Fatalf("request %d: %v", i, err)
-		}
 		now = now.Add(20 * time.Minute)
 	}
 
-	late, rejected := string(types.EventLateDataArrival), string(types.EventRerunRejected)
-	var gotTypes []string
-	for _, e := range eb.events {
-		gotTypes = append(gotTypes, e.Type)
+	if want := []string{evLate, evManual, evLate, evStill, evLate, evStill}; !slices.Equal(publishedTypes(eb), want) {
+		t.Fatalf("events = %v, want %v", publishedTypes(eb), want)
 	}
-	if want := []string{late, rejected, late, rejected, late, rejected}; !slices.Equal(gotTypes, want) {
-		t.Fatalf("events = %v, want %v", gotTypes, want)
+	if want := "manual rerun required for p: late-data, drift rerun limit reached (2/2)"; eb.events[1].Message != want {
+		t.Errorf("message = %q, want %q", eb.events[1].Message, want)
 	}
-	wantDetail := map[string]interface{}{"reason": "late-data", "why": "drift rerun limit exceeded"}
-	for i, e := range eb.events {
-		if e.Type == rejected && !maps.Equal(e.Detail, wantDetail) {
-			t.Errorf("event %d detail = %v, want %v", i, e.Detail, wantDetail)
+	got := eb.events[1].Detail
+	for k, v := range map[string]interface{}{"reason": "late-data", "source": "sensor", "blockedBy": "job.maxDriftReruns",
+		"sensorKey": "upstream", "rerunCount": 2.0, "budget": 2.0, "arrivedAt": "2026-03-10T13:00:00Z", "watchWindow": nil, "maxAutoRerunAge": nil} {
+		if got[k] != v {
+			t.Errorf("detail %s = %v, want %v", k, got[k], v)
 		}
+	}
+	if !reflect.DeepEqual(got["sensorData"], map[string]interface{}{"date": date}) {
+		t.Errorf("detail sensorData = %v, want the write's", got["sensorData"])
+	}
+	if mem.Get("control", types.PipelinePK("p"), types.RerunRequestSK("stream", date)) != nil {
+		t.Error("a late-data rerun request was written")
 	}
 	if got := jobEvents(mem); !slices.Equal(got, []string{types.JobEventSuccess}) {
 		t.Errorf("job rows = %v, want [%s]", got, types.JobEventSuccess)
 	}
-	if sfnFake.calls != 0 || len(mem.Items("rerun")) != 1 {
-		t.Errorf("StartExecution calls %d, rerun rows %d; want 0 and 1", sfnFake.calls, len(mem.Items("rerun")))
+	if sfnFake.calls != 0 || len(mem.Items("rerun")) != 2 {
+		t.Errorf("StartExecution calls %d, rerun rows %d; want 0 and 2", sfnFake.calls, len(mem.Items("rerun")))
+	}
+}
+
+// TestLateData_DriftBudgetEdges: with the drift budget spent, late data past
+// job.maxAutoRerunAge (24h) asks for a manual rerun blocked by the age, with
+// no count. Inside the age (48h) an excluded date is not counted, and a failed
+// count is logged and taken as not spent: both publish LATE_DATA_ARRIVAL and
+// write the request, which the request site excludes or counts again.
+func TestLateData_DriftBudgetEdges(t *testing.T) {
+	for _, tt := range []struct {
+		name, age         string // age: job.maxAutoRerunAge; empty means 24h
+		excluded, failCnt bool
+		wantEvents        []string
+		wantRequest       bool
+	}{
+		{name: "past the age", wantEvents: []string{evLate, evManual}},
+		{name: "excluded date", age: "48h", excluded: true, wantEvents: []string{evLate}, wantRequest: true},
+		{name: "count fails", age: "48h", failCnt: true, wantEvents: []string{evLate}, wantRequest: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			d, mem, eb := manualRerunWorld(t, httpJobConfig, types.JobEventSuccess, func(c *types.PipelineConfig) {
+				c.Job.MaxAutoRerunAge = cmp.Or(tt.age, "24h")
+				if tt.excluded {
+					c.Schedule.Exclude = &types.ExclusionConfig{Dates: []string{manualDate}}
+				}
+			})
+			putReruns(mem, "late-data", "data-drift")
+			logs := &bytes.Buffer{}
+			d.Logger = slog.New(slog.NewTextHandler(logs, nil))
+			if tt.failCnt {
+				failRerunCount(d)
+			}
+			handleRecords(t, d, lateRecord(nil))
+
+			if got := publishedTypes(eb); !slices.Equal(got, tt.wantEvents) {
+				t.Fatalf("events = %v, want %v", got, tt.wantEvents)
+			}
+			if req := mem.Get("control", types.PipelinePK("p"), types.RerunRequestSK("stream", manualDate)); (strAttr(req["reason"]) == "late-data") != tt.wantRequest {
+				t.Errorf("late-data request = %v, want written %v", req, tt.wantRequest)
+			}
+			if len(eb.events) > 1 {
+				if got := eb.events[1].Detail; got["blockedBy"] != "job.maxAutoRerunAge" || got["rerunCount"] != nil || got["budget"] != nil {
+					t.Errorf("detail = %v, want blockedBy job.maxAutoRerunAge and no rerunCount or budget", got)
+				}
+			}
+			if tt.failCnt && !strings.Contains(logs.String(), "count failed") {
+				t.Errorf("logged %q, want the count error", logs.String())
+			}
+		})
+	}
+}
+
+// failRerunCount makes every rerun-table query of d's store fail.
+func failRerunCount(d *lambda.Deps) {
+	fake := d.Store.Client.(*storetest.FakeDynamo)
+	query := fake.QueryFn
+	fake.QueryFn = func(ctx context.Context, in *dynamodb.QueryInput) (*dynamodb.QueryOutput, error) {
+		if *in.TableName == "rerun" {
+			return nil, errors.New("count failed")
+		}
+		return query(ctx, in)
 	}
 }
 

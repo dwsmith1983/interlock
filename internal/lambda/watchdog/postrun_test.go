@@ -280,6 +280,15 @@ func TestDetectMissingPostRunSensors_DriftRerun(t *testing.T) {
 		c.SLA = nil
 		c.PostRun = &types.PostRunConfig{Rules: []types.ValidationRule{{Key: "row-count", Check: types.CheckExists}}}
 	})
+	// The drift's rerun budget count (a filtered query Mem lacks): no reruns.
+	fake := d.Store.Client.(*storetest.FakeDynamo)
+	query := fake.QueryFn
+	fake.QueryFn = func(ctx context.Context, in *dynamodb.QueryInput) (*dynamodb.QueryOutput, error) {
+		if *in.TableName == d.Store.RerunTable && in.FilterExpression != nil {
+			return &dynamodb.QueryOutput{}, nil
+		}
+		return query(ctx, in)
+	}
 	ctx := context.Background()
 	now := time.Date(2026, 3, 10, 12, 0, 0, 0, time.UTC)
 	d.NowFunc = func() time.Time { return now }
