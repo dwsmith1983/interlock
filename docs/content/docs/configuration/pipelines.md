@@ -353,7 +353,7 @@ For an hourly run, add `"hour": {"S": "07"}` to `data`. Write numbers as `N`, su
 Each sensor write that changes the item reaches the stream-router Lambda through the DynamoDB stream (a `PutItem` that changes nothing emits no stream record). Only a write of the trigger sensor (`schedule.trigger.key`) starts a Step Functions execution, and only when all of these hold:
 
 - the write passes the trigger condition;
-- the current day in `schedule.timezone` (UTC when unset) is not [excluded](../schedules/#calendar-exclusions);
+- the run date the sensor names is not [excluded](../schedules/#calendar-exclusions);
 - the pipeline is not in dry run;
 - the run date's [cutoff](../schedules/#cutoff) has not passed;
 - the run date has no trigger row yet, so no run holds it.

@@ -196,6 +196,7 @@ func TestDetectMissedInclusionSchedules(t *testing.T) {
 		dates   []string // schedule.include.dates; nil means no include
 		trigger string   // date of a COMPLETED trigger row
 		marked  string   // date whose marker is already there
+		exclude []string // schedule.exclude.dates
 		dryRun  bool
 		tm, tz  string // schedule.time and schedule.timezone
 		now     time.Time
@@ -206,6 +207,9 @@ func TestDetectMissedInclusionSchedules(t *testing.T) {
 			c.SLA, c.Schedule.Time, c.Schedule.Timezone = nil, tt.tm, tt.tz
 			if tt.dates != nil {
 				c.Schedule.Include = &types.InclusionConfig{Dates: tt.dates}
+			}
+			if tt.exclude != nil {
+				c.Schedule.Exclude = &types.ExclusionConfig{Dates: tt.exclude}
 			}
 			if tt.dryRun {
 				c.DryRun, c.Job.Type, c.Job.Config = true, types.TriggerHTTP, httpJobConfig
@@ -266,6 +270,11 @@ func TestDetectMissedInclusionSchedules(t *testing.T) {
 		// The check looks back 8 days from slaTestDate (2026-03-10).
 		{name: "older than the lookback", dates: []string{"2026-03-01", "2026-03-15"}},
 		{name: "oldest day in the lookback", dates: []string{"2026-03-02", "2026-03-15"}, want: []string{"2026-03-02"}},
+		// Exclusions apply to each inclusion date, not to the pass's own date.
+		{name: "excluded inclusion date", dates: []string{"2026-11-27", "2026-11-29"}, exclude: []string{"2026-11-29"},
+			now: time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC), want: []string{"2026-11-27"}},
+		{name: "pass on an excluded day", dates: []string{"2026-11-27", "2026-11-29"}, exclude: []string{"2026-11-29"},
+			now: time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC), want: []string{"2026-11-27"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) { run(t, tt) })

@@ -41,19 +41,3 @@ func IsExcludedDate(cfg *types.PipelineConfig, dateStr string) bool {
 	}
 	return IsExcludedTime(excl, t)
 }
-
-// IsExcluded checks whether the pipeline should be excluded from running
-// based on calendar exclusions (weekends and specific dates).
-// When no timezone is configured, now is used as-is (preserving its
-// original location, which is UTC in AWS Lambda).
-func IsExcluded(cfg *types.PipelineConfig, now time.Time) bool {
-	excl := cfg.Schedule.Exclude
-	if excl == nil {
-		return false
-	}
-	t := now
-	if cfg.Schedule.Timezone != "" {
-		t = now.In(ResolveTimezone(cfg.Schedule.Timezone))
-	}
-	return IsExcludedTime(excl, t)
-}

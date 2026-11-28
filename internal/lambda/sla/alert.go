@@ -10,11 +10,25 @@ import (
 	"github.com/dwsmith1983/interlock/pkg/types"
 )
 
-// handleSLAFireAlert publishes an SLA alert event to EventBridge.
+// handleSLAFireAlert publishes an SLA alert event to EventBridge, unless the
+// run date is calendar-excluded or the run has finished.
 func handleSLAFireAlert(ctx context.Context, d *lambda.Deps, input lambda.SLAMonitorInput) (lambda.SLAMonitorOutput, error) {
+	output := func() (lambda.SLAMonitorOutput, error) {
+		return lambda.SLAMonitorOutput{AlertType: input.AlertType, FiredAt: d.Now().UTC().Format(time.RFC3339)}, nil
+	}
 	var tr *types.ControlRecord
 	if d.Store != nil {
-		var err error
+		// A schedule made before its date joined a calendar stays quiet. A
+		// failed read alerts anyway: a lost alert costs more than a stray one.
+		cfg, err := d.Store.GetConfig(ctx, input.PipelineID)
+		if err != nil {
+			d.Logger.WarnContext(ctx, "config lookup failed in fire-alert, proceeding with alert",
+				"pipeline", input.PipelineID, "error", err)
+		} else if cfg != nil && lambda.IsExcludedDate(cfg, input.Date) {
+			d.Logger.InfoContext(ctx, "suppressing SLA alert: run date excluded by calendar",
+				"pipeline", input.PipelineID, "date", input.Date, "alertType", input.AlertType)
+			return output()
+		}
 		tr, err = d.Store.GetTrigger(ctx, input.PipelineID, input.ScheduleID, input.Date)
 		if err != nil {
 			d.Logger.WarnContext(ctx, "trigger lookup failed in fire-alert, proceeding with alert",
@@ -22,7 +36,7 @@ func handleSLAFireAlert(ctx context.Context, d *lambda.Deps, input lambda.SLAMon
 		} else if finished, reason := lambda.RunFinished(ctx, d, tr, input.PipelineID, input.ScheduleID, input.Date); finished {
 			d.Logger.InfoContext(ctx, "suppressing SLA alert", "reason", reason,
 				"pipeline", input.PipelineID, "date", input.Date, "alertType", input.AlertType)
-			return lambda.SLAMonitorOutput{AlertType: input.AlertType, FiredAt: d.Now().UTC().Format(time.RFC3339)}, nil
+			return output()
 		}
 	}
 
@@ -31,7 +45,7 @@ func handleSLAFireAlert(ctx context.Context, d *lambda.Deps, input lambda.SLAMon
 		if err == nil && !d.Now().UTC().Before(breachAt) {
 			d.Logger.InfoContext(ctx, "suppressing SLA_WARNING (past breach time)",
 				"pipeline", input.PipelineID, "breachAt", input.BreachAt)
-			return lambda.SLAMonitorOutput{AlertType: input.AlertType, FiredAt: d.Now().UTC().Format(time.RFC3339)}, nil
+			return output()
 		}
 	}
 
@@ -64,10 +78,7 @@ func handleSLAFireAlert(ctx context.Context, d *lambda.Deps, input lambda.SLAMon
 		return lambda.SLAMonitorOutput{}, fmt.Errorf("publish SLA event: %w", err)
 	}
 
-	return lambda.SLAMonitorOutput{
-		AlertType: input.AlertType,
-		FiredAt:   d.Now().UTC().Format(time.RFC3339),
-	}, nil
+	return output()
 }
 
 // addDeadline adds the configured deadline, if any, and the time zone it is

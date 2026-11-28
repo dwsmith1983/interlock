@@ -18,6 +18,7 @@ import (
 	"github.com/aws/aws-lambda-go/events"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	ddbtypes "github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
+	"github.com/aws/aws-sdk-go-v2/service/eventbridge"
 
 	lambda "github.com/dwsmith1983/interlock/internal/lambda"
 	"github.com/dwsmith1983/interlock/internal/store/storetest"
@@ -112,22 +113,16 @@ func startDates(t *testing.T, sfnFake *countingSFN) []string {
 
 // TestSensorEvent_Gates: what stops a trigger sensor before it starts a run.
 // The sensor names 2026-03-06 (a Friday) and now is testNow (Saturday
-// 2026-03-07) unless a row says otherwise. Calendar exclusion is checked on the
-// wall-clock date, not the sensor's date, and publishes PIPELINE_EXCLUDED.
-// A completed row inside its watch window would publish a post-run verdict
-// for a sensor that matched a post-run rule.
+// 2026-03-07) unless a row says otherwise. Calendar exclusion is checked in
+// TestSensorEvent_ExclusionByRunDate. A completed row inside its watch window
+// would publish a post-run verdict for a sensor that matched a post-run rule.
 func TestSensorEvent_Gates(t *testing.T) {
 	const date = "2026-03-06"
-	triggered, excluded := []string{string(types.EventJobTriggered)}, []string{string(types.EventPipelineExcluded)}
-	exclude := func(e types.ExclusionConfig) func(*types.PipelineConfig) {
-		return func(c *types.PipelineConfig) { c.Schedule.Exclude = &e }
-	}
-	weekends := exclude(types.ExclusionConfig{Weekends: true})
+	triggered := []string{string(types.EventJobTriggered)}
 	tests := []struct {
 		name       string
 		key        string // sensor key; empty means upstream
 		status     string // the sensor's status field, if set
-		now        string // empty means testNow
 		completed  bool   // the date has a COMPLETED trigger row
 		tweak      func(*types.PipelineConfig)
 		wantSFN    int
@@ -142,11 +137,6 @@ func TestSensorEvent_Gates(t *testing.T) {
 		{name: "check fails", status: "not-ready", tweak: func(c *types.PipelineConfig) {
 			c.Schedule.Trigger = &types.TriggerCondition{Key: "upstream", Check: types.CheckEquals, Field: "status", Value: "ready", Cutoff: "23:59", CutoffDayOffset: 7}
 		}},
-		{name: "wall clock excluded", tweak: exclude(types.ExclusionConfig{Dates: []string{"2026-03-07"}}), wantEvents: excluded},
-		{name: "Saturday", tweak: weekends, wantEvents: excluded},
-		{name: "Monday (guard)", tweak: weekends, now: "2026-03-09T12:00:00Z", wantSFN: 1, wantEvents: triggered},
-		{name: "sensor date excluded, wall clock not (guard)", tweak: exclude(types.ExclusionConfig{Dates: []string{date}}),
-			wantSFN: 1, wantEvents: triggered},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -161,10 +151,6 @@ func TestSensorEvent_Gates(t *testing.T) {
 			d, mem, sfnFake, eb := jobWorld(t, cfg)
 			if tt.completed {
 				mem.Put("control", completedRow(date, "2026-03-07T11:00:00Z"))
-			}
-			if tt.now != "" {
-				now := mustTime(t, tt.now)
-				d.NowFunc = func() time.Time { return now }
 			}
 			data := map[string]events.DynamoDBAttributeValue{"date": events.NewStringAttribute(date)}
 			if tt.status != "" {
@@ -184,6 +170,94 @@ func TestSensorEvent_Gates(t *testing.T) {
 			}
 			if present := mem.Get("control", types.PipelinePK("p"), types.TriggerSK("stream", date)) != nil; present != (tt.wantSFN == 1 || tt.completed) {
 				t.Errorf("trigger row present = %v, want %v", present, tt.wantSFN == 1 || tt.completed)
+			}
+		})
+	}
+}
+
+// datedEventBridge records the date of each event it passes on to the
+// recordingEventBridge inside it.
+type datedEventBridge struct {
+	*recordingEventBridge
+	dates []string
+}
+
+func (r *datedEventBridge) PutEvents(ctx context.Context, in *eventbridge.PutEventsInput, opts ...func(*eventbridge.Options)) (*eventbridge.PutEventsOutput, error) {
+	for _, e := range in.Entries {
+		var evt types.InterlockEvent
+		if err := json.Unmarshal([]byte(*e.Detail), &evt); err != nil {
+			return nil, err
+		}
+		r.dates = append(r.dates, evt.Date)
+	}
+	return r.recordingEventBridge.PutEvents(ctx, in, opts...)
+}
+
+// TestSensorEvent_ExclusionByRunDate: calendar exclusions apply to the run
+// date the sensor names, not to the wall-clock date. A run date excluded by
+// the calendar publishes one PIPELINE_EXCLUDED for that date and starts
+// nothing, in dry run too; a T+1 sensor written on an excluded or weekend day
+// for a run date that is not excluded starts its run. A sensor without a date
+// is dated by the current UTC day, whatever schedule.timezone says.
+func TestSensorEvent_ExclusionByRunDate(t *testing.T) {
+	const msg = "sensor trigger suppressed for p: run date 2026-11-29 excluded by calendar"
+	excluded := []string{string(types.EventPipelineExcluded)}
+	tests := []struct {
+		name, now, date string // date: the run date, written to the sensor unless noDate
+		tz              string
+		weekends, dry   bool
+		noDate          bool
+		wantSFN         int
+		wantEvents      []string
+	}{
+		{name: "run date excluded", now: "2026-11-30T06:00:00Z", date: "2026-11-29", wantEvents: excluded},
+		{name: "run date excluded, dry run", now: "2026-11-30T06:00:00Z", date: "2026-11-29", dry: true, wantEvents: excluded},
+		{name: "wall clock excluded, run date not", now: "2026-11-29T06:00:00Z", date: "2026-11-28",
+			wantSFN: 1, wantEvents: []string{string(types.EventJobTriggered)}},
+		{name: "Saturday, Friday run date", now: "2026-11-28T06:00:00Z", date: "2026-11-27", weekends: true,
+			wantSFN: 1, wantEvents: []string{string(types.EventJobTriggered)}},
+		{name: "Sunday run date", now: "2026-11-30T06:00:00Z", date: "2026-11-29", weekends: true, wantEvents: excluded},
+		// Friday 20:00 UTC is Saturday 05:00 in Tokyo; the run date is the UTC Friday.
+		{name: "no date, Saturday in Tokyo", now: "2026-11-27T20:00:00Z", date: "2026-11-27", tz: "Asia/Tokyo", weekends: true, noDate: true,
+			wantSFN: 1, wantEvents: []string{string(types.EventJobTriggered)}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			excl := types.ExclusionConfig{Dates: []string{"2026-11-29"}}
+			if tt.weekends {
+				excl = types.ExclusionConfig{Weekends: true}
+			}
+			d, mem, sfnFake, inner := jobWorld(t, types.PipelineConfig{
+				Pipeline: types.PipelineIdentity{ID: "p"},
+				Schedule: types.ScheduleConfig{Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7},
+					Exclude: &excl, Timezone: tt.tz},
+				Job:    types.JobConfig{Type: types.TriggerHTTP, Config: httpJobConfig},
+				DryRun: tt.dry,
+			})
+			eb := &datedEventBridge{recordingEventBridge: inner}
+			d.EventBridge = eb
+			now := mustTime(t, tt.now)
+			d.NowFunc = func() time.Time { return now }
+
+			record := sensorRecord(tt.date)
+			if tt.noDate {
+				record = sensorRecordWith("upstream", map[string]events.DynamoDBAttributeValue{})
+			}
+			if err := handleRecord(context.Background(), d, record); err != nil {
+				t.Fatalf("handleRecord: %v", err)
+			}
+
+			if got := publishedTypes(inner); sfnFake.calls != tt.wantSFN || !slices.Equal(got, tt.wantEvents) {
+				t.Fatalf("StartExecution calls %d, events %v; want %d and %v", sfnFake.calls, got, tt.wantSFN, tt.wantEvents)
+			}
+			if !slices.Equal(eb.dates, []string{tt.date}) {
+				t.Errorf("event dates = %v, want [%s]", eb.dates, tt.date)
+			}
+			if tt.wantSFN == 0 && inner.events[0].Message != msg {
+				t.Errorf("message = %q, want %q", inner.events[0].Message, msg)
+			}
+			if present := mem.Get("control", types.PipelinePK("p"), types.TriggerSK("stream", tt.date)) != nil; present != (tt.wantSFN == 1) {
+				t.Errorf("trigger row present = %v, want %v", present, tt.wantSFN == 1)
 			}
 		})
 	}
@@ -302,7 +376,7 @@ func TestSensorEvent_Cutoff(t *testing.T) {
 		{name: "yesterday's sensor", date: yesterday, now: at(10, 10, 0), wantStatus: final, wantEvents: []string{expired}, wantAt: "2026-03-09T14:00:00Z"},
 		{name: "excluded date", date: yesterday, now: at(10, 14, 30), tweak: func(c *types.PipelineConfig) {
 			c.Schedule.Exclude = &types.ExclusionConfig{Dates: []string{yesterday}}
-		}},
+		}, wantEvents: []string{string(types.EventPipelineExcluded)}},
 		{name: "terminal job, no row", now: at(10, 14, 30), jobRow: types.JobEventSuccess},
 		{name: "exhausted job row, no trigger row", now: at(10, 14, 30), jobRow: types.JobEventInfraTriggerExhausted,
 			wantStatus: final, wantEvents: []string{expired}, wantAt: "2026-03-10T14:00:00Z"},
@@ -634,26 +708,22 @@ func TestLateData_RepeatedWritesAddNoJobRows(t *testing.T) {
 
 // TestLateData_DriftBudgetEdges: with the drift budget spent, late data past
 // job.maxAutoRerunAge (24h) asks for a manual rerun blocked by the age, with
-// no count. Inside the age (48h) an excluded date is not counted, and a failed
-// count is logged and taken as not spent: both publish LATE_DATA_ARRIVAL and
-// write the request, which the request site excludes or counts again.
+// no count. Inside the age (48h) a failed count is logged and taken as not
+// spent: it publishes LATE_DATA_ARRIVAL and writes the request, which the
+// request site counts again. An excluded run date never gets this far.
 func TestLateData_DriftBudgetEdges(t *testing.T) {
 	for _, tt := range []struct {
-		name, age         string // age: job.maxAutoRerunAge; empty means 24h
-		excluded, failCnt bool
-		wantEvents        []string
-		wantRequest       bool
+		name, age   string // age: job.maxAutoRerunAge; empty means 24h
+		failCnt     bool
+		wantEvents  []string
+		wantRequest bool
 	}{
 		{name: "past the age", wantEvents: []string{evLate, evManual}},
-		{name: "excluded date", age: "48h", excluded: true, wantEvents: []string{evLate}, wantRequest: true},
 		{name: "count fails", age: "48h", failCnt: true, wantEvents: []string{evLate}, wantRequest: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			d, mem, eb := manualRerunWorld(t, httpJobConfig, types.JobEventSuccess, func(c *types.PipelineConfig) {
 				c.Job.MaxAutoRerunAge = cmp.Or(tt.age, "24h")
-				if tt.excluded {
-					c.Schedule.Exclude = &types.ExclusionConfig{Dates: []string{manualDate}}
-				}
 			})
 			putReruns(mem, "late-data", "data-drift")
 			logs := &bytes.Buffer{}
