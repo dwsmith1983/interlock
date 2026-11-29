@@ -87,6 +87,7 @@ func main() {
 	deps := &ilambda.Deps{
 		Store:           s,
 		ConfigCache:     cache,
+		Mapping:         cache.Mapping,
 		SFNClient:       sfn.NewFromConfig(cfg),
 		EventBridge:     eventbridge.NewFromConfig(cfg),
 		TriggerRunner:   runner,

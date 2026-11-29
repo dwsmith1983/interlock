@@ -200,9 +200,9 @@ func TestBuildSFNConfig(t *testing.T) {
 			assert.Equal(t, 3600, sc.JobPollWindowSeconds)
 		}},
 		{"WithSLA", func(c *types.PipelineConfig) {
-			c.SLA = &types.SLAConfig{Deadline: "08:00", ExpectedDuration: "30m", Critical: true}
+			c.SLA = &types.SLAConfig{Deadline: "08:00", ExpectedDuration: "30m"}
 		}, func(t *testing.T, sc lambda.SFNConfig) {
-			assert.Equal(t, &lambda.SFNSLA{Deadline: "08:00", ExpectedDuration: "30m", MaxDuration: "", Timezone: "UTC", Critical: true}, sc.SLA)
+			assert.Equal(t, &lambda.SFNSLA{Deadline: "08:00", ExpectedDuration: "30m", MaxDuration: "", Timezone: "UTC"}, sc.SLA)
 		}},
 		{"BadInterval", func(c *types.PipelineConfig) { c.Schedule.Evaluation.Interval = "bogus" }, func(t *testing.T, sc lambda.SFNConfig) {
 			assert.Equal(t, 300, sc.EvaluationIntervalSeconds)

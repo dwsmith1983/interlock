@@ -201,7 +201,6 @@ sla:
 | `expectedDuration` | duration | Expected time for the job to complete; the warning fires this long before the breach. Required with `deadline`, and must be a positive Go duration (`30m`, `1h30m`). With `maxDuration` it must be positive and below `maxDuration`. A relative SLA with no `expectedDuration` warns at 75% of `maxDuration` |
 | `maxDuration` | duration | Relative SLA: the time budget from the first sensor arrival, a positive Go duration of at most `24h`; zero or negative rejects the config as `CONFIG_INVALID` |
 | `timezone` | string | IANA time zone name (for example `America/New_York`) for `deadline`. Empty means `UTC`. An unknown name, or `Local`, rejects the config as `CONFIG_INVALID` |
-| `critical` | bool | Accepted and passed into the state machine input; nothing reads it |
 
 ### Deadline Day
 

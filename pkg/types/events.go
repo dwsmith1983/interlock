@@ -66,4 +66,7 @@ type InterlockEvent struct {
 	Message    string                 `json:"message,omitempty"`
 	Timestamp  time.Time              `json:"timestamp"`
 	Detail     map[string]interface{} `json:"detail,omitempty"`
+	// Criticality is the pipeline's level from the mapping row (rules match
+	// detail.criticality); empty when the publisher reads no mapping.
+	Criticality string `json:"criticality,omitempty"`
 }

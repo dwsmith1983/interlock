@@ -85,6 +85,19 @@ func TestHandleEventSink(t *testing.T) {
 		}, soleEvent(t, mem))
 	})
 
+	t.Run("criticality is an attribute only when the event has one", func(t *testing.T) {
+		d, _, mem := newSinkDeps(90)
+		evt := breach(time.Date(2026, 3, 4, 10, 15, 0, 0, time.UTC))
+		evt.Criticality = types.LevelHigh
+
+		require.NoError(t, sink.HandleEventSink(context.Background(), d, sinkInput(t, "SLA_BREACH", evt)))
+		assert.Equal(t, &ddbtypes.AttributeValueMemberS{Value: "high"}, soleEvent(t, mem)["criticality"])
+
+		d, _, mem = newSinkDeps(90)
+		require.NoError(t, sink.HandleEventSink(context.Background(), d, sinkInput(t, "SLA_BREACH", breach(sinkNow))))
+		assert.NotContains(t, soleEvent(t, mem), "criticality")
+	})
+
 	t.Run("zero timestamp uses now", func(t *testing.T) {
 		d, _, mem := newSinkDeps(90)
 

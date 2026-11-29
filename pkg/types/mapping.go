@@ -5,10 +5,11 @@ import (
 	"fmt"
 )
 
-// Mapping is the operations-owned mapping row; this release reads its shared
-// skip calendars. Terraform validates it; Go trusts it.
+// Mapping is the operations-owned mapping row: shared skip calendars and each
+// pipeline's criticality level. Terraform validates it; Go trusts it.
 type Mapping struct {
-	Calendars map[string][]DateRange `json:"calendars,omitempty"`
+	Calendars map[string][]DateRange   `json:"calendars,omitempty"`
+	Pipelines map[string]PipelineLevel `json:"pipelines,omitempty"`
 }
 
 // DateRange is an inclusive range of YYYY-MM-DD dates.
@@ -34,3 +35,36 @@ func (r *DateRange) UnmarshalJSON(data []byte) error {
 // Contains reports whether date (YYYY-MM-DD) is in the range; the fixed-width
 // form makes a string compare a date compare.
 func (r DateRange) Contains(date string) bool { return r.From <= date && date <= r.To }
+
+// PipelineLevel is one pipeline's mapping entry.
+type PipelineLevel struct {
+	Criticality string `json:"criticality"`
+}
+
+// The four criticality levels.
+const (
+	LevelCritical    = "critical"
+	LevelHigh        = "high"
+	LevelLow         = "low"
+	LevelNonCritical = "non-critical"
+)
+
+// Criticality returns the pipeline's level. A nil mapping, a missing entry
+// and a missing or unknown level give LevelCritical, so a gap pages.
+func (m *Mapping) Criticality(pipelineID string) string {
+	if m == nil {
+		return LevelCritical
+	}
+	if level := m.Pipelines[pipelineID].Criticality; isLevel(level) {
+		return level
+	}
+	return LevelCritical
+}
+
+func isLevel(level string) bool {
+	switch level {
+	case LevelCritical, LevelHigh, LevelLow, LevelNonCritical:
+		return true
+	}
+	return false
+}

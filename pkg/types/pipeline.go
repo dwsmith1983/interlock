@@ -84,7 +84,6 @@ type SLAConfig struct {
 	ExpectedDuration  string `yaml:"expectedDuration,omitempty" json:"expectedDuration,omitempty"`   // e.g. "30m"
 	MaxDuration       string `yaml:"maxDuration,omitempty" json:"maxDuration,omitempty"`             // e.g. "2h"; relative SLA from first sensor arrival
 	Timezone          string `yaml:"timezone,omitempty" json:"timezone,omitempty"`
-	Critical          bool   `yaml:"critical,omitempty" json:"critical,omitempty"`
 }
 
 // ValidationConfig defines the rules that must pass before triggering.

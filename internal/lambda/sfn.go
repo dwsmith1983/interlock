@@ -61,7 +61,6 @@ type SFNSLA struct {
 	ExpectedDuration string `json:"expectedDuration"`
 	MaxDuration      string `json:"maxDuration"`
 	Timezone         string `json:"timezone"`
-	Critical         bool   `json:"critical"`
 }
 
 // BuildSFNConfig converts a PipelineConfig into the config block for the SFN input.
@@ -91,7 +90,6 @@ func BuildSFNConfig(cfg *types.PipelineConfig) SFNConfig {
 			ExpectedDuration: cfg.SLA.ExpectedDuration,
 			MaxDuration:      cfg.SLA.MaxDuration,
 			Timezone:         tz,
-			Critical:         cfg.SLA.Critical,
 		}
 	}
 

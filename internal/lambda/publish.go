@@ -12,6 +12,7 @@ import (
 
 // PublishEvent sends an event to EventBridge. It is safe to call when
 // EventBridge is nil or EventBusName is empty (returns nil with no action).
+// With d.Mapping set the event carries the pipeline's criticality.
 func PublishEvent(ctx context.Context, d *Deps, eventType, pipelineID, schedule, date, message string, detail ...map[string]interface{}) error {
 	if d.EventBridge == nil || d.EventBusName == "" {
 		return nil
@@ -23,6 +24,9 @@ func PublishEvent(ctx context.Context, d *Deps, eventType, pipelineID, schedule,
 		Date:       date,
 		Message:    message,
 		Timestamp:  d.Now(),
+	}
+	if d.Mapping != nil {
+		evt.Criticality = criticality(ctx, d, pipelineID)
 	}
 	if len(detail) > 0 && detail[0] != nil {
 		evt.Detail = detail[0]
@@ -59,4 +63,15 @@ func PublishEvent(ctx context.Context, d *Deps, eventType, pipelineID, schedule,
 		return fmt.Errorf("publish %s event: partial failure (code=%s, message=%s)", eventType, code, msg)
 	}
 	return nil
+}
+
+// criticality is the pipeline's level from the cached mapping row. A row that
+// cannot be read or decoded gives critical, so the event still pages.
+func criticality(ctx context.Context, d *Deps, pipelineID string) string {
+	m, err := d.Mapping.Get(ctx)
+	if err != nil {
+		d.Logger.WarnContext(ctx, "mapping unavailable, event marked critical", "pipeline", pipelineID, "error", err)
+		return types.LevelCritical
+	}
+	return m.Criticality(pipelineID)
 }

@@ -26,7 +26,6 @@ schedule:
 sla:
   deadline: "08:00"
   expectedDuration: 30m
-  critical: true
 validation:
   trigger: "ALL"
   rules:
@@ -65,7 +64,6 @@ func TestPipelineConfig_UnmarshalYAML(t *testing.T) {
 	assert.Equal(t, "1h", cfg.Schedule.Evaluation.Window)
 	assert.Equal(t, "5m", cfg.Schedule.Evaluation.Interval)
 	assert.Equal(t, "08:00", cfg.SLA.Deadline)
-	assert.True(t, cfg.SLA.Critical)
 	assert.Equal(t, "ALL", cfg.Validation.Trigger)
 	assert.Len(t, cfg.Validation.Rules, 2)
 	assert.Equal(t, types.CheckEquals, cfg.Validation.Rules[0].Check)
@@ -244,7 +242,6 @@ func TestPipelineConfig_ExclusionSchedule(t *testing.T) {
 	assert.Equal(t, "09:00", cfg.SLA.Deadline)
 	assert.Equal(t, "1h", cfg.SLA.ExpectedDuration)
 	assert.Equal(t, "America/Chicago", cfg.SLA.Timezone)
-	assert.False(t, cfg.SLA.Critical)
 
 	assert.Equal(t, "ALL", cfg.Validation.Trigger)
 	assert.Len(t, cfg.Validation.Rules, 3)
@@ -283,7 +280,6 @@ func TestPipelineConfig_DeepCopy(t *testing.T) {
 		require.NotNil(t, cp.SLA)
 		assert.Equal(t, cfg.SLA.Deadline, cp.SLA.Deadline)
 		assert.Equal(t, cfg.SLA.ExpectedDuration, cp.SLA.ExpectedDuration)
-		assert.Equal(t, cfg.SLA.Critical, cp.SLA.Critical)
 
 		assert.Equal(t, cfg.Validation.Trigger, cp.Validation.Trigger)
 		require.Len(t, cp.Validation.Rules, len(cfg.Validation.Rules))

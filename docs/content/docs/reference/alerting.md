@@ -128,6 +128,7 @@ Events follow the standard EventBridge envelope format:
     "pipelineId": "gold-revenue",
     "scheduleId": "stream",
     "date": "2026-03-01",
+    "criticality": "high",
     "message": "pipeline gold-revenue: SLA_WARNING",
     "timestamp": "2026-03-01T10:00:00.482913Z",
     "detail": {
@@ -143,6 +144,8 @@ Events follow the standard EventBridge envelope format:
 ```
 
 The outer `detail` object always includes `pipelineId`. `scheduleId` is `cron` for a pipeline with `schedule.cron` and `stream` otherwise. The inner `detail` map holds the fields of that event type; an event without any has none.
+
+`criticality` is the pipeline's level from the [mapping file](../../configuration/mapping/): `critical`, `high`, `low` or `non-critical`. A rule matches it as `detail.criticality`. All four publishers set it on every event. A pipeline with no level in the mapping row, an event with no pipeline (`WATCHDOG_DEGRADED`), no mapping row, or a row the Lambda cannot read or decode gives `critical`, so a gap pages rather than going quiet; a failed read also logs a warning, and the event is still published. The publishers cache the row for 5 minutes, so a changed level reaches events within that time. `INFRA_ALARM` events come from CloudWatch, not from a publisher, and have no `criticality`.
 
 ## Creating EventBridge Rules
 
@@ -235,13 +238,14 @@ The events table uses:
 - **SK**: `{tsMillis}#{eventType}#{hash}`, sorted by the event's time in epoch milliseconds. `hash` is the first 16 hex characters of the SHA-256 of the event's content. Two events of one type in the same millisecond each keep their row. An event delivered more than once is one row.
 - **GSI1**: `eventType` → `timestamp` — query all events of a given type
 
-The table is named `{env}-interlock-events`. Each event row also holds `eventType`, `timestamp` (epoch milliseconds, a number), `pipelineId`, `scheduleId`, `date` (the run date, empty for events without one), `message` and `ttl`. An event with details has them in the map `detail`, whose keys differ per event type. A `JOB_FAILED` row as plain JSON, without `PK`, `SK`, `eventType`, `timestamp` and `ttl`:
+The table is named `{env}-interlock-events`. Each event row also holds `eventType`, `timestamp` (epoch milliseconds, a number), `pipelineId`, `scheduleId`, `date` (the run date, empty for events without one), `message`, `criticality` (the event's level; absent when the event has none, as for `INFRA_ALARM`) and `ttl`. An event with details has them in the map `detail`, whose keys differ per event type. A `JOB_FAILED` row as plain JSON, without `PK`, `SK`, `eventType`, `timestamp` and `ttl`:
 
 ```json
 {
   "pipelineId": "gold-revenue",
   "scheduleId": "stream",
   "date": "2026-03-04",
+  "criticality": "high",
   "message": "job fail for gold-revenue: table not found",
   "detail": {
     "event": "fail",
@@ -323,7 +327,7 @@ The module deploys an `alert-dispatcher` Lambda that reads from an SQS alert que
 
 With `slack_bot_token`, `slack_secret_arn` and `slack_channel_id` all empty, the dispatcher runs in logging-only mode and writes each alert to its log; once a token or secret is set, `slack_channel_id` is required.
 
-**Message text**: each message starts with an icon. A red circle marks failures, timeouts, SLA breaches, missed schedules and cutoffs, post-run drift, `CONFIG_INVALID`, `INFRA_ALARM` and `MANUAL_RERUN_REQUIRED`; a yellow circle marks `SLA_WARNING` and `RELATIVE_SLA_WARNING`; a check mark marks `SLA_MET`. Every other event gets an info icon, among them `POST_RUN_SENSOR_MISSING`, `RERUN_REJECTED` and the dry-run events. In event values, control characters (newlines and tabs too), line and paragraph separators and bidirectional controls become spaces, and `&`, `<` and `>` are escaped. An SLA alert with a `deadline` shows it as `Deadline 06:00 America/New_York (2026-03-01T11:00:00Z)`: the configured deadline, its time zone and the breach time in UTC.
+**Message text**: the first line is `<icon> *<detail-type>* | <pipeline> | <date> | <criticality>`, for example `*JOB_FAILED* | orders-daily | 2026-11-30 | critical` after the icon. An event without a `criticality` (`INFRA_ALARM`) has no level at the end. Each message starts with the icon. A red circle marks failures, timeouts, SLA breaches, missed schedules and cutoffs, post-run drift, `CONFIG_INVALID`, `INFRA_ALARM` and `MANUAL_RERUN_REQUIRED`; a yellow circle marks `SLA_WARNING` and `RELATIVE_SLA_WARNING`; a check mark marks `SLA_MET`. Every other event gets an info icon, among them `POST_RUN_SENSOR_MISSING`, `RERUN_REJECTED` and the dry-run events. In event values, control characters (newlines and tabs too), line and paragraph separators and bidirectional controls become spaces, and `&`, `<` and `>` are escaped. An SLA alert with a `deadline` shows it as `Deadline 06:00 America/New_York (2026-03-01T11:00:00Z)`: the configured deadline, its time zone and the breach time in UTC.
 
 **Message threading**: alerts with a run date share one Slack thread per pipeline, schedule and date. Alerts without one (`CONFIG_INVALID` and `INFRA_ALARM`) share one thread per pipeline and UTC day. The day is the one on which the alert was queued for Slack, not the one on which it was delivered. Every `INFRA_ALARM` has the pipeline `INFRASTRUCTURE`, so a day's alarms share a thread. The first alert starts the thread and later ones reply in it. Replies in a day thread also show in the channel; replies in a run date's thread do not, except `MANUAL_RERUN_REQUIRED`, which can come days after the date's other alerts. A thread belongs to its channel: after `slack_channel_id` changes, the next alert of each thread starts it again in the new channel. Thread records are stored in the events table and expire with the same TTL.
 
