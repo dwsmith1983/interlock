@@ -1,0 +1,2 @@
+pipeline: { id: sales-orders-daily }
+schedule: { exclude: { calendars: [company-shutdown] } }
