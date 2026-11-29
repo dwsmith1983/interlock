@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	ddbtypes "github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 
 	"github.com/dwsmith1983/interlock/internal/lambda"
@@ -219,6 +220,66 @@ func TestSLAFireAlert_EventDetail(t *testing.T) {
 			}
 			if !reflect.DeepEqual(evt.Detail, tt.wantDetail) {
 				t.Errorf("Detail = %v, want %v", evt.Detail, tt.wantDetail)
+			}
+		})
+	}
+}
+
+// TestSLAFireAlert_ExcludedRunDate: an SLA alert for a run date the calendar
+// excludes publishes nothing, so a schedule made before the date was added to
+// the calendar stays quiet. A config that cannot be read, or is missing,
+// still alerts.
+func TestSLAFireAlert_ExcludedRunDate(t *testing.T) {
+	const date = "2026-11-29"
+	now := time.Date(2026, 11, 30, 9, 30, 0, 0, time.UTC)
+	tests := []struct {
+		name        string
+		exclude     *types.ExclusionConfig
+		noConfig    bool
+		cfgErr      bool
+		alertType   string
+		wantPublish int
+	}{
+		{name: "excluded breach", exclude: &types.ExclusionConfig{Dates: []string{date}}, alertType: "SLA_BREACH"},
+		{name: "excluded warning", exclude: &types.ExclusionConfig{Dates: []string{date}}, alertType: "SLA_WARNING"},
+		{name: "Sunday excluded by weekends", exclude: &types.ExclusionConfig{Weekends: true}, alertType: "SLA_BREACH"},
+		{name: "other date excluded", exclude: &types.ExclusionConfig{Dates: []string{"2026-11-30"}}, alertType: "SLA_BREACH", wantPublish: 1},
+		{name: "no config", noConfig: true, alertType: "SLA_BREACH", wantPublish: 1},
+		{name: "config read fails", cfgErr: true, alertType: "SLA_BREACH", wantPublish: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fake, mem := storetest.NewMem()
+			if !tt.noConfig {
+				mem.Put("control", configItem(t, types.PipelineConfig{Pipeline: types.PipelineIdentity{ID: "p"},
+					Schedule: types.ScheduleConfig{Exclude: tt.exclude}}))
+			}
+			if tt.cfgErr {
+				get := fake.GetItemFn
+				fake.GetItemFn = func(ctx context.Context, in *dynamodb.GetItemInput) (*dynamodb.GetItemOutput, error) {
+					if in.Key["SK"].(*ddbtypes.AttributeValueMemberS).Value == types.ConfigSK {
+						return nil, errors.New("get failed")
+					}
+					return get(ctx, in)
+				}
+			}
+			d := testDeps(fake, now)
+			eb := &countingEventBridge{}
+			d.EventBridge, d.EventBusName = eb, "bus"
+
+			out, err := sla.HandleSLAMonitor(context.Background(), d, lambda.SLAMonitorInput{
+				Mode: "fire-alert", PipelineID: "p", ScheduleID: "stream", Date: date,
+				AlertType: tt.alertType, BreachAt: "2026-11-30T10:00:00Z",
+			})
+
+			if err != nil {
+				t.Fatalf("fire-alert: %v", err)
+			}
+			if want := (lambda.SLAMonitorOutput{AlertType: tt.alertType, FiredAt: "2026-11-30T09:30:00Z"}); out != want {
+				t.Errorf("output = %+v, want %+v", out, want)
+			}
+			if eb.calls != tt.wantPublish {
+				t.Errorf("published %d events, want %d", eb.calls, tt.wantPublish)
 			}
 		})
 	}

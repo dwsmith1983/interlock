@@ -23,7 +23,7 @@ const relativeSLALookback = 24 * time.Hour
 // runKeysDaysBack to runKeysDaysAhead in UTC: once per date,
 // RELATIVE_SLA_WARNING between the warning and breach times and
 // RELATIVE_SLA_BREACH from the breach time until relativeSLALookback after it,
-// while the run has not finished.
+// while the run has not finished. A calendar-excluded run date is skipped.
 func detectRelativeSLABreaches(ctx context.Context, d *lambda.Deps) error {
 	configs, err := d.ConfigCache.GetAll(ctx)
 	if err != nil {
@@ -55,6 +55,9 @@ func detectRelativeSLABreaches(ctx context.Context, d *lambda.Deps) error {
 			checkDate := strings.TrimPrefix(key, keyPrefix)
 			if !lambda.IsValidExecutionDate(checkDate) {
 				d.Logger.Warn("skipping malformed first-sensor-arrival key", "pipelineId", id, "key", key)
+				continue
+			}
+			if lambda.IsExcludedDate(cfg, checkDate) {
 				continue
 			}
 			checkRelativeSLAForDate(ctx, d, id, cfg, scheduleID, checkDate, arrivals[key], now)

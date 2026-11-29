@@ -93,6 +93,8 @@ func markerCompletedAt(mem *storetest.Mem, reason string) string {
 
 var evManual, evStill, evLate = string(types.EventManualRerunRequired), string(types.EventManualRerunStillRequired), string(types.EventLateDataArrival)
 
+var evExcluded = string(types.EventPipelineExcluded)
+
 // TestManualRerunRequired_LateData: late data 25h after completion, past the
 // 24h job.maxAutoRerunAge, publishes MANUAL_RERUN_REQUIRED with what a person
 // needs to rerun by hand, writes the alert marker and writes no request. The
@@ -205,9 +207,9 @@ func TestManualRerunRequired_AlertsOncePerCompletion(t *testing.T) {
 
 // TestManualRerunRequired_Skips: at either site (a late sensor write, or an
 // automatic late-data request), a date whose latest outcome failed, or with
-// no completedAt, gets no manual-rerun event and no marker, and so does a
-// calendar-excluded execution date, where a manual rerun would be refused; a
-// publish that fails writes no marker, so the next arrival alerts (at the
+// no completedAt, gets no manual-rerun event and no marker. A late sensor for
+// a calendar-excluded run date publishes PIPELINE_EXCLUDED only, with no
+// LATE_DATA_ARRIVAL; a publish that fails writes no marker, so the next arrival alerts (at the
 // sensor, fail 2 fails LATE_DATA_ARRIVAL and MANUAL_RERUN_REQUIRED). A marker
 // that cannot be read alerts as if absent.
 func TestManualRerunRequired_Skips(t *testing.T) {
@@ -224,7 +226,7 @@ func TestManualRerunRequired_Skips(t *testing.T) {
 		{name: "not success", outcome: types.JobEventFail},
 		{name: "no completion time", outcome: types.JobEventSuccess, noCompletedAt: true},
 		{name: "publish fails", outcome: types.JobEventSuccess, fail: 2, wantSecond: []string{evLate, evManual}},
-		{name: "excluded date", outcome: types.JobEventSuccess, excluded: true, wantFirst: []string{evLate}, wantSecond: []string{evLate}},
+		{name: "excluded date", outcome: types.JobEventSuccess, excluded: true, wantFirst: []string{evExcluded}, wantSecond: []string{evExcluded}},
 		{name: "request, not success", request: true, outcome: types.JobEventFail},
 		{name: "request, no completion time", request: true, outcome: types.JobEventSuccess, noCompletedAt: true},
 		{name: "request, publish fails", request: true, outcome: types.JobEventSuccess, fail: 1, wantSecond: []string{evManual}},

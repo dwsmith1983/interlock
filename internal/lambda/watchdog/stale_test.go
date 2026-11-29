@@ -355,10 +355,15 @@ func TestReconcile_Gating(t *testing.T) {
 			tweak: func(c *types.PipelineConfig) {
 				c.Schedule.Trigger = &types.TriggerCondition{Key: "upstream", Check: types.CheckEquals, Field: "status", Value: "ready", Cutoff: "23:59", CutoffDayOffset: 7}
 			}},
-		{name: "today excluded", sensors: map[string]map[string]interface{}{"upstream": {"date": "2026-03-09"}},
+		// The pass runs on slaTestDate; exclusions apply to the sensor's run date.
+		{name: "run date excluded", sensors: map[string]map[string]interface{}{"upstream": {"date": "2026-03-09"}},
+			tweak: func(c *types.PipelineConfig) {
+				c.Schedule.Exclude = &types.ExclusionConfig{Dates: []string{"2026-03-09"}}
+			}},
+		{name: "today excluded, run date not", sensors: map[string]map[string]interface{}{"upstream": {"date": "2026-03-09"}},
 			tweak: func(c *types.PipelineConfig) {
 				c.Schedule.Exclude = &types.ExclusionConfig{Dates: []string{slaTestDate}}
-			}},
+			}, wantSFN: 1, wantDates: []string{"2026-03-09"}},
 		{name: "per-hour both", sensors: hourly, wantSFN: 2, wantDates: []string{"2026-03-10T10", "2026-03-10T11"}},
 		{name: "per-hour partial", sensors: hourly, running: "2026-03-10T10", wantSFN: 1, wantDates: []string{"2026-03-10T11"}},
 		{name: "other sensor shares the prefix", sensors: map[string]map[string]interface{}{"upstream-audit": {"date": slaTestDate}}},

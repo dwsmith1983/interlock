@@ -23,7 +23,8 @@ import (
 // TestRelativeSLA: with the first sensor at 10:00, maxDuration 2h and
 // expectedDuration 30m, the watchdog publishes RELATIVE_SLA_WARNING once from
 // 11:30 while the run is unfinished and RELATIVE_SLA_BREACH once from 12:00.
-// An arrival late on slaTestDate is still checked on the next day.
+// An arrival late on slaTestDate is still checked on the next day. A
+// calendar-excluded run date gets neither alert.
 func TestRelativeSLA(t *testing.T) {
 	const (
 		warnKey   = "relative-sla-warning-check#" + slaTestDate
@@ -41,6 +42,7 @@ func TestRelativeSLA(t *testing.T) {
 		dryRunRow   bool   // a dry-run-first-sensor-arrival row at 10:00, as a dry run before the switch to live leaves
 		arrivedAt   string // "" means 2026-03-10T10:00:00Z
 		dryRun      bool
+		excluded    bool // slaTestDate is calendar-excluded
 		failPublish bool
 		markers     []string // present before the pass
 		now         time.Time
@@ -73,6 +75,8 @@ func TestRelativeSLA(t *testing.T) {
 		{name: "arrival the day before, not yet warned", expected: "30m", arrivedAt: "2026-03-10T23:00:00Z",
 			now: time.Date(2026, 3, 11, 0, 29, 59, 0, time.UTC)},
 		{name: "dry run", expected: "30m", dryRun: true, now: at(12, 10, 0)},
+		{name: "excluded date, past the warning", expected: "30m", excluded: true, now: at(11, 30, 0)},
+		{name: "excluded date, past the breach", expected: "30m", excluded: true, now: at(12, 10, 0)},
 		{name: "dry-run arrival only, after the switch to live", expected: "30m", noArrival: true, dryRunRow: true, now: at(12, 10, 0)},
 	}
 	for _, tt := range tests {
@@ -81,6 +85,9 @@ func TestRelativeSLA(t *testing.T) {
 				c.SLA = &types.SLAConfig{MaxDuration: "2h", ExpectedDuration: tt.expected}
 				if tt.dryRun {
 					c.DryRun, c.Job.Type, c.Job.Config = true, types.TriggerHTTP, httpJobConfig
+				}
+				if tt.excluded {
+					c.Schedule.Exclude = &types.ExclusionConfig{Dates: []string{slaTestDate}}
 				}
 			})
 			now := tt.now

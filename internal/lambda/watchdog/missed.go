@@ -113,10 +113,6 @@ func detectMissedInclusionSchedules(ctx context.Context, d *lambda.Deps) error {
 			continue
 		}
 
-		if lambda.IsExcluded(cfg, now) {
-			continue
-		}
-
 		tzLoc := lambda.ResolveTimezone(cfg.Schedule.Timezone)
 		pastDates := lambda.PastInclusionDates(cfg.Schedule.Include.Dates, now, tzLoc)
 		if len(pastDates) == 0 {
@@ -127,6 +123,9 @@ func detectMissedInclusionSchedules(ctx context.Context, d *lambda.Deps) error {
 		today := now.In(tzLoc).Format("2006-01-02")
 
 		for _, date := range pastDates {
+			if lambda.IsExcludedDate(cfg, date) {
+				continue
+			}
 			if cfg.Schedule.Time != "" && date == today {
 				localNow := now.In(tzLoc)
 				expectedStart, err := time.ParseInLocation("2006-01-02 15:04", date+" "+cfg.Schedule.Time, tzLoc)

@@ -181,6 +181,6 @@ Sensors belong to one pipeline: a sensor row's key is `PIPELINE#<id>`, so each p
 
 **Stale markers.** `DRY_RUN#` markers have a 7-day TTL. If you need to re-evaluate the same date, wait for the marker to expire or delete it manually from the control table.
 
-**Calendar exclusions blocking evaluation.** Calendar exclusions apply to dry-run pipelines the same way as live pipelines. On an excluded day a passing trigger sensor write publishes `PIPELINE_EXCLUDED` instead of the dry-run events. Check your calendar config if events stop appearing on expected dates.
+**Calendar exclusions blocking evaluation.** Calendar exclusions apply to dry-run pipelines the same way as live pipelines. A passing trigger sensor write that names an excluded run date publishes `PIPELINE_EXCLUDED` instead of the dry-run events. Check your calendar config if events stop appearing on expected dates.
 
 **SLA projection shows `met` but you expected `breach`.** The projection uses the same deadline resolution as production, including timezone handling and `sla.deadlineDayOffset`. Verify that `sla.deadline`, `sla.deadlineDayOffset` and `sla.timezone` match your expectations. A relative SLA (`sla.maxDuration`) counts from the first trigger sensor write that passed the trigger condition, which the dry run records as the live path does. If the validation rules passed on the write that recorded it, the projection is always `met`, since `expectedDuration` is below `maxDuration`; only an arrival recorded by an earlier write can make it `breach`.

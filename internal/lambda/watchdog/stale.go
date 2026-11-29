@@ -98,10 +98,6 @@ func reconcileSensorTriggers(ctx context.Context, d *lambda.Deps) error {
 			continue
 		}
 
-		if lambda.IsExcluded(cfg, now) {
-			continue
-		}
-
 		sensors, err := d.Store.GetAllSensors(ctx, id)
 		if err != nil {
 			d.Logger.Error("failed to get sensors for reconciliation",
@@ -129,6 +125,9 @@ func reconcileSensorTriggers(ctx context.Context, d *lambda.Deps) error {
 			}
 
 			date := lambda.ResolveExecutionDate(sensorData, now)
+			if lambda.IsExcludedDate(cfg, date) {
+				continue
+			}
 
 			found, err := d.Store.HasTriggerForDate(ctx, id, scheduleID, date)
 			if err != nil {

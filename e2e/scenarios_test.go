@@ -404,21 +404,35 @@ func TestScenarioDryRun(t *testing.T) {
 	assertTriggerStatus(t, id, date, "")
 }
 
-// The simulated day is in the pipeline's inline exclusion list, so the
-// stream-router suppresses the trigger before taking the lock.
+// The day's own date is in the pipeline's inline exclusion list, and a run
+// date's cutoff is 23:00 the day after it. On that excluded day a sensor for
+// the day before (an open run date) launches. At 06:00 the next day the T+1
+// sensor for the excluded date is suppressed by the stream-router before it
+// takes the lock: one PIPELINE_EXCLUDED for it, and no second launch.
 func TestScenarioCalendarExclusion(t *testing.T) {
 	const id = "excluded"
-	_, date := startDay(t)
+	start, date := startDay(t)
+	prev, nextDay := start.AddDate(0, 0, -1).Format(smokeDateLayout), start.AddDate(0, 0, 1)
 	cfg := scenarioConfig(id)
+	cfg.Schedule.Trigger.CutoffDayOffset = 1
 	cfg.Schedule.Exclude = &types.ExclusionConfig{Dates: []string{date}}
 	putConfig(t, cfg)
 
+	writeReady(t, id, prev)
+	reportJob(t, id, prev, waitLaunch(t, id, 1), types.JobEventSuccess)
+	waitCompleted(t, id, prev)
+
+	advanceTo(t, time.Date(nextDay.Year(), nextDay.Month(), nextDay.Day(), 6, 0, 0, 0, time.UTC))
 	writeReady(t, id, date)
 	excluded := string(types.EventPipelineExcluded)
-	waitEvents(t, id, date, map[string]int{excluded: 1})
-
-	waitAlerts(t, id, alert{id, date, excluded})
-	assertLaunches(t, id, 0)
+	waitFor(t, settleTimeout, id+" one PIPELINE_EXCLUDED for "+date, func() bool {
+		evs := slices.DeleteFunc(events(t, id), func(e event) bool { return e.Date != date })
+		return len(evs) == 1 && evs[0].Type == excluded
+	})
+	waitFor(t, deliverTimeout, id+" PIPELINE_EXCLUDED alert", func() bool {
+		return slices.Contains(alerts(t, id), alert{id, date, excluded})
+	})
+	assertLaunches(t, id, 1)
 	assertTriggerStatus(t, id, date, "")
 }
 

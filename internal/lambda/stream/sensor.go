@@ -47,8 +47,8 @@ func handleSensorEvent(ctx context.Context, d *lambda.Deps, pk, sk string, recor
 	// Extract sensor data from the stream record's NewImage.
 	sensorData := lambda.ExtractSensorData(record.Change.NewImage)
 
-	// Capture current time once for consistent use across rule evaluation,
-	// calendar checks, and execution date resolution.
+	// Capture current time once for consistent use across rule evaluation
+	// and execution date resolution.
 	now := d.Now()
 
 	// Build a validation rule from the trigger condition and evaluate it.
@@ -68,24 +68,20 @@ func handleSensorEvent(ctx context.Context, d *lambda.Deps, pk, sk string, recor
 		return nil
 	}
 
-	// Check calendar exclusions (wall-clock date).
-	if lambda.IsExcluded(cfg, now) {
-		d.Logger.Info("pipeline excluded by calendar",
-			"pipelineId", pipelineID,
-			"date", now.Format("2006-01-02"),
-		)
-		scheduleIDForEvent := lambda.ResolveScheduleID(cfg)
-		dateForEvent := lambda.ResolveExecutionDate(sensorData, now)
-		if pubErr := lambda.PublishEvent(ctx, d, string(types.EventPipelineExcluded), pipelineID, scheduleIDForEvent, dateForEvent,
-			fmt.Sprintf("sensor trigger suppressed for %s: wall-clock date excluded by calendar", pipelineID)); pubErr != nil {
+	// Resolve schedule ID and date.
+	scheduleID := lambda.ResolveScheduleID(cfg)
+	date := lambda.ResolveExecutionDate(sensorData, now)
+
+	// Calendar exclusions apply to the run date, in dry run too. An excluded
+	// date never reaches the late-data check.
+	if lambda.IsExcludedDate(cfg, date) {
+		d.Logger.Info("pipeline excluded by calendar", "pipelineId", pipelineID, "date", date)
+		if pubErr := lambda.PublishEvent(ctx, d, string(types.EventPipelineExcluded), pipelineID, scheduleID, date,
+			fmt.Sprintf("sensor trigger suppressed for %s: run date %s excluded by calendar", pipelineID, date)); pubErr != nil {
 			d.Logger.WarnContext(ctx, "failed to publish event", "type", types.EventPipelineExcluded, "error", pubErr)
 		}
 		return nil
 	}
-
-	// Resolve schedule ID and date.
-	scheduleID := lambda.ResolveScheduleID(cfg)
-	date := lambda.ResolveExecutionDate(sensorData, now)
 
 	// What a manual-rerun event says about this write when it is late data.
 	late := manualRerunInput{sensorKey: sensorKey, sensorData: sensorData, arrivedAt: record.Change.ApproximateCreationDateTime.Time}
