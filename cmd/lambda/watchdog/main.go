@@ -45,6 +45,7 @@ func main() {
 	}
 	cache := store.NewConfigCache(s, 5*time.Minute)
 	cache.Logger = logger
+	cache.Mapping = store.NewMappingCache(s, 5*time.Minute)
 
 	deps := &ilambda.Deps{
 		Store:              s,

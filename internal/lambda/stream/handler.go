@@ -67,13 +67,14 @@ func handleRecord(ctx context.Context, d *lambda.Deps, record events.DynamoDBEve
 	// A deleted row carries no NewImage, so routing it makes the downstream
 	// handlers act on absent data: a deleted RERUN_REQUEST# row would start a
 	// rerun with reason "manual", and a deleted SENSOR# row would publish a
-	// POST_RUN_* verdict. The one actionable delete is CONFIG: a pipeline
-	// whose config disappeared must drop out of the cache. Other records,
-	// including an empty EventName, are routed; JOB# rows are then reported
-	// only for INSERT (see handleJobLogEvent).
+	// POST_RUN_* verdict. The actionable deletes are CONFIG and the mapping
+	// row: a pipeline whose config disappeared must drop out of the cache,
+	// and a deleted mapping row's calendars must stop applying. Other
+	// records, including an empty EventName, are routed; JOB# rows are then
+	// reported only for INSERT (see handleJobLogEvent).
 	if record.EventName == removeEventName {
-		if sk == types.ConfigSK {
-			d.Logger.Info("config deleted, invalidating cache", "pk", pk)
+		if isCachedRow(sk) {
+			d.Logger.Info("config or mapping deleted, invalidating caches", "pk", pk, "sk", sk)
 			d.ConfigCache.Invalidate()
 			return nil
 		}
@@ -89,9 +90,9 @@ func handleRecord(ctx context.Context, d *lambda.Deps, record events.DynamoDBEve
 	switch {
 	case strings.HasPrefix(sk, "SENSOR#"):
 		return handleSensorEvent(ctx, d, pk, sk, record)
-	case sk == types.ConfigSK:
-		d.Logger.Info("config changed, invalidating cache", "pk", pk)
-		d.ConfigCache.Invalidate()
+	case isCachedRow(sk):
+		d.Logger.Info("config or mapping changed, invalidating caches", "pk", pk, "sk", sk)
+		d.ConfigCache.Invalidate() // invalidates ConfigCache.Mapping too
 		return nil
 	case strings.HasPrefix(sk, "JOB#"):
 		return handleJobLogEvent(ctx, d, pk, sk, record)
@@ -101,3 +102,7 @@ func handleRecord(ctx context.Context, d *lambda.Deps, record events.DynamoDBEve
 		return nil
 	}
 }
+
+// isCachedRow reports whether sk is a row the config cache holds: a CONFIG
+// row or the mapping row its calendars resolve against.
+func isCachedRow(sk string) bool { return sk == types.ConfigSK || sk == types.MappingSK }

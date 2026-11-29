@@ -19,8 +19,9 @@ func handleSLAFireAlert(ctx context.Context, d *lambda.Deps, input lambda.SLAMon
 	var tr *types.ControlRecord
 	if d.Store != nil {
 		// A schedule made before its date joined a calendar stays quiet. A
-		// failed read alerts anyway: a lost alert costs more than a stray one.
-		cfg, err := d.Store.GetConfig(ctx, input.PipelineID)
+		// failed config or mapping read, or a calendar that does not resolve,
+		// alerts anyway: a lost alert costs more than a stray one.
+		cfg, err := d.Store.GetResolvedConfig(ctx, input.PipelineID)
 		if err != nil {
 			d.Logger.WarnContext(ctx, "config lookup failed in fire-alert, proceeding with alert",
 				"pipeline", input.PipelineID, "error", err)

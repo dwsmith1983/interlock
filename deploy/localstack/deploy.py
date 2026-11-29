@@ -694,17 +694,17 @@ def _find_mapping(lam, source_arn: str, function_name: str) -> str | None:
 
 # Mirrors the filter_criteria blocks on the aws_lambda_event_source_mapping
 # resources in deploy/terraform/lambda.tf. Filters are OR-ed: writes always
-# pass, and deletes pass only for the CONFIG row so the stream router can
-# still invalidate its config cache.
+# pass, and deletes pass only for CONFIG rows and the mapping row so the
+# stream router can still invalidate its caches.
 _FILTER_WRITES = {"eventName": ["INSERT", "MODIFY"]}
-_FILTER_CONFIG_DELETE = {
+_FILTER_CACHED_ROW_DELETE = {
     "eventName": ["REMOVE"],
-    "dynamodb": {"Keys": {"SK": {"S": ["CONFIG"]}}},
+    "dynamodb": {"Keys": {"SK": {"S": ["CONFIG", "MAPPING"]}}},
 }
 
 
 def ensure_stream_mapping(
-    stream_arn: str, function_name: str, *, allow_config_delete: bool = False
+    stream_arn: str, function_name: str, *, allow_cached_row_delete: bool = False
 ) -> None:
     lam = _client("lambda")
     existing = _find_mapping(lam, stream_arn, function_name)
@@ -712,8 +712,8 @@ def ensure_stream_mapping(
         print(f"  [esm] mapping {stream_arn} -> {function_name} already exists")
         return
     patterns: list[dict[str, Any]] = [_FILTER_WRITES]
-    if allow_config_delete:
-        patterns.append(_FILTER_CONFIG_DELETE)
+    if allow_cached_row_delete:
+        patterns.append(_FILTER_CACHED_ROW_DELETE)
     lam.create_event_source_mapping(
         EventSourceArn=stream_arn,
         FunctionName=function_name,
@@ -884,7 +884,7 @@ def cmd_deploy(e2e: bool = False) -> None:
 
     print("--> Event source mappings")
     ensure_stream_mapping(
-        stream_arns[TABLE_CONTROL], f"{PREFIX}-stream-router", allow_config_delete=True
+        stream_arns[TABLE_CONTROL], f"{PREFIX}-stream-router", allow_cached_row_delete=True
     )
     ensure_stream_mapping(stream_arns[TABLE_JOBLOG], f"{PREFIX}-stream-router")
     if not e2e:  # the e2e harness reads the alerts queue itself

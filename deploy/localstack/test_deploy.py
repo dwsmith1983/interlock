@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -166,6 +167,34 @@ class CmdDeployTest(unittest.TestCase):
                 self.assertEqual(env["E2E_SCHEDULE_TABLE"], deploy.TABLE_SCHEDULES)
         dispatcher = next(c for c in calls if c.kwargs["FunctionName"].endswith("alert-dispatcher"))
         self.assertEqual(dispatcher.kwargs["Environment"]["Variables"]["ALERT_QUEUE_URL"], "queue-url")
+
+
+class StreamMappingTest(unittest.TestCase):
+    WRITES = {"eventName": ["INSERT", "MODIFY"]}
+    CACHED_ROW_DELETES = {
+        "eventName": ["REMOVE"],
+        "dynamodb": {"Keys": {"SK": {"S": ["CONFIG", "MAPPING"]}}},
+    }
+
+    def _patterns(self, **kwargs: bool) -> list[dict]:
+        client = mock.MagicMock()
+        client.list_event_source_mappings.return_value = {"EventSourceMappings": []}
+        with mock.patch.object(deploy, "_client", return_value=client), \
+                contextlib.redirect_stdout(io.StringIO()):
+            deploy.ensure_stream_mapping("stream-arn", "fn", **kwargs)
+        filters = client.create_event_source_mapping.call_args.kwargs["FilterCriteria"]["Filters"]
+        return [json.loads(f["Pattern"]) for f in filters]
+
+    def test_cached_row_deletes_pass(self) -> None:
+        self.assertEqual(self._patterns(allow_cached_row_delete=True), [self.WRITES, self.CACHED_ROW_DELETES])
+        self.assertEqual(self._patterns(), [self.WRITES])
+
+    def test_deploy_passes_deletes_on_the_control_stream_only(self) -> None:
+        mocks, _ = CmdDeployTest()._run_deploy(e2e=True)
+        self.assertEqual(mocks["ensure_stream_mapping"].call_args_list, [
+            mock.call("ctl-stream", f"{deploy.PREFIX}-stream-router", allow_cached_row_delete=True),
+            mock.call("log-stream", f"{deploy.PREFIX}-stream-router"),
+        ])
 
 
 class AlertQueueTest(unittest.TestCase):

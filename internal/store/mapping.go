@@ -46,6 +46,27 @@ func (s *Store) GetMapping(ctx context.Context) (*types.Mapping, error) {
 	return &m, nil
 }
 
+// GetResolvedConfig is GetConfig with schedule.exclude.calendars resolved
+// into schedule.exclude.skip from the current mapping row, which it reads
+// only for a config that names a calendar. A calendar the row lacks, or a
+// row that does not decode, is an error.
+func (s *Store) GetResolvedConfig(ctx context.Context, pipelineID string) (*types.PipelineConfig, error) {
+	cfg, err := s.GetConfig(ctx, pipelineID)
+	if err != nil || cfg == nil || cfg.Schedule.Exclude == nil || len(cfg.Schedule.Exclude.Calendars) == 0 {
+		return cfg, err
+	}
+	m, err := s.GetMapping(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("resolve calendars for %q: %w", pipelineID, err)
+	}
+	skip, reason := calendarRanges(cfg.Schedule.Exclude.Calendars, m, "")
+	if reason != "" {
+		return nil, fmt.Errorf("resolve calendars for %q: %s", pipelineID, reason)
+	}
+	cfg.Schedule.Exclude.Skip = skip
+	return cfg, nil
+}
+
 // MappingCache caches the mapping row with a TTL. The mapping it returns is
 // shared: callers must not modify it.
 type MappingCache struct {

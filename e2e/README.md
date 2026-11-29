@@ -177,4 +177,15 @@ code path first and assert the exact values it produces.
   hourly date, a write after the cutoff or a failed write (trigger time
   used), a failed read or an unparsable arrival (`n/a`), and a watchdog pass
   after the switch to live (no relative SLA alert). Unit tests cover these.
+- Part of shared calendars. `TestScenarioSharedCalendar` writes the mapping
+  row, then a pipeline whose calendar covers the day gets one
+  `PIPELINE_EXCLUDED`, no launch and no `SCHEDULE_MISSED` from a watchdog
+  pass after its cron time (in which a pipeline naming no calendar is
+  reported missed). A pipeline whose calendar misses the day fails once and
+  the orchestrator's failure retry, which resolves the calendar from its
+  config cache, runs it again. Not run: a mapping change or delete reaching a
+  warm cache (the stream-router's invalidation, the 5-minute TTL in the
+  orchestrator and watchdog), an unknown calendar, and the sla-monitor's
+  calendar check. Unit tests cover the invalidation, the TTL, the unknown
+  calendar and the sla-monitor check.
 - Slack delivery. The dispatcher's queue mapping is off in e2e.
