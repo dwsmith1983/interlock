@@ -66,7 +66,8 @@ type ExclusionConfig struct {
 	// Calendars names shared calendars in the mapping row.
 	Calendars []string `yaml:"calendars,omitempty" json:"calendars,omitempty"`
 	// Skip holds the date ranges of Calendars, filled in by the config cache
-	// when it loads the config; it is never read from or written to a row.
+	// when it loads the config and by Store.GetResolvedConfig; it is never
+	// read from or written to a row.
 	Skip []DateRange `yaml:"-" json:"-"`
 }
 

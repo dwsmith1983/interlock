@@ -345,68 +345,82 @@ func TestHandleRecord_RemoveWithoutKeysStillErrors(t *testing.T) {
 	}
 }
 
-// TestHandleRecord_ConfigChangesInvalidateCache pins the one delete the router
+// TestHandleRecord_ConfigChangesInvalidateCache pins the deletes the router
 // must still act on: a CONFIG row that disappears has to drop out of the
 // cache, otherwise the router keeps triggering a pipeline whose config no
-// longer exists for up to the cache TTL. INSERT and MODIFY must keep working.
-// ConfigCache exposes no state, so invalidation is observed through the extra
-// ScanConfigs call a stale cache would have skipped.
+// longer exists for up to the cache TTL, and a deleted mapping row must stop
+// its calendars applying. INSERT and MODIFY (how Terraform updates the
+// mapping row) must keep working. Each record invalidates both caches;
+// neither exposes state, so invalidation is observed through the extra
+// ScanConfigs and mapping GetItem calls a fresh cache would have skipped.
 func TestHandleRecord_ConfigChangesInvalidateCache(t *testing.T) {
-	tests := []struct {
-		name      string
-		eventName string
-	}{
-		{name: "config inserted", eventName: "INSERT"},
-		{name: "config modified", eventName: "MODIFY"},
-		{name: "config deleted", eventName: "REMOVE"},
+	type row struct{ name, pk, sk string }
+	rows := []row{
+		{name: "config", pk: types.PipelinePK("p"), sk: types.ConfigSK},
+		{name: "mapping", pk: types.MappingPK, sk: types.MappingSK},
 	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			scans := 0
-			fake := &storetest.FakeDynamo{
-				ScanFn: func(context.Context, *dynamodb.ScanInput) (*dynamodb.ScanOutput, error) {
-					scans++
-					return &dynamodb.ScanOutput{
-						Items: []map[string]ddbtypes.AttributeValue{configScanItem(t)},
-					}, nil
-				},
-			}
-			s := storetest.NewStore(fake)
-			cache := store.NewConfigCache(s, 5*time.Minute)
-			d := &lambda.Deps{Store: s, ConfigCache: cache, Logger: discardLogger()}
-
-			// Prime the cache: a second GetAll is served from memory unless
-			// the stream record invalidates it.
-			if _, err := cache.GetAll(context.Background()); err != nil {
-				t.Fatalf("prime cache: %v", err)
-			}
-			if scans != 1 {
-				t.Fatalf("scans after priming = %d, want 1", scans)
-			}
-
-			record := events.DynamoDBEventRecord{
-				EventID:   "evt-config",
-				EventName: tt.eventName,
-				Change: events.DynamoDBStreamRecord{
-					SequenceNumber: "800",
-					Keys: map[string]events.DynamoDBAttributeValue{
-						"PK": events.NewStringAttribute(types.PipelinePK("p")),
-						"SK": events.NewStringAttribute(types.ConfigSK),
+	for _, r := range rows {
+		for _, eventName := range []string{"INSERT", "MODIFY", "REMOVE"} {
+			t.Run(r.name+" "+eventName, func(t *testing.T) {
+				scans, mappingReads := 0, 0
+				fake := &storetest.FakeDynamo{
+					ScanFn: func(context.Context, *dynamodb.ScanInput) (*dynamodb.ScanOutput, error) {
+						scans++
+						return &dynamodb.ScanOutput{
+							Items: []map[string]ddbtypes.AttributeValue{configScanItem(t)},
+						}, nil
 					},
-				},
-			}
-			if err := handleRecord(context.Background(), d, record); err != nil {
-				t.Fatalf("handleRecord returned error: %v", err)
-			}
+					GetItemFn: func(context.Context, *dynamodb.GetItemInput) (*dynamodb.GetItemOutput, error) {
+						mappingReads++
+						return &dynamodb.GetItemOutput{}, nil
+					},
+				}
+				s := storetest.NewStore(fake)
+				cache := store.NewConfigCache(s, 5*time.Minute)
+				cache.Mapping = store.NewMappingCache(s, 5*time.Minute)
+				d := &lambda.Deps{Store: s, ConfigCache: cache, Logger: discardLogger()}
 
-			if _, err := cache.GetAll(context.Background()); err != nil {
-				t.Fatalf("second GetAll: %v", err)
-			}
-			if scans != 2 {
-				t.Errorf("scans after a %s CONFIG record = %d, want 2 -- the cache must be invalidated", tt.eventName, scans)
-			}
-		})
+				// Prime both caches: later reads are served from memory
+				// unless the stream record invalidates them.
+				if _, err := cache.GetAll(context.Background()); err != nil {
+					t.Fatalf("prime cache: %v", err)
+				}
+				if _, err := cache.Mapping.Get(context.Background()); err != nil {
+					t.Fatalf("prime mapping: %v", err)
+				}
+				if scans != 1 || mappingReads != 1 {
+					t.Fatalf("after priming: scans = %d, mapping reads = %d, want 1 and 1", scans, mappingReads)
+				}
+
+				record := events.DynamoDBEventRecord{
+					EventID:   "evt-" + r.name,
+					EventName: eventName,
+					Change: events.DynamoDBStreamRecord{
+						SequenceNumber: "800",
+						Keys: map[string]events.DynamoDBAttributeValue{
+							"PK": events.NewStringAttribute(r.pk),
+							"SK": events.NewStringAttribute(r.sk),
+						},
+					},
+				}
+				if err := handleRecord(context.Background(), d, record); err != nil {
+					t.Fatalf("handleRecord returned error: %v", err)
+				}
+
+				if _, err := cache.Mapping.Get(context.Background()); err != nil {
+					t.Fatalf("second mapping Get: %v", err)
+				}
+				if mappingReads != 2 {
+					t.Errorf("mapping reads after a %s %s record = %d, want 2: the mapping cache must be invalidated", eventName, r.name, mappingReads)
+				}
+				if _, err := cache.GetAll(context.Background()); err != nil {
+					t.Fatalf("second GetAll: %v", err)
+				}
+				if scans != 2 {
+					t.Errorf("scans after a %s %s record = %d, want 2: the config cache must be invalidated", eventName, r.name, scans)
+				}
+			})
+		}
 	}
 }
 

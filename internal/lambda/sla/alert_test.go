@@ -228,15 +228,18 @@ func TestSLAFireAlert_EventDetail(t *testing.T) {
 // TestSLAFireAlert_ExcludedRunDate: an SLA alert for a run date the calendar
 // excludes publishes nothing, so a schedule made before the date was added to
 // the calendar stays quiet. A config that cannot be read, or is missing,
-// still alerts.
+// still alerts, as does a shared calendar that does not resolve.
 func TestSLAFireAlert_ExcludedRunDate(t *testing.T) {
 	const date = "2026-11-29"
+	shutdown := &types.ExclusionConfig{Calendars: []string{"company-shutdown"}}
+	const covers = `{"calendars":{"company-shutdown":[{"from":"2026-11-28","to":"2026-11-30"}]}}`
 	now := time.Date(2026, 11, 30, 9, 30, 0, 0, time.UTC)
 	tests := []struct {
 		name        string
 		exclude     *types.ExclusionConfig
+		mapping     string // the mapping row's JSON; "" means no row
 		noConfig    bool
-		cfgErr      bool
+		failSK      string // GetItem fails for this SK
 		alertType   string
 		wantPublish int
 	}{
@@ -244,8 +247,13 @@ func TestSLAFireAlert_ExcludedRunDate(t *testing.T) {
 		{name: "excluded warning", exclude: &types.ExclusionConfig{Dates: []string{date}}, alertType: "SLA_WARNING"},
 		{name: "Sunday excluded by weekends", exclude: &types.ExclusionConfig{Weekends: true}, alertType: "SLA_BREACH"},
 		{name: "other date excluded", exclude: &types.ExclusionConfig{Dates: []string{"2026-11-30"}}, alertType: "SLA_BREACH", wantPublish: 1},
+		{name: "excluded by shared calendar", exclude: shutdown, mapping: covers, alertType: "SLA_BREACH"},
+		{name: "shared calendar misses the date", exclude: shutdown, mapping: `{"calendars":{"company-shutdown":["2026-12-24"]}}`, alertType: "SLA_BREACH", wantPublish: 1},
+		{name: "unknown shared calendar", exclude: shutdown, mapping: `{}`, alertType: "SLA_BREACH", wantPublish: 1},
+		{name: "unreadable mapping row", exclude: shutdown, mapping: `{`, alertType: "SLA_BREACH", wantPublish: 1},
+		{name: "mapping read fails", exclude: shutdown, mapping: covers, failSK: types.MappingSK, alertType: "SLA_BREACH", wantPublish: 1},
 		{name: "no config", noConfig: true, alertType: "SLA_BREACH", wantPublish: 1},
-		{name: "config read fails", cfgErr: true, alertType: "SLA_BREACH", wantPublish: 1},
+		{name: "config read fails", failSK: types.ConfigSK, alertType: "SLA_BREACH", wantPublish: 1},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -254,10 +262,17 @@ func TestSLAFireAlert_ExcludedRunDate(t *testing.T) {
 				mem.Put("control", configItem(t, types.PipelineConfig{Pipeline: types.PipelineIdentity{ID: "p"},
 					Schedule: types.ScheduleConfig{Exclude: tt.exclude}}))
 			}
-			if tt.cfgErr {
+			if tt.mapping != "" {
+				mem.Put("control", map[string]ddbtypes.AttributeValue{
+					"PK":      &ddbtypes.AttributeValueMemberS{Value: types.MappingPK},
+					"SK":      &ddbtypes.AttributeValueMemberS{Value: types.MappingSK},
+					"mapping": &ddbtypes.AttributeValueMemberS{Value: tt.mapping},
+				})
+			}
+			if tt.failSK != "" {
 				get := fake.GetItemFn
 				fake.GetItemFn = func(ctx context.Context, in *dynamodb.GetItemInput) (*dynamodb.GetItemOutput, error) {
-					if in.Key["SK"].(*ddbtypes.AttributeValueMemberS).Value == types.ConfigSK {
+					if in.Key["SK"].(*ddbtypes.AttributeValueMemberS).Value == tt.failSK {
 						return nil, errors.New("get failed")
 					}
 					return get(ctx, in)

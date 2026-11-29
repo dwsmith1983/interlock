@@ -64,6 +64,7 @@ func main() {
 	}
 	cache := store.NewConfigCache(s, 5*time.Minute)
 	cache.Logger = logger
+	cache.Mapping = store.NewMappingCache(s, 5*time.Minute)
 
 	tel, telShutdown, err := telemetry.NewTelemetry(context.Background(), "interlock-orchestrator")
 	if err != nil {

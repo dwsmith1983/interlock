@@ -370,6 +370,21 @@ func putConfig(t *testing.T, cfg types.PipelineConfig) {
 	})
 }
 
+// putMapping writes the mapping row the way store.GetMapping reads it: the
+// mapping as a JSON string attribute.
+func putMapping(t *testing.T, m types.Mapping) {
+	t.Helper()
+	data, err := json.Marshal(m)
+	if err != nil {
+		t.Fatalf("marshal mapping: %v", err)
+	}
+	putItem(t, map[string]ddbtypes.AttributeValue{
+		"PK":      &ddbtypes.AttributeValueMemberS{Value: types.MappingPK},
+		"SK":      &ddbtypes.AttributeValueMemberS{Value: types.MappingSK},
+		"mapping": &ddbtypes.AttributeValueMemberS{Value: string(data)},
+	})
+}
+
 // writeSensor writes a SENSOR# row the way store.WriteSensor does: the
 // fields nested in a "data" map.
 func writeSensor(t *testing.T, pipeline, key string, data map[string]interface{}) {

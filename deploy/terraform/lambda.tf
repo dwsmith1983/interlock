@@ -634,15 +634,16 @@ resource "aws_lambda_event_source_mapping" "control_stream" {
   # Defense in depth. The primary guard is in handleRecord
   # (internal/lambda/stream/handler.go), which skips REMOVE records; these
   # filters stop them being delivered or billed at all. Multiple filter blocks
-  # are OR-ed: writes always pass, and deletes pass only for the CONFIG row so
-  # the handler can still invalidate the config cache. Operator deletes and TTL
-  # expiries of SENSOR#, JOB#, RERUN_REQUEST# and TRIGGER# rows never arrive.
+  # are OR-ed: writes always pass, and deletes pass only for CONFIG rows and
+  # the mapping row so the handler can still invalidate its caches. Operator
+  # deletes and TTL expiries of SENSOR#, JOB#, RERUN_REQUEST# and TRIGGER#
+  # rows never arrive.
   filter_criteria {
     filter {
       pattern = jsonencode({ eventName = ["INSERT", "MODIFY"] })
     }
     filter {
-      pattern = jsonencode({ eventName = ["REMOVE"], dynamodb = { Keys = { SK = { S = ["CONFIG"] } } } })
+      pattern = jsonencode({ eventName = ["REMOVE"], dynamodb = { Keys = { SK = { S = ["CONFIG", "MAPPING"] } } } })
     }
   }
 

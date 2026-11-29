@@ -212,3 +212,51 @@ func TestConfigCache_RefreshReloadsMapping(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 1, *gets, "mapping reads after ConfigCache.Invalidate")
 }
+
+// GetResolvedConfig reads the mapping row only for a config that names a
+// calendar, and fails when a calendar does not resolve.
+func TestGetResolvedConfig(t *testing.T) {
+	shutdown := []types.DateRange{{From: "2026-12-24", To: "2027-01-02"}}
+	tests := []struct {
+		name      string
+		cfg       *types.PipelineConfig // nil: no CONFIG row
+		mapping   string
+		wantSkip  []types.DateRange
+		wantErr   string
+		wantReads int
+	}{
+		{name: "resolves", cfg: new(calendarConfig("p", "company-shutdown")), mapping: shutdownMapping, wantSkip: shutdown, wantReads: 2},
+		{name: "no calendars reads no mapping", cfg: &types.PipelineConfig{Pipeline: types.PipelineIdentity{ID: "p"}}, mapping: shutdownMapping, wantReads: 1},
+		{name: "no config", mapping: shutdownMapping, wantReads: 1},
+		{name: "unknown calendar", cfg: new(calendarConfig("p", "nope")), mapping: shutdownMapping, wantErr: `unknown calendar "nope"`, wantReads: 2},
+		{name: "unreadable mapping", cfg: new(calendarConfig("p", "company-shutdown")), mapping: `{`, wantErr: "mapping row unreadable", wantReads: 2},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mock := newMockDDB()
+			seedMapping(mock, tt.mapping)
+			if tt.cfg != nil {
+				seedConfig(mock, *tt.cfg)
+			}
+			gets := countGetItems(mock)
+
+			cfg, err := newTestStore(mock).GetResolvedConfig(context.Background(), "p")
+
+			assert.Equal(t, tt.wantReads, *gets, "GetItem calls")
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				assert.Nil(t, cfg)
+				return
+			}
+			require.NoError(t, err)
+			if tt.cfg == nil {
+				assert.Nil(t, cfg)
+				return
+			}
+			require.NotNil(t, cfg)
+			if cfg.Schedule.Exclude != nil {
+				assert.Equal(t, tt.wantSkip, cfg.Schedule.Exclude.Skip)
+			}
+		})
+	}
+}
