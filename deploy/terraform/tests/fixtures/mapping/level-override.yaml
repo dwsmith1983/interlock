@@ -1,0 +1,3 @@
+calendars: { company-shutdown: ["2026-12-24"] }
+pipelines: { orders-daily: { criticality: high } }
+levels: { high: { reminder: 1h } }

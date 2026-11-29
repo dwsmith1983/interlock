@@ -1,0 +1,83 @@
+---
+title: Mapping File
+weight: 4
+description: The operations mapping file with shared skip calendars, each pipeline's criticality level and the reminder interval per level.
+---
+
+The mapping file is one YAML file, kept by the operations team, that holds what is shared across pipelines: the skip calendars that pipelines name in `schedule.exclude.calendars`, the criticality level of every pipeline, and the reminder interval of each level. Pass its path to the Terraform module as `mapping_file`. `terraform plan` checks it and fails on any problem; `terraform apply` writes it to the control table as one row.
+
+```hcl
+module "interlock" {
+  source = "path/to/interlock/deploy/terraform"
+
+  environment    = "production"
+  dist_path      = "path/to/interlock/deploy/dist"
+  pipelines_path = "${path.module}/pipelines"
+  mapping_file   = "${path.module}/mapping.yaml"
+}
+```
+
+## Format
+
+```yaml
+calendars:
+  company-shutdown:
+    - "2026-12-24"
+    - { from: "2026-12-27", to: "2026-12-31" }
+  public-holidays:
+    - "2026-12-25"
+    - "2027-01-01"
+pipelines:
+  orders-daily: { criticality: critical }
+  orders-weekly: { criticality: low }
+levels:
+  critical: { reminder: 15m }
+```
+
+| Key | Required | Description |
+|---|---|---|
+| `calendars` | no | Calendar name to a list of dates. Each entry is a quoted `"YYYY-MM-DD"` date or an inclusive `{ from: "YYYY-MM-DD", to: "YYYY-MM-DD" }` range with `from` on or before `to`. Quote every date: YAML reads an unquoted `2026-12-24` as a timestamp, and the check refuses it |
+| `pipelines` | yes, when `pipelines_path` has files | Pipeline ID to `{ criticality: <level> }`, one entry for each pipeline file and none for IDs that have no file. The level is `critical`, `high`, `low` or `non-critical` |
+| `levels` | no | Level name to `{ reminder: <interval> }`, where the interval is `<n>m` (minutes), `<n>h` (hours) or `none`, with `n` from 1 up. A level left out keeps its default, and a level given must set `reminder` |
+
+Write each key once: YAML keeps only the last of a repeated key, with no error, so a calendar or pipeline listed twice loses its first entry. Quote a calendar or pipeline name that YAML reads as a boolean (`y`, `n`, `yes`, `no`, `on`, `off`). Keys other than `criticality` under a pipeline entry are not checked.
+
+The levels and their default reminders:
+
+| Level | Default `reminder` |
+|---|---|
+| `critical` | `10m` |
+| `high` | `30m` |
+| `low` | `2h` |
+| `non-critical` | `none` |
+
+The row always holds all four levels, with the defaults filled in for those the file leaves out. In this release the Lambdas read only `calendars` from the row; the levels and pipelines are stored for the alerting that uses them.
+
+With `mapping_file` left empty (the default) no row is written, and a deployment with pipeline files fails the plan, since none of them has a level.
+
+## Checks
+
+The plan collects every problem and fails once, with one line per problem, on `terraform_data.deploy_checks`. A missing file, invalid YAML, or an empty or comment-only file stops the plan earlier, with Terraform's own error instead of one of these messages.
+
+| Problem | Message |
+|---|---|
+| The file is not a YAML map | `mapping file: must be a map of calendars, pipelines and levels` |
+| A top-level key other than `calendars`, `pipelines` or `levels` | `mapping file: unknown key "<key>" (calendars, pipelines, levels)` |
+| `calendars`, `pipelines` or `levels` is not a map | `mapping <key>: must be a map` |
+| A calendar is not a list | `mapping calendars.<name>: must be a list of dates and from/to ranges` |
+| A calendar entry is not a valid date or range: an impossible date (`2026-02-30`), one without zero padding (`2026-1-5`), with spaces, a range missing `from` or `to`, with other keys, or with `to` before `from` | `mapping calendars.<name>[<index>]: "<entry>" is not a YYYY-MM-DD date or a from/to range with from on or before to` |
+| A name under `levels` that is not a level | `mapping levels.<name>: unknown level (critical, high, low, non-critical)` |
+| A reminder in another format | `mapping levels.<name>.reminder "<value>" must be <n>m, <n>h or none` |
+| A pipeline file with no entry under `pipelines` | `pipeline <id> has no criticality level; add it to the mapping file` |
+| A criticality that is not a level | `mapping pipelines.<id>: unknown level "<value>" (critical, high, low, non-critical)` |
+| An entry under `pipelines` with no pipeline file | `mapping pipelines.<id>: no pipeline with this ID` |
+| A pipeline naming a calendar the file does not have | `pipeline <id>: schedule.exclude.calendars names unknown calendar "<name>"` |
+| A `rate()` `watchdog_schedule` slower than the shortest reminder of a level some pipeline uses | `watchdog_schedule interval <n>m is longer than the shortest reminder interval <m>m (level <name>)` |
+
+`<index>` counts from 0. A date entry is shown as written; a range entry is shown as `{from: X, to: Y}`, with its keys sorted, so `{from: 2026-12-31, to: 2026-12-27}` is the reversed range above. The watchdog check compares the interval with the shortest reminder among the levels that pipelines use, leaving out `none`; an equal interval passes. A `cron()` schedule has no fixed interval and is not checked.
+
+## The Mapping Row
+
+Terraform writes the row as `PK=INTERLOCK#MAPPING`, `SK=MAPPING`, with the file, converted to JSON, in the `mapping` attribute (see [Control Table](../../architecture/aws/#control-table)). A change to the row, or its removal, reaches the stream-router instance that handles the row's stream record at once; other stream-router instances, the orchestrator and the watchdog pick it up within 5 minutes.
+
+The Lambdas do not check the row: they trust what Terraform wrote. A row written by hand, for example with `aws dynamodb put-item`, skips every check above, and a malformed date in it is compared as plain text, so it can exclude the wrong dates without any error.

@@ -92,6 +92,7 @@ module "interlock" {
   environment    = "production"
   dist_path      = "path/to/interlock/deploy/dist"
   pipelines_path = "${path.module}/pipelines"
+  mapping_file   = "${path.module}/mapping.yaml"
 
   # gold-revenue is a glue job
   enable_glue_trigger = true
@@ -121,7 +122,7 @@ terraform apply
 | `environment` | string | -- | Environment name (e.g., `staging`, `production`). Prefixes all resource names. |
 | `dist_path` | string | -- | Path to the directory containing Lambda zip files |
 | `pipelines_path` | string | -- | Path to directory containing pipeline YAML configuration files |
-| `calendars_path` | string | `""` | Accepted but not read (named calendars are not loaded) |
+| `mapping_file` | string | `""` | Path to the [mapping file](../../configuration/mapping/) (YAML): shared skip calendars, each pipeline's criticality level and the reminder interval per level, checked at plan time and written as the mapping row. Every pipeline needs a level, so only a deployment without pipeline files can leave it empty; empty writes no row |
 | `tags` | map(string) | `{}` | Tags to apply to all resources |
 | `lambda_memory_size` | number | `128` | Memory (MB) for stream-router, orchestrator, sla-monitor and watchdog; event-sink and alert-dispatcher stay at 128 |
 | `log_retention_days` | number | `30` | CloudWatch log retention in days |
@@ -268,6 +269,8 @@ All Lambdas run on `provided.al2023` (custom runtime) with `arm64` architecture.
 ### Pipeline Config Loader
 
 The module reads the `*.yaml` and `*.yml` files directly in `pipelines_path` (not subdirectories) and writes each as a CONFIG row in the control table: the config, converted to JSON, in the `config` attribute, keyed by `PIPELINE#<file name without extension>` / `CONFIG`. The file name must equal `pipeline.id`, or `terraform plan` fails.
+
+It also reads `mapping_file`, checks it against the pipeline files and writes it as the mapping row (`INTERLOCK#MAPPING` / `MAPPING`). Any problem fails the plan with one line per problem; see [Mapping File](../../configuration/mapping/#checks) for the checks.
 
 This means pipeline configuration is managed entirely through Terraform -- update a YAML file, run `terraform apply`, and the new config is live.
 

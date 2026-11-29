@@ -360,6 +360,7 @@ module "interlock" {
   environment    = "prod"
   dist_path      = "path/to/interlock/deploy/dist"  # output of ./deploy/build.sh
   pipelines_path = "${path.module}/pipelines"
+  mapping_file   = "${path.module}/mapping.yaml"
 }
 ```
 

@@ -13,8 +13,8 @@ variable "pipelines_path" {
   type        = string
 }
 
-variable "calendars_path" {
-  description = "Path to directory containing calendar YAML files (optional)"
+variable "mapping_file" {
+  description = "Path to the mapping file (YAML): shared skip calendars, each pipeline's criticality level and the reminder interval per level. Every pipeline needs a level, so only a deployment without pipelines can leave it empty; empty writes no mapping row"
   type        = string
   default     = ""
 }

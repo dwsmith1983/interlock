@@ -1,0 +1,2 @@
+calendars: { public-holidays: ["2026-12-25"] }
+pipelines: { orders-daily: { criticality: critical } }

@@ -118,6 +118,18 @@ A 2xx response only means the job was accepted. An `http` job must then write it
 | `lt` / `lte` | Field is less than (or equal to) value |
 | `age_lt` | Field timestamp (RFC 3339, or epoch seconds or milliseconds) is younger than the given duration |
 
+### Mapping File
+
+Next to `pipelines/`, create `mapping.yaml` with a criticality level (`critical`, `high`, `low` or `non-critical`) for each pipeline file. `terraform plan` fails for a pipeline without a level and for an entry with no pipeline file, so list `silver-orders` only if you created it:
+
+```yaml
+# mapping.yaml
+pipelines:
+  gold-revenue: { criticality: high }
+```
+
+The same file holds shared skip calendars; see [Mapping File](../../configuration/mapping/).
+
 ## 2. Deploy the Terraform Module
 
 Build the Lambda binaries from a clone of the repository, checked out at the release you want to run (see [Installation](../installation/#1-build-lambda-binaries)):
@@ -141,6 +153,7 @@ module "interlock" {
   environment    = "production"
   dist_path      = "path/to/interlock/deploy/dist"  # output of ./deploy/build.sh
   pipelines_path = "${path.module}/pipelines"
+  mapping_file   = "${path.module}/mapping.yaml"
 
   # gold-revenue starts a Glue job
   enable_glue_trigger = true
@@ -162,7 +175,7 @@ terraform init
 terraform apply
 ```
 
-The module writes each pipeline file as a `CONFIG` row in the control table and provisions the Lambda functions, the Step Functions state machine, the DynamoDB tables, the EventBridge bus and the IAM roles.
+The module writes each pipeline file as a `CONFIG` row in the control table, writes `mapping.yaml` as the mapping row, and provisions the Lambda functions, the Step Functions state machine, the DynamoDB tables, the EventBridge bus and the IAM roles.
 
 The names used below are module outputs. To read them with `terraform output`, pass them through in your root configuration:
 

@@ -48,6 +48,7 @@ module "interlock" {
   environment    = "production"
   dist_path      = "path/to/interlock/deploy/dist"  # build output from step 1
   pipelines_path = "${path.module}/pipelines"
+  mapping_file   = "${path.module}/mapping.yaml"
 
   tags = {
     Project = "interlock"
@@ -56,6 +57,8 @@ module "interlock" {
 ```
 
 `pipelines_path` is a directory of pipeline YAML files (see [Quickstart](../quickstart/)). Name each file after its pipeline ID: `pipelines/silver-orders.yaml` for `pipeline.id: silver-orders`. `terraform plan` fails when they differ.
+
+`mapping_file` is the [mapping file](../../configuration/mapping/), which gives every pipeline a criticality level and holds the shared skip calendars. `terraform plan` fails when a pipeline has no level.
 
 A pipeline whose job runs on AWS (Glue, EMR, EMR Serverless, Step Functions or Lambda) also needs that type's `enable_*_trigger` flag and ARN list, for example `enable_glue_trigger = true` with `glue_job_arns`. See [Module Variables](../../deployment/terraform/#module-variables).
 
@@ -106,7 +109,7 @@ This provisions:
 | `environment` | yes | -- | Environment name (e.g., staging, production) |
 | `dist_path` | yes | -- | Path to Lambda zip files |
 | `pipelines_path` | yes | -- | Path to pipeline YAML configs |
-| `calendars_path` | no | `""` | Accepted but not read |
+| `mapping_file` | yes, with pipelines | `""` | Path to the [mapping file](../../configuration/mapping/): calendars, criticality levels, reminders |
 | `lambda_memory_size` | no | `128` | Memory (MB) for stream-router, orchestrator, sla-monitor and watchdog; event-sink and alert-dispatcher stay at 128 |
 | `log_retention_days` | no | `30` | CloudWatch log retention |
 | `watchdog_schedule` | no | `rate(5 minutes)` | EventBridge watchdog schedule |
