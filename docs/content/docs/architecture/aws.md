@@ -52,7 +52,7 @@ The primary state table. Stores pipeline configs, sensor data, trigger locks, an
 | Rerun request | `PIPELINE#{id}` | `RERUN_REQUEST#{schedule}#{date}` | Written by the user (`manual`) or by Interlock (`late-data`, `data-drift`); the stream-router acts on it |
 | Dry-run marker | `PIPELINE#{id}` | `DRY_RUN#{schedule}#{date}` | Written by the stream-router when a [dry-run](../../guides/dry-run/) pipeline would have triggered; holds `triggeredAt`; `ttl` 7 days after it is written |
 | Invalid-config marker | `PIPELINE#{id}` (the rejected row's PK) | `CONFIG_INVALID#{hash}` | Written by the watchdog when it reports `CONFIG_INVALID`, so a broken config version is reported once a day; `ttl` 24 hours after it is written |
-| Mapping | `INTERLOCK#MAPPING` | `MAPPING` | One row, written by operations: attribute `mapping` is a JSON string whose `calendars` maps each calendar name to its dates (`"YYYY-MM-DD"` or `{"from": ..., "to": ...}`, inclusive). Configs name calendars in `schedule.exclude.calendars`; the config cache reads the row on each load. When the row is written or deleted, the stream-router instance that receives its stream record reloads at once, while other stream-router instances, the orchestrator and the watchdog reload within 5 minutes. The sla-monitor reads it for each SLA alert of a pipeline that names a calendar. No row means no calendars |
+| Mapping | `INTERLOCK#MAPPING` | `MAPPING` | One row, written by Terraform from the operations [mapping file](../../configuration/mapping/) after its plan-time checks: attribute `mapping` is a JSON string with `calendars` (each calendar name to its dates, `"YYYY-MM-DD"` or `{"from": ..., "to": ...}`, inclusive), `pipelines` (each pipeline's criticality) and `levels` (each level's reminder, defaults filled in). The Lambdas do not check it, so a row written by hand skips those checks. Configs name calendars in `schedule.exclude.calendars`; the config cache reads the row on each load. When the row is written or deleted, the stream-router instance that receives its stream record reloads at once, while other stream-router instances, the orchestrator and the watchdog reload within 5 minutes. The sla-monitor reads it for each SLA alert of a pipeline that names a calendar. No row means no calendars |
 
 Interlock's own bookkeeping rows expire: the `SENSOR#` rows it writes (the alert markers `schedule-missed-check#`, `irregular-missed-check#`, `postrun-check#` (also the stream-router's post-run arrival marker), `relative-sla-warning-check#`, `relative-sla-breach-check#` and `manual-rerun-alert-<reason>#`, plus `first-sensor-arrival#{date}`, the dry run's `dry-run-first-sensor-arrival#{date}` and `postrun-baseline#{date}`) and the `late-data` and `data-drift` rerun requests carry a `ttl` 31 days after their latest write. That is the longest post-run watch window (720h, counted from `completedAt`, during which the baseline is read) plus a day. Seeding one rule's entry into an existing baseline row keeps that row's `ttl`. Sensor rows and rerun requests the user writes, `CONFIG`, `TRIGGER#`, `RUN#` and the mapping row get no `ttl` from Interlock.
 
@@ -355,6 +355,7 @@ deploy/
 | `environment` | Environment prefix for all resource names | -- (required) |
 | `dist_path` | Path to Lambda zip files | -- (required) |
 | `pipelines_path` | Directory of pipeline YAML files, each named after its `pipeline.id` | -- (required) |
+| `mapping_file` | The [mapping file](../../configuration/mapping/): calendars, criticality levels, reminders; required once there are pipelines | `""` |
 | `lambda_memory_size` | Memory (MB) for stream-router, orchestrator, sla-monitor and watchdog; event-sink and alert-dispatcher stay at 128 | `128` |
 | `log_retention_days` | CloudWatch log retention | `30` |
 | `watchdog_schedule` | EventBridge schedule expression | `rate(5 minutes)` |
@@ -388,6 +389,7 @@ module "interlock" {
   environment    = "prod"
   dist_path      = "path/to/interlock/deploy/dist"
   pipelines_path = "${path.module}/pipelines"
+  mapping_file   = "${path.module}/mapping.yaml"
 }
 ```
 
@@ -396,4 +398,4 @@ terraform init
 terraform apply
 ```
 
-`config_loader.tf` reads the pipeline files in `pipelines_path` and writes each to the control table as a `CONFIG` record. See [Terraform](../../deployment/terraform/) for the full steps.
+`config_loader.tf` reads the pipeline files in `pipelines_path` and writes each to the control table as a `CONFIG` record, then checks `mapping_file` and writes it as the mapping row. See [Terraform](../../deployment/terraform/) for the full steps.

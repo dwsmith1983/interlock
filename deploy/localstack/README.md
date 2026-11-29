@@ -65,6 +65,10 @@ containers on `interlock-net`, where `localstack` is its network alias.
 - **CloudWatch alarms** and alarm-driven EventBridge rules.
 - **KMS-encrypted SQS** — the LocalStack stubbed KMS is not representative.
 - **Reserved concurrency, DLQs, secrets** — not meaningful for local smoke.
+- **Pipeline configs and the mapping file**: `deploy.py` loads neither, so the
+  Terraform plan-time checks do not run here. Write the mapping row by hand
+  (unchecked) when a config names a calendar:
+  `aws --endpoint-url http://localhost:4566 dynamodb put-item --table-name local-interlock-control --item '{"PK":{"S":"INTERLOCK#MAPPING"},"SK":{"S":"MAPPING"},"mapping":{"S":"{\"calendars\":{\"company-shutdown\":[\"2026-12-24\"]}}"}}'`
 
 ## e2e mode
 
