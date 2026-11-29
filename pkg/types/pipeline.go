@@ -62,8 +62,12 @@ type TriggerCondition struct {
 // ExclusionConfig defines when a pipeline should NOT run.
 type ExclusionConfig struct {
 	Weekends bool     `yaml:"weekends,omitempty" json:"weekends,omitempty"`
-	Holidays string   `yaml:"holidays,omitempty" json:"holidays,omitempty"`
 	Dates    []string `yaml:"dates,omitempty" json:"dates,omitempty"`
+	// Calendars names shared calendars in the mapping row.
+	Calendars []string `yaml:"calendars,omitempty" json:"calendars,omitempty"`
+	// Skip holds the date ranges of Calendars, filled in by the config cache
+	// when it loads the config; it is never read from or written to a row.
+	Skip []DateRange `yaml:"-" json:"-"`
 }
 
 // EvaluationWindow defines how long and how often to validate.
@@ -214,6 +218,8 @@ func (c *PipelineConfig) DeepCopy() *PipelineConfig {
 	if c.Schedule.Exclude != nil {
 		ex := *c.Schedule.Exclude
 		ex.Dates = slices.Clone(c.Schedule.Exclude.Dates)
+		ex.Calendars = slices.Clone(c.Schedule.Exclude.Calendars)
+		ex.Skip = slices.Clone(c.Schedule.Exclude.Skip)
 		cp.Schedule.Exclude = &ex
 	}
 	if c.Schedule.Include != nil {

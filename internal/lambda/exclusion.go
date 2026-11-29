@@ -7,7 +7,8 @@ import (
 )
 
 // IsExcludedTime is the core calendar exclusion check. It evaluates
-// whether the given time falls on a weekend or a specifically excluded date.
+// whether the given time falls on a weekend, a specifically excluded date or
+// a date in one of the resolved calendar ranges (excl.Skip).
 func IsExcludedTime(excl *types.ExclusionConfig, t time.Time) bool {
 	if excl == nil {
 		return false
@@ -21,6 +22,11 @@ func IsExcludedTime(excl *types.ExclusionConfig, t time.Time) bool {
 	dateStr := t.Format("2006-01-02")
 	for _, d := range excl.Dates {
 		if d == dateStr {
+			return true
+		}
+	}
+	for _, r := range excl.Skip {
+		if r.Contains(dateStr) {
 			return true
 		}
 	}
