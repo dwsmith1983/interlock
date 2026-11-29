@@ -30,11 +30,15 @@ func esc(v interface{}) string {
 	}, fmt.Sprint(v)))
 }
 
-// FormatAlertText builds the Slack message text from event detail: a header,
-// the event's message, then any known detail fields. Every value is escaped.
+// FormatAlertText builds the Slack message text from event detail: a header
+// ending in the pipeline's criticality when the event has one, the event's
+// message, then any known detail fields. Every value is escaped.
 func FormatAlertText(detailType string, detail types.InterlockEvent) string {
 	emoji := alertEmoji(detailType)
 	text := fmt.Sprintf("%s *%s* | %s | %s", emoji, detailType, esc(detail.PipelineID), esc(detail.Date))
+	if detail.Criticality != "" {
+		text += " | " + esc(detail.Criticality)
+	}
 	if detail.Message != "" || len(detail.Detail) == 0 {
 		text += "\n" + esc(detail.Message)
 	}

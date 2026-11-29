@@ -47,7 +47,6 @@ func TestSLAMonitorInput_JSON(t *testing.T) {
 		Deadline:         "08:00",
 		ExpectedDuration: "30m",
 		Timezone:         "America/New_York",
-		Critical:         true,
 	}
 	data, err := json.Marshal(input)
 	require.NoError(t, err)

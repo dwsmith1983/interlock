@@ -58,6 +58,7 @@ func main() {
 	deps := &ilambda.Deps{
 		Store:           s,
 		ConfigCache:     cache,
+		Mapping:         cache.Mapping,
 		SFNClient:       sfn.NewFromConfig(cfg),
 		EventBridge:     eventbridge.NewFromConfig(cfg),
 		StateMachineARN: os.Getenv("STATE_MACHINE_ARN"),

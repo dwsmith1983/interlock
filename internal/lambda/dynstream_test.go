@@ -1,16 +1,22 @@
 package lambda
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
+	ddbtypes "github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 	"github.com/aws/aws-sdk-go-v2/service/eventbridge"
 	ebTypes "github.com/aws/aws-sdk-go-v2/service/eventbridge/types"
 
+	"github.com/dwsmith1983/interlock/internal/store"
+	"github.com/dwsmith1983/interlock/internal/store/storetest"
 	"github.com/dwsmith1983/interlock/pkg/types"
 )
 
@@ -103,5 +109,67 @@ func TestPublishEvent_SendsDetail(t *testing.T) {
 	}
 	if evt.Timestamp.Before(before) || evt.Timestamp.After(time.Now()) {
 		t.Errorf("timestamp %v is not the wall clock", evt.Timestamp)
+	}
+}
+
+// TestPublishEvent_Criticality: with a mapping cache every event carries its
+// pipeline's level, and a pipeline with no level, an event with no pipeline,
+// a failed read or an unreadable row give critical. Without a cache the field
+// is left out.
+func TestPublishEvent_Criticality(t *testing.T) {
+	row := func(mapping string) func(context.Context, *dynamodb.GetItemInput) (*dynamodb.GetItemOutput, error) {
+		return func(context.Context, *dynamodb.GetItemInput) (*dynamodb.GetItemOutput, error) {
+			return &dynamodb.GetItemOutput{Item: map[string]ddbtypes.AttributeValue{
+				"mapping": &ddbtypes.AttributeValueMemberS{Value: mapping},
+			}}, nil
+		}
+	}
+	mapped := row(`{"pipelines":{"orders-daily":{"criticality":"high"}}}`)
+	readFails := errors.New("throttled")
+	tests := []struct {
+		name     string
+		getItem  func(context.Context, *dynamodb.GetItemInput) (*dynamodb.GetItemOutput, error)
+		pipeline string
+		want     string // "" means no criticality key
+		warns    string
+	}{
+		{name: "mapped", getItem: mapped, pipeline: "orders-daily", want: "high"},
+		{name: "unmapped pipeline", getItem: mapped, pipeline: "other", want: "critical"},
+		{name: "no pipeline", getItem: mapped, pipeline: "", want: "critical"},
+		{name: "failed read", pipeline: "orders-daily", want: "critical", warns: "throttled",
+			getItem: func(context.Context, *dynamodb.GetItemInput) (*dynamodb.GetItemOutput, error) { return nil, readFails }},
+		{name: "unreadable row", getItem: row(`not json`), pipeline: "orders-daily", want: "critical", warns: "mapping row unreadable"},
+		{name: "no cache", pipeline: "orders-daily"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			eb := &testEventBridge{}
+			d := &Deps{EventBridge: eb, EventBusName: "test-bus", Logger: slog.New(slog.NewTextHandler(&logs, nil))}
+			if tt.getItem != nil {
+				d.Mapping = store.NewMappingCache(storetest.NewStore(&storetest.FakeDynamo{GetItemFn: tt.getItem}), time.Minute)
+			}
+
+			if err := PublishEvent(context.Background(), d, "JOB_FAILED", tt.pipeline, "cron", "2026-11-30", "m"); err != nil || eb.calls != 1 {
+				t.Fatalf("err = %v, calls = %d, want nil and 1", err, eb.calls)
+			}
+			var raw map[string]any
+			if err := json.Unmarshal([]byte(*eb.last.Entries[0].Detail), &raw); err != nil {
+				t.Fatal(err)
+			}
+			got, present := raw["criticality"]
+			if tt.want == "" && present {
+				t.Errorf("criticality = %v, want no key", got)
+			}
+			if tt.want != "" && got != tt.want {
+				t.Errorf("criticality = %v, want %q", got, tt.want)
+			}
+			if tt.warns != "" && (!strings.Contains(logs.String(), "level=WARN") || !strings.Contains(logs.String(), tt.warns)) {
+				t.Errorf("log = %q, want a warning naming %q", logs.String(), tt.warns)
+			}
+			if tt.warns == "" && logs.Len() > 0 {
+				t.Errorf("log = %q, want nothing", logs.String())
+			}
+		})
 	}
 }

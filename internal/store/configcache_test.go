@@ -402,7 +402,6 @@ func TestConfigCache_GetAll_ReturnsDeepCopyNested(t *testing.T) {
 		SLA: &types.SLAConfig{
 			Deadline:         "14:00",
 			ExpectedDuration: "30m",
-			Critical:         false,
 		},
 	})
 
@@ -424,7 +423,6 @@ func TestConfigCache_GetAll_ReturnsDeepCopyNested(t *testing.T) {
 	cfg1.Job.Config["injected"] = "corrupted"
 
 	// Mutate nested pointer field.
-	cfg1.SLA.Critical = true
 	cfg1.SLA.Deadline = "23:59"
 
 	// Second call: cache must be unaffected.
@@ -450,9 +448,6 @@ func TestConfigCache_GetAll_ReturnsDeepCopyNested(t *testing.T) {
 	// Verify SLA pointer field was not corrupted.
 	if cfg2.SLA == nil {
 		t.Fatal("SLA should not be nil")
-	}
-	if cfg2.SLA.Critical != false {
-		t.Error("SLA.Critical mutation leaked into cache: want false")
 	}
 	if cfg2.SLA.Deadline != "14:00" {
 		t.Errorf("SLA.Deadline = %q, want %q (cache was mutated)", cfg2.SLA.Deadline, "14:00")

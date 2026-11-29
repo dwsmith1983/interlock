@@ -52,7 +52,7 @@ The levels and their default reminders:
 | `low` | `2h` |
 | `non-critical` | `none` |
 
-The row always holds all four levels, with the defaults filled in for those the file leaves out. In this release the Lambdas read only `calendars` from the row; the levels and pipelines, `team` included as written, are stored for the alerting that uses them.
+The row always holds all four levels, with the defaults filled in for those the file leaves out. The Lambdas read `calendars` and each pipeline's `criticality` from the row, and every event they publish carries the pipeline's level as `criticality` (see [Event Payload Structure](../../reference/alerting/#event-payload-structure)). A pipeline whose `CONFIG` row has no level in the mapping row, for example a config written by hand, is treated as `critical`, as are an event with no pipeline and a row that cannot be read. A level change reaches events within 5 minutes: each warm orchestrator, watchdog and sla-monitor keeps its own cached copy of the row, and only the stream-router instance that receives the row's stream record reloads at once. A pipeline just raised to `critical` can therefore still publish at its old level for up to 5 minutes. `levels` and `team` are stored as written for the alerting that uses them.
 
 With `mapping_file` left empty (the default) no row is written, and a deployment with pipeline files fails the plan, since none of them has a level.
 
@@ -86,6 +86,6 @@ A team that shares the deployment writes its pipeline's `CONFIG` row with the mo
 
 ## The Mapping Row
 
-Terraform writes the row as `PK=INTERLOCK#MAPPING`, `SK=MAPPING`, with the file, converted to JSON, in the `mapping` attribute (see [Control Table](../../architecture/aws/#control-table)). A change to the row, or its removal, reaches the stream-router instance that handles the row's stream record at once; other stream-router instances, the orchestrator and the watchdog pick it up within 5 minutes.
+Terraform writes the row as `PK=INTERLOCK#MAPPING`, `SK=MAPPING`, with the file, converted to JSON, in the `mapping` attribute (see [Control Table](../../architecture/aws/#control-table)). A change to the row, or its removal, reaches the stream-router instance that handles the row's stream record at once; other stream-router instances, the orchestrator and the watchdog pick it up within 5 minutes. The sla-monitor reads the row for each SLA alert of a pipeline that names a calendar, and picks up a level change within 5 minutes.
 
-The Lambdas do not check the row: they trust what Terraform wrote. A row written by hand, for example with `aws dynamodb put-item`, skips every check above, and a malformed date in it is compared as plain text, so it can exclude the wrong dates without any error.
+The Lambdas do not check the row: they trust what Terraform wrote. A row written by hand, for example with `aws dynamodb put-item`, skips every check above, and a malformed date in it is compared as plain text, so it can exclude the wrong dates without any error. A level in it that is not one of the four is treated as `critical`.

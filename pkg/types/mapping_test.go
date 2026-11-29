@@ -34,6 +34,31 @@ func TestDateRange_Contains(t *testing.T) {
 	}
 }
 
+func TestMapping_Criticality(t *testing.T) {
+	var nilMapping *types.Mapping
+	assert.Equal(t, types.LevelCritical, nilMapping.Criticality("x"))
+	assert.Equal(t, types.LevelCritical, (&types.Mapping{}).Criticality("x"))
+
+	m := &types.Mapping{Pipelines: map[string]types.PipelineLevel{
+		"orders-daily":  {Criticality: types.LevelLow},
+		"orders-hourly": {Criticality: types.LevelHigh},
+		"orders-weekly": {Criticality: types.LevelNonCritical},
+		"blank":         {},
+		"typo":          {Criticality: "urgent"},
+	}}
+	assert.Equal(t, types.LevelLow, m.Criticality("orders-daily"))
+	assert.Equal(t, types.LevelHigh, m.Criticality("orders-hourly"))
+	assert.Equal(t, types.LevelNonCritical, m.Criticality("orders-weekly"))
+	assert.Equal(t, types.LevelCritical, m.Criticality("blank"), "no level is critical")
+	assert.Equal(t, types.LevelCritical, m.Criticality("typo"), "an unknown level is critical")
+	assert.Equal(t, types.LevelCritical, m.Criticality("other"), "no entry is critical")
+	assert.Equal(t, types.LevelCritical, m.Criticality(""), "no pipeline is critical")
+
+	var row types.Mapping // the row Terraform writes: team and levels are ignored
+	require.NoError(t, json.Unmarshal([]byte(`{"pipelines":{"orders-daily":{"criticality":"high","team":true}},"levels":{"high":{"reminder":"30m"}}}`), &row))
+	assert.Equal(t, types.LevelHigh, row.Criticality("orders-daily"))
+}
+
 func TestPipelineConfig_DeepCopyCalendarsAndSkip(t *testing.T) {
 	cfg := types.PipelineConfig{Schedule: types.ScheduleConfig{Exclude: &types.ExclusionConfig{
 		Calendars: []string{"company-shutdown"},

@@ -7,6 +7,7 @@ import (
 	"context"
 	"log/slog"
 	"os"
+	"time"
 
 	"github.com/aws/aws-lambda-go/lambda"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
@@ -43,6 +44,7 @@ func main() {
 
 	deps := &ilambda.Deps{
 		Store:              s,
+		Mapping:            store.NewMappingCache(s, 5*time.Minute),
 		EventBridge:        eventbridge.NewFromConfig(cfg),
 		Scheduler:          scheduler.NewFromConfig(cfg),
 		EventBusName:       os.Getenv("EVENT_BUS_NAME"),

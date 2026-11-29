@@ -216,10 +216,15 @@ func assertNothingFires(t *testing.T, pipeline string, at time.Time) {
 // next day's 02:00 pass does. The 03:00 run finishes before the warning:
 // CancelSLASchedules deletes both schedules and publishes SLA_MET, so nothing
 // is left to fire. A third ("sla-no-row") has the same-day SLA and no row, so
-// the watchdog schedules nothing for it and it gets no alerts.
+// the watchdog schedules nothing for it and it gets no alerts. The mapping row
+// gives sla-same-day the level high, so every event of it (stream-router,
+// orchestrator and sla-monitor) is high, and every event of the unmapped
+// sla-met is critical.
 func TestScenarioSLAMet(t *testing.T) {
 	const metID, sameDayID, noRowID = "sla-met", "sla-same-day", "sla-no-row"
 	start, date := startDay(t)
+	putMapping(t, types.Mapping{Pipelines: map[string]types.PipelineLevel{sameDayID: {Criticality: types.LevelHigh}}})
+	t.Cleanup(func() { deleteControlRow(t, types.MappingPK, types.MappingSK) })
 	at := func(day, hour int) time.Time {
 		return time.Date(start.Year(), start.Month(), start.Day()+day, hour, 0, 0, 0, time.UTC)
 	}
@@ -302,6 +307,8 @@ func TestScenarioSLAMet(t *testing.T) {
 		assertTriggerStatus(t, id, date, types.TriggerStatusCompleted)
 	}
 	waitAlerts(t, noRowID)
+	assertCriticality(t, sameDayID, types.LevelHigh)
+	assertCriticality(t, metID, types.LevelCritical)
 }
 
 // Cron is the start-by time for each RUN# date (08:00 here), never a start.

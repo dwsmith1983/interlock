@@ -11,6 +11,7 @@ import (
 type Deps struct {
 	Store              *store.Store
 	ConfigCache        *store.ConfigCache
+	Mapping            *store.MappingCache // the level on each published event; nil leaves it out
 	SFNClient          SFNAPI
 	EventBridge        EventBridgeAPI
 	Scheduler          SchedulerAPI

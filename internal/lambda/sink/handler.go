@@ -67,6 +67,9 @@ func HandleEventSink(ctx context.Context, d *lambda.Deps, input lambda.EventBrid
 		"ttl":        &ddbtypes.AttributeValueMemberN{Value: fmt.Sprintf("%d", ttl)},
 	}
 
+	if detail.Criticality != "" {
+		item["criticality"] = &ddbtypes.AttributeValueMemberS{Value: detail.Criticality}
+	}
 	if len(detail.Detail) > 0 {
 		item["detail"], err = attributevalue.Marshal(detail.Detail)
 		if err != nil {

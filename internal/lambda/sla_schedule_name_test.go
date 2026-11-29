@@ -72,7 +72,7 @@ var testSLACalc = lambda.SLAMonitorOutput{
 	BreachAt:  "2026-03-03T12:00:00Z",
 }
 
-var testSLAConfig = &types.SLAConfig{Deadline: ":00", Timezone: "America/New_York", ExpectedDuration: "15m", MaxDuration: "2h", Critical: true}
+var testSLAConfig = &types.SLAConfig{Deadline: ":00", Timezone: "America/New_York", ExpectedDuration: "15m", MaxDuration: "2h"}
 
 func TestCreateSLASchedules_NameShape(t *testing.T) {
 	t.Setenv("SKIP_SCHEDULER", "")

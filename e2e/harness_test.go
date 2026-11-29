@@ -385,6 +385,33 @@ func putMapping(t *testing.T, m types.Mapping) {
 	})
 }
 
+// deleteControlRow deletes one control table row; it reports a failure with
+// t.Errorf, so a cleanup goes on to the next row.
+func deleteControlRow(t *testing.T, pk, sk string) {
+	t.Helper()
+	ctx, cancel := callCtx()
+	defer cancel()
+	key := map[string]ddbtypes.AttributeValue{"PK": &ddbtypes.AttributeValueMemberS{Value: pk}, "SK": &ddbtypes.AttributeValueMemberS{Value: sk}}
+	if _, err := ddb.DeleteItem(ctx, &dynamodb.DeleteItemInput{TableName: aws.String(controlTable), Key: key}); err != nil {
+		t.Errorf("delete %s %s: %v", pk, sk, err)
+	}
+}
+
+// assertCriticality fails unless the pipeline has events and each one carries
+// level, the criticality its publisher read from the mapping row.
+func assertCriticality(t *testing.T, pipeline, level string) {
+	t.Helper()
+	evs := events(t, pipeline)
+	if len(evs) == 0 {
+		t.Fatalf("%s has no events to check for criticality %q", pipeline, level)
+	}
+	for _, e := range evs {
+		if e.Criticality != level {
+			t.Errorf("%s %s (%s) criticality = %q, want %q", pipeline, e.Type, e.Message, e.Criticality, level)
+		}
+	}
+}
+
 // writeSensor writes a SENSOR# row the way store.WriteSensor does: the
 // fields nested in a "data" map.
 func writeSensor(t *testing.T, pipeline, key string, data map[string]interface{}) {
@@ -581,11 +608,12 @@ func invokeWatchdog(t *testing.T) {
 
 // event is one row event-sink wrote to the events table.
 type event struct {
-	Type    string
-	Date    string
-	Message string
-	Detail  map[string]any
-	At      time.Time // the publisher's (simulated) clock
+	Type        string
+	Date        string
+	Message     string
+	Criticality string
+	Detail      map[string]any
+	At          time.Time // the publisher's (simulated) clock
 }
 
 // events returns the pipeline's events oldest first. event-sink keys them
@@ -598,11 +626,12 @@ func events(t *testing.T, pipeline string) []event {
 	ctx, cancel := callCtx()
 	defer cancel()
 	type row struct {
-		EventType string         `dynamodbav:"eventType"`
-		Date      string         `dynamodbav:"date"`
-		Message   string         `dynamodbav:"message"`
-		Detail    map[string]any `dynamodbav:"detail"`
-		Timestamp int64          `dynamodbav:"timestamp"`
+		EventType   string         `dynamodbav:"eventType"`
+		Date        string         `dynamodbav:"date"`
+		Message     string         `dynamodbav:"message"`
+		Criticality string         `dynamodbav:"criticality"`
+		Detail      map[string]any `dynamodbav:"detail"`
+		Timestamp   int64          `dynamodbav:"timestamp"`
 	}
 	var out []event
 	p := dynamodb.NewQueryPaginator(ddb, &dynamodb.QueryInput{
@@ -623,7 +652,8 @@ func events(t *testing.T, pipeline string) []event {
 			t.Fatalf("decode events for %s: %v", pipeline, err)
 		}
 		for _, r := range rows {
-			out = append(out, event{Type: r.EventType, Date: r.Date, Message: r.Message, Detail: r.Detail, At: time.UnixMilli(r.Timestamp).UTC()})
+			out = append(out, event{Type: r.EventType, Date: r.Date, Message: r.Message, Criticality: r.Criticality,
+				Detail: r.Detail, At: time.UnixMilli(r.Timestamp).UTC()})
 		}
 	}
 	return out

@@ -6,9 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
-	ddbtypes "github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 	sfntypes "github.com/aws/aws-sdk-go-v2/service/sfn/types"
 
 	"github.com/dwsmith1983/interlock/pkg/types"
@@ -21,14 +18,16 @@ import (
 // 08:05 watchdog pass publishes no SCHEDULE_MISSED for it. The other names
 // quarter-close: its job fails once and the orchestrator's failure retry,
 // which reads the config cache, runs it again. The sentinel names no calendar
-// and never turns ready, so the same watchdog pass reports it missed.
+// and never turns ready, so the same watchdog pass reports it missed. The
+// row maps the sentinel to high, so its SCHEDULE_MISSED from the watchdog is
+// high, and every event of the two unmapped pipelines is critical.
 func TestScenarioSharedCalendar(t *testing.T) {
 	const followerID, otherID, sentinelID = "calendar-follower", "calendar-other", "calendar-sentinel"
 	start, date := startDay(t)
 	putMapping(t, types.Mapping{Calendars: map[string][]types.DateRange{
 		"company-shutdown": {{From: date, To: date}},
 		"quarter-close":    {{From: start.AddDate(0, 0, 30).Format(smokeDateLayout), To: start.AddDate(0, 0, 31).Format(smokeDateLayout)}},
-	}})
+	}, Pipelines: map[string]types.PipelineLevel{sentinelID: {Criticality: types.LevelHigh}}})
 	calendars := map[string]string{followerID: "company-shutdown", otherID: "quarter-close", sentinelID: ""}
 	for id, calendar := range calendars {
 		cfg := scenarioConfig(id)
@@ -41,15 +40,9 @@ func TestScenarioSharedCalendar(t *testing.T) {
 		putRunDate(t, id, date)
 	}
 	t.Cleanup(func() { // configs naming a calendar first, so no load sees them without the row
-		ctx, cancel := callCtx()
-		defer cancel()
-		keys := [][2]string{{types.PipelinePK(followerID), types.ConfigSK}, {types.PipelinePK(otherID), types.ConfigSK}, {types.MappingPK, types.MappingSK}}
-		for _, k := range keys {
-			key := map[string]ddbtypes.AttributeValue{"PK": &ddbtypes.AttributeValueMemberS{Value: k[0]}, "SK": &ddbtypes.AttributeValueMemberS{Value: k[1]}}
-			if _, err := ddb.DeleteItem(ctx, &dynamodb.DeleteItemInput{TableName: aws.String(controlTable), Key: key}); err != nil {
-				t.Errorf("delete %s %s: %v", k[0], k[1], err)
-			}
-		}
+		deleteControlRow(t, types.PipelinePK(followerID), types.ConfigSK)
+		deleteControlRow(t, types.PipelinePK(otherID), types.ConfigSK)
+		deleteControlRow(t, types.MappingPK, types.MappingSK)
 	})
 
 	writeReady(t, followerID, date)
@@ -76,4 +69,7 @@ func TestScenarioSharedCalendar(t *testing.T) {
 	assertLaunches(t, followerID, 0)
 	assertLaunches(t, otherID, 2)
 	assertLaunches(t, sentinelID, 0)
+	assertCriticality(t, sentinelID, types.LevelHigh)
+	assertCriticality(t, followerID, types.LevelCritical)
+	assertCriticality(t, otherID, types.LevelCritical)
 }

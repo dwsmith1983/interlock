@@ -285,3 +285,19 @@ func TestAlertEmoji(t *testing.T) {
 		}
 	}
 }
+
+// TestFormatAlertText_Criticality: the header ends with the pipeline's level
+// when the event carries one, and has no suffix when it does not.
+func TestFormatAlertText_Criticality(t *testing.T) {
+	first := func(text string) string { line, _, _ := strings.Cut(text, "\n"); return line }
+
+	text := alert.FormatAlertText("JOB_FAILED", types.InterlockEvent{PipelineID: "p", Date: "2026-11-30", Criticality: "critical", Message: "m"})
+	if line := first(text); !strings.HasSuffix(line, "| p | 2026-11-30 | critical") {
+		t.Errorf("first line %q, want it to end with the level", line)
+	}
+
+	text = alert.FormatAlertText("JOB_FAILED", types.InterlockEvent{PipelineID: "p", Date: "2026-11-30", Message: "m"})
+	if line := first(text); !strings.HasSuffix(line, "| p | 2026-11-30") {
+		t.Errorf("first line %q, want no level suffix", line)
+	}
+}
