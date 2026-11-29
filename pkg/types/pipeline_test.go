@@ -19,7 +19,7 @@ schedule:
   timezone: America/New_York
   exclude:
     weekends: true
-    holidays: us-federal
+    calendars: [public-holidays]
   evaluation:
     window: 1h
     interval: 5m
@@ -61,7 +61,7 @@ func TestPipelineConfig_UnmarshalYAML(t *testing.T) {
 	assert.Equal(t, "0 7 * * *", cfg.Schedule.Cron)
 	assert.Equal(t, "America/New_York", cfg.Schedule.Timezone)
 	assert.True(t, cfg.Schedule.Exclude.Weekends)
-	assert.Equal(t, "us-federal", cfg.Schedule.Exclude.Holidays)
+	assert.Equal(t, []string{"public-holidays"}, cfg.Schedule.Exclude.Calendars)
 	assert.Equal(t, "1h", cfg.Schedule.Evaluation.Window)
 	assert.Equal(t, "5m", cfg.Schedule.Evaluation.Interval)
 	assert.Equal(t, "08:00", cfg.SLA.Deadline)
@@ -234,7 +234,7 @@ func TestPipelineConfig_ExclusionSchedule(t *testing.T) {
 
 	require.NotNil(t, cfg.Schedule.Exclude)
 	assert.False(t, cfg.Schedule.Exclude.Weekends)
-	assert.Empty(t, cfg.Schedule.Exclude.Holidays)
+	assert.Empty(t, cfg.Schedule.Exclude.Calendars)
 	assert.Equal(t, []string{"2026-01-01", "2026-12-25"}, cfg.Schedule.Exclude.Dates)
 
 	assert.Equal(t, "2h", cfg.Schedule.Evaluation.Window)
@@ -277,7 +277,7 @@ func TestPipelineConfig_DeepCopy(t *testing.T) {
 
 		require.NotNil(t, cp.Schedule.Exclude)
 		assert.Equal(t, cfg.Schedule.Exclude.Weekends, cp.Schedule.Exclude.Weekends)
-		assert.Equal(t, cfg.Schedule.Exclude.Holidays, cp.Schedule.Exclude.Holidays)
+		assert.Equal(t, cfg.Schedule.Exclude.Calendars, cp.Schedule.Exclude.Calendars)
 		assert.Equal(t, cfg.Schedule.Exclude.Dates, cp.Schedule.Exclude.Dates)
 
 		require.NotNil(t, cp.SLA)

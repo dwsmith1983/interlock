@@ -74,6 +74,18 @@ func TestIsExcludedDate_CompositePerHourDate(t *testing.T) {
 	assert.False(t, IsExcludedDate(cfg, "2026-03-06T10"), "non-excluded composite date must not be excluded")
 }
 
+func TestIsExcludedDate_SkipRange(t *testing.T) {
+	cfg := &types.PipelineConfig{
+		Pipeline: types.PipelineIdentity{ID: "p"},
+		Schedule: types.ScheduleConfig{
+			Exclude: &types.ExclusionConfig{Skip: []types.DateRange{{From: "2026-12-24", To: "2027-01-02"}}},
+		},
+	}
+	assert.True(t, IsExcludedDate(cfg, "2026-12-31"), "a date inside a skip range is excluded")
+	assert.True(t, IsExcludedDate(cfg, "2026-12-31T10"), "an hourly date inside a skip range is excluded")
+	assert.False(t, IsExcludedDate(cfg, "2027-01-03"), "a date after the range is not excluded")
+}
+
 func TestIsExcludedDate_InvalidDate(t *testing.T) {
 	cfg := &types.PipelineConfig{
 		Pipeline: types.PipelineIdentity{ID: "p"},

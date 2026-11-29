@@ -15,6 +15,13 @@ func PipelinePK(pipelineID string) string { return "PIPELINE#" + pipelineID }
 // ConfigSK is the sort key for the pipeline configuration record.
 const ConfigSK = "CONFIG"
 
+// MappingPK and MappingSK key the one mapping row, outside every pipeline's
+// PIPELINE# partition and outside the SK = CONFIG scan.
+const (
+	MappingPK = "INTERLOCK#MAPPING"
+	MappingSK = "MAPPING"
+)
+
 // SensorSK returns the sort key for a sensor data point.
 func SensorSK(key string) string { return "SENSOR#" + key }
 
