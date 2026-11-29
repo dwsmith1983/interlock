@@ -20,16 +20,17 @@ resource "aws_dynamodb_table_item" "pipeline_config" {
     config = { S = jsonencode(yamldecode(each.value)) }
   })
 
-  # The Lambdas read the pipeline ID from the PK, so a file named for a
-  # different ID would be rejected at load. Fail here first.
-  lifecycle {
-    precondition {
-      condition     = try(tostring(yamldecode(each.value).pipeline.id), null) == each.key
-      error_message = "Pipeline file ${each.key}: pipeline.id must equal the file name without .yaml or .yml."
-    }
-  }
-
   depends_on = [terraform_data.deploy_checks]
+}
+
+# The checks each pipeline file must pass, shared with modules/pipeline.
+module "pipeline_checks" {
+  source   = "./modules/pipeline-checks"
+  for_each = local.pipeline_configs
+
+  pipeline_id   = each.key
+  pipeline_yaml = each.value
+  mapping       = local.mapping
 }
 
 # The mapping file: shared skip calendars, each pipeline's criticality level and
@@ -76,11 +77,9 @@ locals {
     ]
   ])
 
-  # A pipeline file that does not parse fails in pipeline_config instead.
-  pipeline_calendars = {
-    for id, src in local.pipeline_configs :
-    id => try([for c in yamldecode(src).schedule.exclude.calendars : try(coalesce(tostring(c)), "")], [])
-  }
+  # A team: true entry is written by the team's own Terraform through
+  # modules/pipeline, not from pipelines_path.
+  team_marked = { for id, p in local.mapping_sections.pipelines : id => try(p.team == true, false) }
 
   mapping_criticality = {
     for id, p in local.mapping_sections.pipelines : id => try(coalesce(tostring(p.criticality)), "")
@@ -120,27 +119,27 @@ locals {
       "mapping levels.${name}.reminder \"${l.reminder}\" must be <n>m, <n>h or none"
       if !can(regex("^([1-9][0-9]*[mh]|none)$", l.reminder))
     ],
-    [
-      for id in keys(local.pipeline_configs) :
-      "pipeline ${id} has no criticality level; add it to the mapping file"
-      if !contains(keys(local.mapping_sections.pipelines), id)
-    ],
+    # File name, level and calendars of each pipeline file.
+    flatten([for c in values(module.pipeline_checks) : c.errors]),
     [
       for id, level in local.mapping_criticality :
       "mapping pipelines.${id}: unknown level \"${level}\" (${local.level_names})"
       if !contains(keys(local.default_reminders), level)
     ],
     [
-      for id in keys(local.mapping_sections.pipelines) :
-      "mapping pipelines.${id}: no pipeline with this ID" if !contains(keys(local.pipeline_configs), id)
+      for id, p in local.mapping_sections.pipelines :
+      "mapping pipelines.${id}.team \"${try(coalesce(tostring(p.team)), jsonencode(p.team))}\" must be true or false"
+      if !contains(["true", "false"], try(jsonencode(p.team), "false"))
     ],
-    flatten([
-      for id, names in local.pipeline_calendars : [
-        for c in names :
-        "pipeline ${id}: schedule.exclude.calendars names unknown calendar \"${c}\""
-        if !contains(keys(local.mapping_sections.calendars), c)
-      ]
-    ]),
+    [
+      for id in keys(local.mapping_sections.pipelines) :
+      "mapping pipelines.${id}: no pipeline with this ID"
+      if !contains(keys(local.pipeline_configs), id) && !local.team_marked[id]
+    ],
+    [
+      for id in keys(local.pipeline_configs) :
+      "mapping pipelines.${id}: marked team: true but has a file in pipelines_path" if lookup(local.team_marked, id, false)
+    ],
     # A cron() watchdog_schedule has no interval to compare and is skipped.
     [
       for m in [local.shortest_reminder] :

@@ -312,3 +312,76 @@ run "refuses_null_calendar_name" {
     error_message = "Unexpected deploy errors: ${join("; ", local.deploy_errors)}"
   }
 }
+
+# A team: true entry is written by the team's own Terraform through
+# modules/pipeline, so it needs no file in pipelines_path.
+run "team_entry_without_a_file_passes" {
+  command = plan
+  variables {
+    pipelines_path = "tests/fixtures/pipelines"
+    mapping_file   = "tests/fixtures/mapping/team-entry.yaml"
+  }
+  assert {
+    condition     = length(local.deploy_errors) == 0
+    error_message = "Unexpected deploy errors: ${join("; ", local.deploy_errors)}"
+  }
+  assert {
+    condition     = jsondecode(jsondecode(aws_dynamodb_table_item.mapping[0].item).mapping.S).pipelines["sales-orders-daily"] == { criticality = "critical", team = true }
+    error_message = "A team entry must be written to the row as is."
+  }
+}
+
+# The team entry is the only critical one, so its level sets the shortest reminder.
+run "team_entry_level_counts_for_the_watchdog" {
+  command = plan
+  variables {
+    pipelines_path             = "tests/fixtures/pipelines"
+    mapping_file               = "tests/fixtures/mapping/team-entry.yaml"
+    watchdog_schedule          = "rate(15 minutes)"
+    watchdog_heartbeat_minutes = 30
+  }
+  expect_failures = [terraform_data.deploy_checks]
+  assert {
+    condition     = join("\n", local.deploy_errors) == "watchdog_schedule interval 15m is longer than the shortest reminder interval 10m (level critical)"
+    error_message = "Unexpected deploy errors: ${join("; ", local.deploy_errors)}"
+  }
+}
+
+run "refuses_team_that_is_not_a_boolean" {
+  command = plan
+  variables {
+    pipelines_path = "tests/fixtures/pipelines"
+    mapping_file   = "tests/fixtures/mapping/team-not-bool.yaml"
+  }
+  expect_failures = [terraform_data.deploy_checks]
+  assert {
+    condition     = join("\n", local.deploy_errors) == "mapping pipelines.orders-daily.team \"yes\" must be true or false"
+    error_message = "Unexpected deploy errors: ${join("; ", local.deploy_errors)}"
+  }
+}
+
+run "refuses_team_entry_with_a_file" {
+  command = plan
+  variables {
+    pipelines_path = "tests/fixtures/pipelines"
+    mapping_file   = "tests/fixtures/mapping/team-with-file.yaml"
+  }
+  expect_failures = [terraform_data.deploy_checks]
+  assert {
+    condition     = join("\n", local.deploy_errors) == "mapping pipelines.orders-daily: marked team: true but has a file in pipelines_path"
+    error_message = "Unexpected deploy errors: ${join("; ", local.deploy_errors)}"
+  }
+}
+
+run "refuses_file_named_for_another_id" {
+  command = plan
+  variables {
+    pipelines_path = "tests/fixtures/pipelines/misnamed"
+    mapping_file   = "tests/fixtures/mapping/misnamed.yaml"
+  }
+  expect_failures = [terraform_data.deploy_checks]
+  assert {
+    condition     = join("\n", local.deploy_errors) == "Pipeline file orders-weekly: pipeline.id must equal the file name without .yaml or .yml."
+    error_message = "Unexpected deploy errors: ${join("; ", local.deploy_errors)}"
+  }
+}

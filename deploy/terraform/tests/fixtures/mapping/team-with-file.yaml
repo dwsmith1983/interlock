@@ -1,0 +1,2 @@
+calendars: { company-shutdown: ["2026-12-24"] }
+pipelines: { orders-daily: { criticality: critical, team: true } }

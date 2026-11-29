@@ -30,6 +30,7 @@ calendars:
 pipelines:
   orders-daily: { criticality: critical }
   orders-weekly: { criticality: low }
+  sales-orders-daily: { criticality: high, team: true }
 levels:
   critical: { reminder: 15m }
 ```
@@ -37,10 +38,10 @@ levels:
 | Key | Required | Description |
 |---|---|---|
 | `calendars` | no | Calendar name to a list of dates. Each entry is a quoted `"YYYY-MM-DD"` date or an inclusive `{ from: "YYYY-MM-DD", to: "YYYY-MM-DD" }` range with `from` on or before `to`. Quote every date: YAML reads an unquoted `2026-12-24` as a timestamp, and the check refuses it |
-| `pipelines` | yes, when `pipelines_path` has files | Pipeline ID to `{ criticality: <level> }`, one entry for each pipeline file and none for IDs that have no file. The level is `critical`, `high`, `low` or `non-critical` |
+| `pipelines` | yes, when `pipelines_path` has files | Pipeline ID to `{ criticality: <level> }`, one entry for each pipeline file and none for IDs that have no file, except those marked `team: true`. The level is `critical`, `high`, `low` or `non-critical`. `team: true` marks a pipeline whose `CONFIG` row a team writes from its own Terraform (see [Team-Owned Pipelines](#team-owned-pipelines)); `team` is `true` or `false`, and left out it is `false` |
 | `levels` | no | Level name to `{ reminder: <interval> }`, where the interval is `<n>m` (minutes), `<n>h` (hours) or `none`, with `n` from 1 up. A level left out keeps its default, and a level given must set `reminder` |
 
-Write each key once: YAML keeps only the last of a repeated key, with no error, so a calendar or pipeline listed twice loses its first entry. Quote a calendar or pipeline name that YAML reads as a boolean (`y`, `n`, `yes`, `no`, `on`, `off`). Keys other than `criticality` under a pipeline entry are not checked.
+Write each key once: YAML keeps only the last of a repeated key, with no error, so a calendar or pipeline listed twice loses its first entry. Quote a calendar or pipeline name that YAML reads as a boolean (`y`, `n`, `yes`, `no`, `on`, `off`). Keys other than `criticality` and `team` under a pipeline entry are not checked.
 
 The levels and their default reminders:
 
@@ -51,7 +52,7 @@ The levels and their default reminders:
 | `low` | `2h` |
 | `non-critical` | `none` |
 
-The row always holds all four levels, with the defaults filled in for those the file leaves out. In this release the Lambdas read only `calendars` from the row; the levels and pipelines are stored for the alerting that uses them.
+The row always holds all four levels, with the defaults filled in for those the file leaves out. In this release the Lambdas read only `calendars` from the row; the levels and pipelines, `team` included as written, are stored for the alerting that uses them.
 
 With `mapping_file` left empty (the default) no row is written, and a deployment with pipeline files fails the plan, since none of them has a level.
 
@@ -68,13 +69,20 @@ The plan collects every problem and fails once, with one line per problem, on `t
 | A calendar entry is not a valid date or range: an impossible date (`2026-02-30`), one without zero padding (`2026-1-5`), with spaces, a range missing `from` or `to`, with other keys, or with `to` before `from` | `mapping calendars.<name>[<index>]: "<entry>" is not a YYYY-MM-DD date or a from/to range with from on or before to` |
 | A name under `levels` that is not a level | `mapping levels.<name>: unknown level (critical, high, low, non-critical)` |
 | A reminder in another format | `mapping levels.<name>.reminder "<value>" must be <n>m, <n>h or none` |
+| A pipeline file whose `pipeline.id` differs from its file name without `.yaml` or `.yml` | `Pipeline file <id>: pipeline.id must equal the file name without .yaml or .yml.` |
 | A pipeline file with no entry under `pipelines` | `pipeline <id> has no criticality level; add it to the mapping file` |
 | A criticality that is not a level | `mapping pipelines.<id>: unknown level "<value>" (critical, high, low, non-critical)` |
-| An entry under `pipelines` with no pipeline file | `mapping pipelines.<id>: no pipeline with this ID` |
+| A `team` that is not `true` or `false` | `mapping pipelines.<id>.team "<value>" must be true or false` |
+| An entry under `pipelines` with no pipeline file and no `team: true` | `mapping pipelines.<id>: no pipeline with this ID` |
+| An entry marked `team: true` that also has a pipeline file | `mapping pipelines.<id>: marked team: true but has a file in pipelines_path` |
 | A pipeline naming a calendar the file does not have | `pipeline <id>: schedule.exclude.calendars names unknown calendar "<name>"` |
 | A `rate()` `watchdog_schedule` slower than the shortest reminder of a level some pipeline uses | `watchdog_schedule interval <n>m is longer than the shortest reminder interval <m>m (level <name>)` |
 
-`<index>` counts from 0. A date entry is shown as written; a range entry is shown as `{from: X, to: Y}`, with its keys sorted, so `{from: 2026-12-31, to: 2026-12-27}` is the reversed range above. The watchdog check compares the interval with the shortest reminder among the levels that pipelines use, leaving out `none`; an equal interval passes. A `cron()` schedule has no fixed interval and is not checked.
+`<index>` counts from 0. A date entry is shown as written; a range entry is shown as `{from: X, to: Y}`, with its keys sorted, so `{from: 2026-12-31, to: 2026-12-27}` is the reversed range above. The watchdog check compares the interval with the shortest reminder among the levels that pipelines use, `team: true` entries included, leaving out `none`; an equal interval passes. A `cron()` schedule has no fixed interval and is not checked.
+
+## Team-Owned Pipelines
+
+A team that shares the deployment writes its pipeline's `CONFIG` row with the module in `deploy/terraform/modules/pipeline` (see [Shared Deployment](../../guides/shared-deployment/#from-the-teams-own-terraform)). Its entry here gives the level and carries `team: true`, which lets the entry stand without a file in `pipelines_path` and keeps a file for the same ID out of it, so one row has one writer. The team's plan reads the mapping row and refuses a pipeline with no entry or an entry without `team: true`, a file whose `pipeline.id` differs from its name, and a calendar the row does not have, with the messages above plus `pipeline <id>: mapping entry is not marked team: true`. Add the entry, and apply the central deployment, before the team's first plan.
 
 ## The Mapping Row
 

@@ -29,7 +29,14 @@ Add the YAML file to the directory the deployment passes as `pipelines_path`, na
 
 ### From the team's own Terraform
 
-A team can write the same `CONFIG` row from its own Terraform. Take the table name from the core deployment's `control_table_name` output, either with `terraform_remote_state` (the core root module has to re-export the module's output) or as a variable:
+A team can write its own `CONFIG` rows with the module in `deploy/terraform/modules/pipeline`. The central mapping file needs an entry for the pipeline first, with its `criticality` and `team: true`, applied by the central deployment:
+
+```yaml
+pipelines:
+  sales-orders-daily: { criticality: high, team: true }
+```
+
+Take the table name from the core deployment's `control_table_name` output, either with `terraform_remote_state` (the core root module has to re-export the module's output) or as a variable:
 
 ```hcl
 data "terraform_remote_state" "interlock" {
@@ -41,26 +48,26 @@ data "terraform_remote_state" "interlock" {
   }
 }
 
-locals {
-  sales_orders = yamldecode(file("${path.module}/pipelines/sales-orders-daily.yaml"))
-}
+module "sales_orders_daily" {
+  source = "path/to/interlock/deploy/terraform/modules/pipeline"
 
-resource "aws_dynamodb_table_item" "sales_orders_daily" {
-  table_name = data.terraform_remote_state.interlock.outputs.control_table_name
-  hash_key   = "PK"
-  range_key  = "SK"
-
-  item = jsonencode({
-    PK     = { S = "PIPELINE#${local.sales_orders.pipeline.id}" }
-    SK     = { S = "CONFIG" }
-    config = { S = jsonencode(local.sales_orders) }
-  })
+  pipeline_file      = "${path.module}/pipelines/sales-orders-daily.yaml"
+  control_table_name = data.terraform_remote_state.interlock.outputs.control_table_name
 }
 ```
 
-Building the key from `pipeline.id` keeps the two equal. The module creates nothing else per pipeline, so this row is all a new pipeline needs (plus job permissions, see [Limits](#limits)).
+The module writes the file as the row `PK=PIPELINE#<id>`, `SK=CONFIG`, taking the ID from the file name, and returns that ID as its `pipeline_id` output. It uses `modules/pipeline-checks` beside it, so point `source` at a full Interlock checkout or a git source of the repository rather than a copy of the one directory.
 
-Interlock checks the config when it loads it, not at `terraform apply`. A config that fails validation is skipped, logged and reported by the watchdog as `CONFIG_INVALID`, and the other pipelines keep running.
+At plan time the module reads the mapping row (`PK=INTERLOCK#MAPPING`, `SK=MAPPING`) and fails with the central plan's messages when:
+
+- `pipeline.id` differs from the file name, or the file is not valid YAML: `Pipeline file <id>: pipeline.id must equal the file name without .yaml or .yml.`
+- the mapping file has no entry for the pipeline: `pipeline <id> has no criticality level; add it to the mapping file`
+- the entry lacks `team: true`: `pipeline <id>: mapping entry is not marked team: true`
+- `schedule.exclude.calendars` names a calendar the mapping file does not have: `pipeline <id>: schedule.exclude.calendars names unknown calendar "<name>"`
+
+A deployment without a mapping row (no `mapping_file`) fails the team's plan with the AWS provider's own error from the `aws_dynamodb_table_item` data source. A row written by hand fails it with Terraform's own error, not one of the messages above, when it has no `mapping` attribute, holds JSON that does not decode, or lacks the `calendars` or `pipelines` map. The central plan does not see team files, so a calendar removed from the mapping file later shows up at the team's next plan, or at load as `CONFIG_INVALID`. The module creates nothing else per pipeline, so this row is all a new pipeline needs (plus job permissions, see [Limits](#limits)).
+
+The rest of the config is checked when Interlock loads it, not at `terraform apply`. A config that fails validation is skipped, logged and reported by the watchdog as `CONFIG_INVALID`, and the other pipelines keep running.
 
 ## Writing Sensor Data and Rerun Requests
 
@@ -101,7 +108,7 @@ A job started by an `http` trigger also reports its result to the joblog table, 
 
 IAM keeps one team's rows apart from another's. It does not limit what a config makes the shared orchestrator do: a `CONFIG` row can name any job ARN the deployment allows (another team's job included, with its own arguments), and a `type: http` job calls any public URL. An `emr-serverless` config can run any code under any role in `emr_serverless_execution_role_arns`: the role list is deployment-wide, and the config writer chooses both the role and the entry point, so list only roles every config writer may use, or deploy separately. Review configs like code. The central `pipelines_path` route gets that review in the central repository; route a team's own Terraform through the same review.
 
-Without a guard, two teams that pick the same ID share one `CONFIG` row and can change each other's pipeline. Give each team's roles access only to keys that start with its prefix, one statement for its jobs and one for its Terraform:
+Without a guard, two teams that pick the same ID share one `CONFIG` row and can change each other's pipeline. Give each team's roles access only to keys that start with its prefix, one statement for its jobs and two for its Terraform:
 
 ```json
 {
@@ -134,19 +141,29 @@ Without a guard, two teams that pick the same ID share one `CONFIG` row and can 
         "ForAllValues:StringLike": {"dynamodb:LeadingKeys": ["PIPELINE#sales-*"]},
         "Null": {"dynamodb:LeadingKeys": "false"}
       }
+    },
+    {
+      "Sid": "SalesTerraformMapping",
+      "Effect": "Allow",
+      "Action": "dynamodb:GetItem",
+      "Resource": "arn:aws:dynamodb:<region>:<account>:table/<environment>-interlock-control",
+      "Condition": {
+        "ForAllValues:StringEquals": {"dynamodb:LeadingKeys": ["INTERLOCK#MAPPING"]},
+        "Null": {"dynamodb:LeadingKeys": "false"}
+      }
     }
   ]
 }
 ```
 
-Attach the first statement to the job role and the second to the Terraform role. The joblog resource is only for jobs started by an `http` trigger.
+Attach the first statement to the job role and the other two to the Terraform role. The joblog resource is only for jobs started by an `http` trigger. The third statement lets the module read the mapping row at plan time; it grants nothing else under that key, so the team cannot change the calendars or levels. The mapping row lists every pipeline and its level, and every team given this statement can read all of it. With a control table encrypted by `kms_key_arn`, the team's roles also need `kms:Decrypt` on that key to use the table, the mapping row read included.
 
 - `StringLike` matches the partition key by prefix; for one pipeline, use `ForAllValues:StringEquals` with `PIPELINE#sales-orders-daily`.
 - `ForAllValues` passes a request that names no partition key, such as a `Scan`, so keep the `Null` condition and leave `Scan` out.
 - IAM cannot restrict by sort key, so the job role can still write any row under its prefix, `CONFIG` included.
 - The same `LeadingKeys` condition covers a team's `RUN#` rows: whichever role writes them needs only `PutItem` under its prefix.
 - An Allow confines a role only if it is that role's only access to these tables. Enforce that with a permissions boundary or an SCP.
-- Pick prefixes that don't overlap (`sales-` covers `sales-eu-`), and keep each ID in one place: a file in `pipelines_path` and a team's resource for the same ID write the same row and fight over it.
+- Pick prefixes that don't overlap (`sales-` covers `sales-eu-`). A file in `pipelines_path` and a team's module for the same ID would write the same row and fight over it, which `team: true` prevents: the central plan refuses a marked entry that has a file, and the module refuses an unmarked one.
 
 ## Limits
 
