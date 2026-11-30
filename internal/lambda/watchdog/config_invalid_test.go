@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	ddbtypes "github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 
 	lambda "github.com/dwsmith1983/interlock/internal/lambda"
+	"github.com/dwsmith1983/interlock/internal/store"
 	"github.com/dwsmith1983/interlock/internal/store/storetest"
 	"github.com/dwsmith1983/interlock/pkg/types"
 )
@@ -123,6 +125,29 @@ func TestReportInvalidConfigs_UnparsedRows(t *testing.T) {
 	}
 	if mem.Get("control", types.PipelinePK("noconf"), "CONFIG_INVALID#"+hash16("config attribute missing")) == nil {
 		t.Error("no marker keyed by the reason's hash for the row without a config string")
+	}
+}
+
+// TestReportInvalidConfigs_InvalidIDHasNoPipeline: a rejected row whose ID is
+// not a pipeline ID reports with no pipeline, so the raw key reaches only the
+// message and never the summary SNS sends unescaped; a valid ID is kept.
+func TestReportInvalidConfigs_InvalidIDHasNoPipeline(t *testing.T) {
+	d, mem, rec := slaDeps(t, "", "")
+	d.Mapping = store.NewMappingCache(d.Store, time.Minute)
+	mem.Put("control", sItem("PK", types.PipelinePK(`bad"id`), "SK", types.ConfigSK, "config", "{"))
+	mem.Put("control", sItem("PK", types.PipelinePK("good-id"), "SK", types.ConfigSK, "config", "{"))
+
+	got := runReports(t, d, rec)
+	if len(got) != 2 {
+		t.Fatalf("reports = %+v, want 2", got)
+	}
+	bad, good := got[0], got[1] // the scan returns rows in key order
+	if bad.PipelineID != "" || bad.Summary != "CRITICAL interlock CONFIG_INVALID" || bad.ProblemKey != "" ||
+		!strings.HasPrefix(bad.Message, `config for bad"id rejected`) {
+		t.Errorf("invalid ID report = %+v, want no pipeline and the raw ID in the message", bad)
+	}
+	if good.PipelineID != "good-id" || good.Summary != "CRITICAL good-id CONFIG_INVALID" {
+		t.Errorf("valid ID report = %+v, want pipeline good-id", good)
 	}
 }
 

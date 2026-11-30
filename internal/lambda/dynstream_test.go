@@ -173,3 +173,74 @@ func TestPublishEvent_Criticality(t *testing.T) {
 		})
 	}
 }
+
+// TestEventSummary: the summary leads with the upper-cased level and names
+// the pipeline, type and date; the key needs a pipeline and a date.
+func TestEventSummary(t *testing.T) {
+	tests := []struct {
+		name, level, eventType, pipeline, date string
+		summary, key                           string
+	}{
+		{name: "pipeline and date", level: "critical", eventType: "RETRY_EXHAUSTED", pipeline: "orders-daily", date: "2026-11-30",
+			summary: "CRITICAL orders-daily RETRY_EXHAUSTED 2026-11-30 key=orders-daily#2026-11-30#RETRY_EXHAUSTED",
+			key:     "orders-daily#2026-11-30#RETRY_EXHAUSTED"},
+		{name: "no pipeline", level: "critical", eventType: "WATCHDOG_DEGRADED", pipeline: "", date: "2026-11-30",
+			summary: "CRITICAL interlock WATCHDOG_DEGRADED"},
+		{name: "no date", level: "high", eventType: "CONFIG_INVALID", pipeline: "orders-daily", date: "",
+			summary: "HIGH orders-daily CONFIG_INVALID"},
+		{name: "no level", level: "", eventType: "JOB_FAILED", pipeline: "orders-daily", date: "2026-11-30",
+			summary: "orders-daily JOB_FAILED 2026-11-30 key=orders-daily#2026-11-30#JOB_FAILED",
+			key:     "orders-daily#2026-11-30#JOB_FAILED"},
+		{name: "non-critical", level: "non-critical", eventType: "SLA_BREACH", pipeline: "orders-daily", date: "2026-11-30",
+			summary: "NON-CRITICAL orders-daily SLA_BREACH 2026-11-30 key=orders-daily#2026-11-30#SLA_BREACH",
+			key:     "orders-daily#2026-11-30#SLA_BREACH"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			summary, key := eventSummary(tt.level, tt.eventType, tt.pipeline, tt.date)
+			if summary != tt.summary || key != tt.key {
+				t.Errorf("eventSummary = (%q, %q), want (%q, %q)", summary, key, tt.summary, tt.key)
+			}
+		})
+	}
+}
+
+// TestPublishEvent_SummaryAndProblemKey: the published detail carries the
+// summary and the problem key.
+func TestPublishEvent_SummaryAndProblemKey(t *testing.T) {
+	eb := &testEventBridge{}
+	d := &Deps{EventBridge: eb, EventBusName: "test-bus", Logger: slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))}
+	d.Mapping = store.NewMappingCache(storetest.NewStore(&storetest.FakeDynamo{
+		GetItemFn: func(context.Context, *dynamodb.GetItemInput) (*dynamodb.GetItemOutput, error) {
+			return &dynamodb.GetItemOutput{Item: map[string]ddbtypes.AttributeValue{
+				"mapping": &ddbtypes.AttributeValueMemberS{Value: `{"pipelines":{"orders-daily":{"criticality":"critical"}}}`},
+			}}, nil
+		},
+	}), time.Minute)
+
+	if err := PublishEvent(context.Background(), d, "RETRY_EXHAUSTED", "orders-daily", "cron", "2026-11-30", "m"); err != nil {
+		t.Fatal(err)
+	}
+	var raw map[string]any
+	if err := json.Unmarshal([]byte(*eb.last.Entries[0].Detail), &raw); err != nil {
+		t.Fatal(err)
+	}
+	if want := "CRITICAL orders-daily RETRY_EXHAUSTED 2026-11-30 key=orders-daily#2026-11-30#RETRY_EXHAUSTED"; raw["summary"] != want {
+		t.Errorf("summary = %v, want %q", raw["summary"], want)
+	}
+	if want := "orders-daily#2026-11-30#RETRY_EXHAUSTED"; raw["problemKey"] != want {
+		t.Errorf("problemKey = %v, want %q", raw["problemKey"], want)
+	}
+
+	// An event with no pipeline has a summary and no problemKey key.
+	if err := PublishEvent(context.Background(), d, "WATCHDOG_DEGRADED", "", "", "2026-11-30", "m"); err != nil {
+		t.Fatal(err)
+	}
+	raw = nil
+	if err := json.Unmarshal([]byte(*eb.last.Entries[0].Detail), &raw); err != nil {
+		t.Fatal(err)
+	}
+	if got, present := raw["problemKey"]; present || raw["summary"] != "CRITICAL interlock WATCHDOG_DEGRADED" {
+		t.Errorf("no pipeline: summary = %v, problemKey = %v (present %v), want CRITICAL interlock WATCHDOG_DEGRADED and no key", raw["summary"], got, present)
+	}
+}

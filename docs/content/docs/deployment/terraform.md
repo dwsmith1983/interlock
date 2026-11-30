@@ -149,7 +149,7 @@ terraform apply
 | `events_table_ttl_days` | number | `90` | TTL in days for events table records; must be at least 1 |
 | `deletion_protection` | bool | `true` | Deletion protection on all four DynamoDB tables. `terraform destroy` cannot remove a protected table: set it to `false` and apply first (see [Tear Down](#tear-down)) |
 | `lambda_concurrency` | object | See below | Reserved concurrent executions per Lambda function |
-| `sns_alarm_topic_arn` | string | `""` | SNS topic ARN for CloudWatch alarm notifications. When set, all alarms send to this topic |
+| `alert_sns_topic_arns` | map(list(string)) | `{}` | SNS topic ARNs by level (`critical`, `high`, `low`, `non-critical`), at most 5 per level and no topic twice in one level, all in the deployment's region. Problem events of a level go to its topics, and every CloudWatch alarm goes to the `critical` ones on `ALARM`; see [Paging by Criticality](../../reference/alerting/#paging-by-criticality) and [SNS Topics](#sns-topics). Replaces `sns_alarm_topic_arn` |
 | `kms_key_arn` | string | `""` | Customer managed KMS key for the DynamoDB tables and SQS queues. Empty = AWS managed keys for the tables, the stream-router DLQs and the event-sink DLQ, SQS-managed encryption for the alert queues. When set, the key policy must let EventBridge use the key; see [Encryption](#encryption) |
 
 #### Lambda Concurrency Defaults
@@ -190,7 +190,7 @@ When you set `kms_key_arn`, every table and queue uses your key, and its key pol
 }
 ```
 
-If the key policy does not let EventBridge use the key, the deploy still succeeds and alerts are dropped: the `FailedInvocations` metric of the alert rules rises, their `{env}-interlock-rule-*-failed-invocations` alarms fire, and CloudTrail shows a KMS `AccessDenied` for `events.amazonaws.com`. That alarm's own Slack message is dropped too, because it travels the `cw_alarm_alert` rule to the same queue. It still reaches the events table, since the alarm log rule targets the event-sink Lambda, and it reaches people through `sns_alarm_topic_arn`, so set that topic. When the alarm fires, check this statement and its `aws:SourceAccount` condition.
+If the key policy does not let EventBridge use the key, the deploy still succeeds and alerts are dropped: the `FailedInvocations` metric of the alert rules rises, their `{env}-interlock-rule-*-failed-invocations` alarms fire, and CloudTrail shows a KMS `AccessDenied` for `events.amazonaws.com`. That alarm's own Slack message is dropped too, because it travels the `cw_alarm_alert` rule to the same queue. It still reaches the events table, since the alarm log rule targets the event-sink Lambda, and it reaches people through the `critical` topics of `alert_sns_topic_arns`, so set one. When the alarm fires, check this statement and its `aws:SourceAccount` condition.
 
 The module grants every Lambda role `kms:Decrypt` and `kms:GenerateDataKey` on the key. All six read or write the encrypted tables. The stream-router also reads the table streams and sends to its DLQs, the event-sink sends to its DLQ, and the alert-dispatcher receives from the alert queue. With a key in the same account, its key policy must let IAM policies grant it (the default key policy does, through the account root statement) or name the six roles. With a key in another account, the key policy must also allow this account or those roles, and the role grants are still needed. Use a key dedicated to this deployment: the Lambda roles can decrypt anything else the key protects.
 
@@ -212,7 +212,7 @@ When `slack_secret_arn` is set, the module automatically grants `secretsmanager:
 
 ## CloudWatch Alarms
 
-The module creates CloudWatch alarms across six categories. All alarms conditionally route to an SNS topic when `sns_alarm_topic_arn` is set.
+The module creates CloudWatch alarms across six categories. Every alarm notifies the `critical` topics of `alert_sns_topic_arns` on `ALARM`, and no topic on `OK`.
 
 | Category | Alarms | Threshold |
 |---|---|---|
@@ -220,12 +220,12 @@ The module creates CloudWatch alarms across six categories. All alarms condition
 | Step Functions failures | One for the pipeline state machine | `ExecutionsFailed >= 1` per 5-minute period |
 | DLQ depth | One per dead-letter queue (4 total) | `ApproximateNumberOfMessagesVisible >= 1` |
 | Stream iterator age | One for the stream-router function (covers both the control and joblog streams) | `IteratorAge >= 300,000ms` (5 minutes) |
-| Alert rule delivery | One per rule that sends alerts to the alert queue (`alert_events`, `cw_alarm_alert`) | `FailedInvocations >= 1` per 5-minute period |
+| Alert rule delivery | One per rule that sends alerts to the alert queue (`alert_events`, `cw_alarm_alert`) or to the SNS topics of a level (`sns_<level>`) | `FailedInvocations >= 1` per 5-minute period |
 | Watchdog heartbeat | One for the watchdog function | `Invocations < 1` in every 5-minute period for `watchdog_heartbeat_minutes` (default 15); no data counts as breaching |
 
 The heartbeat alarm fires when the watchdog stops running, for example when its schedule rule is disabled or stalls after an apply. Its `Errors` alarm cannot show that, since a function that is not invoked has no errors. It fires after about `watchdog_heartbeat_minutes` without an invocation, and up to about 10 minutes more because of how CloudWatch evaluates missing data. To check it on a deployed stack, disable the `{env}-interlock-watchdog` rule: the alarm goes to `ALARM` and its Slack message arrives within that time.
 
-A first deploy raises one heartbeat `ALARM` before the watchdog's first run, since the new function has no invocations yet. It clears on that run; the change to `OK` goes to the events table and the SNS topic, not to Slack.
+A first deploy raises one heartbeat `ALARM` before the watchdog's first run, since the new function has no invocations yet. It clears on that run; the change to `OK` goes to the events table only. With `critical` topics set, that `ALARM` pages them and no `OK` notification follows. This is expected on a first deploy.
 
 CloudWatch alarm state changes are reshaped via EventBridge input transformers into `INFRA_ALARM` events. Every state change is written to the events table; a change to `ALARM` is also sent to Slack. Infrastructure alerts appear alongside pipeline lifecycle events.
 
@@ -233,10 +233,31 @@ CloudWatch alarm state changes are reshaped via EventBridge input transformers i
 module "interlock" {
   source = "path/to/interlock/deploy/terraform"
 
-  sns_alarm_topic_arn = aws_sns_topic.ops_alerts.arn
+  alert_sns_topic_arns = {
+    critical = [aws_sns_topic.ops_alerts.arn]
+  }
   # ...
 }
 ```
+
+## SNS Topics
+
+The topics in `alert_sns_topic_arns` are yours; the module only publishes to them. They must be in the deployment's region. The plan does not check the region, and a topic in another region fails at apply or on every publish. EventBridge publishes problem events and CloudWatch publishes alarm notifications, so each topic's policy needs a statement that lets both services publish (critical topics need both, other levels only EventBridge):
+
+```json
+{
+  "Sid": "Allow Interlock to publish",
+  "Effect": "Allow",
+  "Principal": { "Service": ["events.amazonaws.com", "cloudwatch.amazonaws.com"] },
+  "Action": "sns:Publish",
+  "Resource": "<topic-arn>",
+  "Condition": {
+    "StringEquals": { "aws:SourceAccount": "<account-id>" }
+  }
+}
+```
+
+Without it the deploy succeeds and nothing is published: a level rule's `{env}-interlock-rule-sns_<level>-failed-invocations` alarm fires, and an alarm's own notification is dropped. EventBridge drops an event refused for missing permissions (the topic policy) at once, without retrying, and retries other failed publishes for up to 24 hours before dropping them. The rule's `FailedInvocations` alarm is the signal, along with the event's own Slack alert for every routed type except `WATCHDOG_DEGRADED`, which is not sent to Slack. A topic encrypted with a KMS key needs a customer managed key whose key policy lets both services use it (`kms:Decrypt` and `kms:GenerateDataKey`, the same statement as in [Encryption](#encryption) with `cloudwatch.amazonaws.com` added to the principals). The AWS managed SNS key (`alias/aws/sns`) cannot be used, because its policy cannot grant either service.
 
 ## What Gets Created
 

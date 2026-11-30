@@ -8,6 +8,7 @@ import (
 	lambda "github.com/dwsmith1983/interlock/internal/lambda"
 	"github.com/dwsmith1983/interlock/internal/store"
 	"github.com/dwsmith1983/interlock/pkg/types"
+	"github.com/dwsmith1983/interlock/pkg/validation"
 )
 
 const (
@@ -60,15 +61,22 @@ func reportInvalidConfigs(ctx context.Context, d *lambda.Deps) error {
 	return nil
 }
 
+// publishConfigInvalid names the row's ID as the event's pipeline only when it
+// is a valid pipeline ID; any other key goes in the message alone, so it never
+// reaches the summary that SNS targets send unescaped.
 func publishConfigInvalid(ctx context.Context, d *lambda.Deps, r store.RejectedConfig) error {
 	id := r.PipelineID
 	if id == "" {
 		id = r.PK
 	}
+	pipeline := ""
+	if validation.IsPipelineID(id) {
+		pipeline = id
+	}
 	detail := map[string]interface{}{"reason": r.Reason}
 	if r.Hash != "" {
 		detail["hash"] = r.Hash
 	}
-	return lambda.PublishEvent(ctx, d, string(types.EventConfigInvalid), id, "", "",
+	return lambda.PublishEvent(ctx, d, string(types.EventConfigInvalid), pipeline, "", "",
 		fmt.Sprintf("config for %s rejected, pipeline not running: %s", id, r.Reason), detail)
 }

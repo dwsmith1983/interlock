@@ -22,9 +22,9 @@ locals {
     event_sink = aws_sqs_queue.event_sink_dlq
   }
 
-  # Rules that send alerts to the alert queue, with the bus their metrics carry
+  # Rules that send alerts to the alert queue or SNS, with the bus their metrics carry
   # (null for the default bus, whose rule metrics have no EventBusName).
-  alert_rules = {
+  alert_rules = merge({
     alert_events = {
       name = aws_cloudwatch_event_rule.alert_events.name
       bus  = aws_cloudwatch_event_bus.interlock.name
@@ -33,9 +33,15 @@ locals {
       name = aws_cloudwatch_event_rule.cw_alarm_alert.name
       bus  = null
     }
-  }
+    }, {
+    for level, rule in aws_cloudwatch_event_rule.sns_level : "sns_${level}" => {
+      name = rule.name
+      bus  = aws_cloudwatch_event_bus.interlock.name
+    }
+  })
 
-  alarm_actions = var.sns_alarm_topic_arn != "" ? [var.sns_alarm_topic_arn] : []
+  # Alarms carry no pipeline, so they go to the critical topics, on ALARM only.
+  alarm_actions = lookup(var.alert_sns_topic_arns, "critical", [])
 
   # Watchdog interval in minutes for a rate() schedule; null for cron(), which
   # the heartbeat precondition does not check.
@@ -70,7 +76,6 @@ resource "aws_cloudwatch_metric_alarm" "lambda_errors" {
   }
 
   alarm_actions = local.alarm_actions
-  ok_actions    = local.alarm_actions
   tags          = var.tags
 }
 
@@ -95,7 +100,6 @@ resource "aws_cloudwatch_metric_alarm" "sfn_failures" {
   }
 
   alarm_actions = local.alarm_actions
-  ok_actions    = local.alarm_actions
   tags          = var.tags
 }
 
@@ -122,7 +126,6 @@ resource "aws_cloudwatch_metric_alarm" "dlq_messages" {
   }
 
   alarm_actions = local.alarm_actions
-  ok_actions    = local.alarm_actions
   tags          = var.tags
 }
 
@@ -147,7 +150,6 @@ resource "aws_cloudwatch_metric_alarm" "stream_iterator_age" {
   }
 
   alarm_actions = local.alarm_actions
-  ok_actions    = local.alarm_actions
   tags          = var.tags
 }
 
@@ -166,7 +168,7 @@ resource "aws_cloudwatch_metric_alarm" "alert_rule_failed_invocations" {
   period              = 300
   statistic           = "Sum"
   threshold           = 1
-  alarm_description   = "EventBridge rule ${each.value.name} could not deliver alerts to the alert queue"
+  alarm_description   = "EventBridge rule ${each.value.name} could not deliver alerts to its targets"
   treat_missing_data  = "notBreaching"
 
   dimensions = merge(
@@ -175,7 +177,6 @@ resource "aws_cloudwatch_metric_alarm" "alert_rule_failed_invocations" {
   )
 
   alarm_actions = local.alarm_actions
-  ok_actions    = local.alarm_actions
   tags          = var.tags
 }
 
@@ -203,7 +204,6 @@ resource "aws_cloudwatch_metric_alarm" "watchdog_heartbeat" {
   }
 
   alarm_actions = local.alarm_actions
-  ok_actions    = local.alarm_actions
   tags          = var.tags
 
   lifecycle {

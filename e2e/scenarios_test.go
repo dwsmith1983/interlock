@@ -916,7 +916,8 @@ func TestScenarioSLAWarningDuringRetry(t *testing.T) {
 // pipeline whose ID breaks the ID rule, one whose job.type is not a trigger
 // type (command), and one whose schedule.timezone is not a zone name
 // (America/NewYork) are reported the same way and never launch, though their
-// sensors are ready.
+// sensors are ready. The bad ID is not a pipeline ID, so its reports carry no
+// pipeline and name the ID only in the message.
 func TestScenarioBadConfigIsolated(t *testing.T) {
 	const id, bad, badID, badType, badZone = "bad-config-neighbour", "bad-config", "bad.config-id", "bad-config-type", "bad-config-zone"
 	typeCfg := scenarioConfig(badType)
@@ -965,22 +966,46 @@ func TestScenarioBadConfigIsolated(t *testing.T) {
 	invalid := string(types.EventConfigInvalid)
 	invokeWatchdog(t)
 	waitEvents(t, bad, "", map[string]int{invalid: 1})
-	waitEvents(t, badID, "", map[string]int{invalid: 1})
+	waitIDReports(t, badID, 1)
 	waitEvents(t, badType, "", map[string]int{invalid: 1})
 	waitEvents(t, badZone, "", map[string]int{invalid: 1})
 	advanceTo(t, start.Add(time.Hour))
 	invokeWatchdog(t) // the marker holds: no report
 	advanceTo(t, start.Add(25*time.Hour))
 	invokeWatchdog(t) // the marker has expired: the sentinel report
-	for _, b := range []string{bad, badID, badType, badZone} {
+	for _, b := range []string{bad, badType, badZone} {
 		waitEvents(t, b, "", map[string]int{invalid: 2})
 		waitAlerts(t, b, alert{b, "", invalid}, alert{b, "", invalid})
+	}
+	waitIDReports(t, badID, 2)
+	waitAlerts(t, unnamedConfig(badID), alert{unnamedConfig(badID), "", invalid}, alert{unnamedConfig(badID), "", invalid})
+	if evs := events(t, badID); len(evs) != 0 {
+		t.Errorf("%s events = %+v, want none under the bad ID", badID, evs)
 	}
 	waitAlerts(t, id, alert{id, date, jc})
 	assertLaunches(t, id, 1)
 	assertLaunches(t, badID, 0)
 	assertLaunches(t, badType, 0)
 	assertLaunches(t, badZone, 0)
+}
+
+// waitIDReports waits until the events with no pipeline hold exactly n
+// CONFIG_INVALID reports naming id in their message.
+func waitIDReports(t *testing.T, id string, n int) {
+	t.Helper()
+	count := func() int {
+		c := 0
+		for _, e := range events(t, "") {
+			if e.Type == string(types.EventConfigInvalid) && strings.Contains(e.Message, "config for "+id+" rejected") {
+				c++
+			}
+		}
+		return c
+	}
+	waitFor(t, deliverTimeout, fmt.Sprintf("%d CONFIG_INVALID reports for %s", n, id), func() bool { return count() >= n })
+	if got := count(); got != n {
+		t.Fatalf("CONFIG_INVALID reports for %s = %d, want %d", id, got, n)
+	}
 }
 
 // An execution that fails on an infrastructure error ends its date at once. The

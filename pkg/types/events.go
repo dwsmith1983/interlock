@@ -69,4 +69,8 @@ type InterlockEvent struct {
 	// Criticality is the pipeline's level from the mapping row (rules match
 	// detail.criticality); empty when the publisher reads no mapping.
 	Criticality string `json:"criticality,omitempty"`
+	// Summary is the one-line text SNS targets send; ProblemKey names the
+	// problem as pipeline#date#type, empty without a pipeline or a date.
+	Summary    string `json:"summary,omitempty"`
+	ProblemKey string `json:"problemKey,omitempty"`
 }
