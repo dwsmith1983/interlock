@@ -20,14 +20,19 @@ import (
 // which reads the config cache, runs it again. The sentinel names no calendar
 // and never turns ready, so the same watchdog pass reports it missed. The
 // row maps the sentinel to high, so its SCHEDULE_MISSED from the watchdog is
-// high, and every event of the two unmapped pipelines is critical.
+// high and reaches the high SNS topic. It maps the other to non-critical,
+// which has no topic, so its JOB_FAILED reaches Slack only. Every event of
+// the unmapped follower is critical; its PIPELINE_EXCLUDED is not an SNS type.
 func TestScenarioSharedCalendar(t *testing.T) {
 	const followerID, otherID, sentinelID = "calendar-follower", "calendar-other", "calendar-sentinel"
 	start, date := startDay(t)
 	putMapping(t, types.Mapping{Calendars: map[string][]types.DateRange{
 		"company-shutdown": {{From: date, To: date}},
 		"quarter-close":    {{From: start.AddDate(0, 0, 30).Format(smokeDateLayout), To: start.AddDate(0, 0, 31).Format(smokeDateLayout)}},
-	}, Pipelines: map[string]types.PipelineLevel{sentinelID: {Criticality: types.LevelHigh}}})
+	}, Pipelines: map[string]types.PipelineLevel{
+		sentinelID: {Criticality: types.LevelHigh},
+		otherID:    {Criticality: types.LevelNonCritical},
+	}})
 	calendars := map[string]string{followerID: "company-shutdown", otherID: "quarter-close", sentinelID: ""}
 	for id, calendar := range calendars {
 		cfg := scenarioConfig(id)
@@ -66,10 +71,18 @@ func TestScenarioSharedCalendar(t *testing.T) {
 	waitEvents(t, followerID, date, map[string]int{excluded: 1})
 	jf, jc := string(types.EventJobFailed), string(types.EventJobCompleted)
 	waitAlerts(t, otherID, alert{otherID, date, jf}, alert{otherID, date, jc})
+	// Keep this order: the checks for nothing rely on the sentinel's summary
+	// arriving first, since every event they could catch was published before it.
+	waitSNS(t, types.LevelHigh, sentinelID, snsSummary(types.LevelHigh, sentinelID, missed, date))
+	for _, level := range []string{types.LevelCritical, types.LevelHigh} {
+		waitSNS(t, level, otherID)
+		waitSNS(t, level, followerID)
+	}
+	waitSNS(t, types.LevelCritical, sentinelID)
 	assertLaunches(t, followerID, 0)
 	assertLaunches(t, otherID, 2)
 	assertLaunches(t, sentinelID, 0)
 	assertCriticality(t, sentinelID, types.LevelHigh)
 	assertCriticality(t, followerID, types.LevelCritical)
-	assertCriticality(t, otherID, types.LevelCritical)
+	assertCriticality(t, otherID, types.LevelNonCritical)
 }

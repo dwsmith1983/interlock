@@ -146,11 +146,26 @@ func slaDetail(source, status string, breachAt time.Time) map[string]any {
 // fails unless want are the pipeline's only alerts.
 func waitAlerts(t *testing.T, pipeline string, want ...alert) {
 	t.Helper()
-	count := func(as []alert, a alert) int {
-		return len(slices.DeleteFunc(slices.Clone(as), func(x alert) bool { return x != a }))
+	waitDelivered(t, pipeline+" alerts", func() []alert { return alerts(t, pipeline) }, want)
+}
+
+// waitSNS is waitAlerts for the summaries the level's SNS topic delivered for
+// the pipeline.
+func waitSNS(t *testing.T, level, pipeline string, want ...string) {
+	t.Helper()
+	waitDelivered(t, pipeline+" "+level+" SNS messages", func() []string { return snsMessages(t, level, pipeline) }, want)
+}
+
+// waitDelivered waits until read returns every want (as many times as it is
+// in want), reads once more to catch a late extra, then fails unless want is
+// all read returns.
+func waitDelivered[T comparable](t *testing.T, what string, read func() []T, want []T) {
+	t.Helper()
+	count := func(xs []T, x T) int {
+		return len(slices.DeleteFunc(slices.Clone(xs), func(y T) bool { return y != x }))
 	}
-	waitFor(t, deliverTimeout, pipeline+" alerts", func() bool {
-		got := alerts(t, pipeline)
+	waitFor(t, deliverTimeout, what, func() bool {
+		got := read()
 		for _, w := range want {
 			if count(got, w) < count(want, w) {
 				return false
@@ -158,8 +173,8 @@ func waitAlerts(t *testing.T, pipeline string, want ...alert) {
 		}
 		return true
 	})
-	if got := alerts(t, pipeline); len(got) != len(want) {
-		t.Fatalf("%s alerts = %+v, want only %+v", pipeline, got, want)
+	if got := read(); len(got) != len(want) {
+		t.Fatalf("%s = %+v, want only %+v", what, got, want)
 	}
 }
 
@@ -706,7 +721,9 @@ func TestScenarioRerunIgnoresPreviousFailure(t *testing.T) {
 // job.maxRetries 1 and both attempts fail: A's CompleteTrigger starts
 // <A>-r1, and B's, with the budget spent, sets FAILED_FINAL and publishes
 // RETRY_EXHAUSTED instead of starting a third attempt. Each fail row is one
-// JOB_FAILED from the stream-router.
+// JOB_FAILED from the stream-router. The pipeline has no mapping entry, so it
+// routes as critical: the critical SNS rule sends all three to its topic and
+// nothing reaches the high one.
 func TestScenarioRetriesExhausted(t *testing.T) {
 	const id = "retries-exhausted"
 	_, date := startDay(t)
@@ -735,8 +752,12 @@ func TestScenarioRetriesExhausted(t *testing.T) {
 		t.Fatalf("job log = %v, want %v", got, want)
 	}
 	waitAlerts(t, id, alert{id, date, jf}, alert{id, date, jf}, alert{id, date, ex})
+	failed := snsSummary(types.LevelCritical, id, jf, date)
+	waitSNS(t, types.LevelCritical, id, failed, failed, snsSummary(types.LevelCritical, id, ex, date))
+	waitSNS(t, types.LevelHigh, id)
 	assertLaunches(t, id, 2)
 	assertTriggerStatus(t, id, date, types.TriggerStatusFailedFinal)
+	assertCriticality(t, id, types.LevelCritical)
 }
 
 // A lambda job whose function returns an error has run and failed: the

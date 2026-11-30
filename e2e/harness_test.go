@@ -50,6 +50,7 @@ const (
 	joblogTable     = prefix + "-joblog"
 	schedulesTable  = prefix + "-schedules"
 	alertQueue      = prefix + "-alerts"
+	snsQueuePrefix  = prefix + "-sns-capture-" // + level, a queue per topic
 	watchdogFn      = prefix + "-watchdog"
 	orchestratorFn  = prefix + "-orchestrator"
 	stateMachineARN = "arn:aws:states:us-east-1:000000000000:stateMachine:" + prefix + "-pipeline"
@@ -690,19 +691,9 @@ func alerts(t *testing.T, pipeline string) []alert {
 	t.Helper()
 	alertLog.mu.Lock()
 	defer alertLog.mu.Unlock()
-	ctx, cancel := callCtx()
-	url, err := sqsAPI.GetQueueUrl(ctx, &sqs.GetQueueUrlInput{QueueName: aws.String(alertQueue)})
-	cancel()
-	if err != nil {
-		t.Fatalf("get %s url: %v", alertQueue, err)
-	}
-	for empty := 0; empty < 2; {
-		if receiveAlerts(t, url.QueueUrl) == 0 {
-			empty++
-		} else {
-			empty = 0
-		}
-	}
+	drainQueue(t, alertQueue, func(body string) {
+		alertLog.entries = append(alertLog.entries, parseAlert(t, body))
+	})
 	var mine []alert
 	for _, a := range alertLog.entries {
 		if a.Pipeline == pipeline {
@@ -712,10 +703,69 @@ func alerts(t *testing.T, pipeline string) []alert {
 	return mine
 }
 
-// receiveAlerts does one long-poll receive, moves what it got into alertLog
-// (alertLog.mu held) and deletes it, all under a fresh call context, and
-// returns how many messages it received.
-func receiveAlerts(t *testing.T, queueURL *string) int {
+// snsLog keeps every summary drained from each level's SNS capture queue, so
+// a scenario never loses one another drain received.
+var snsLog struct {
+	mu      sync.Mutex
+	entries map[string][]string // level -> summaries
+}
+
+// snsMessages drains the capture queue of level's topic into snsLog, deleting
+// each message, and returns every summary seen so far on it for pipeline,
+// oldest first. A message is the event's summary as a JSON string, the text
+// the rule's input transformer builds; its second field is the pipeline ID.
+func snsMessages(t *testing.T, level, pipeline string) []string {
+	t.Helper()
+	snsLog.mu.Lock()
+	defer snsLog.mu.Unlock()
+	if snsLog.entries == nil {
+		snsLog.entries = map[string][]string{}
+	}
+	drainQueue(t, snsQueuePrefix+level, func(body string) {
+		var summary string
+		if err := json.Unmarshal([]byte(body), &summary); err != nil {
+			t.Fatalf("SNS message on the %s queue is not a JSON string (%v): %s", level, err, body)
+		}
+		snsLog.entries[level] = append(snsLog.entries[level], summary)
+	})
+	var mine []string
+	for _, s := range snsLog.entries[level] {
+		if f := strings.Fields(s); len(f) > 1 && f[1] == pipeline {
+			mine = append(mine, s)
+		}
+	}
+	return mine
+}
+
+// snsSummary is the summary an event of the pipeline and date carries.
+func snsSummary(level, pipeline, eventType, date string) string {
+	key := pipeline + "#" + date + "#" + eventType
+	return strings.Join([]string{strings.ToUpper(level), pipeline, eventType, date, "key=" + key}, " ")
+}
+
+// drainQueue receives from queue until two long-poll receives in a row come
+// back empty, handing each message body to keep and then deleting it.
+func drainQueue(t *testing.T, queue string, keep func(body string)) {
+	t.Helper()
+	ctx, cancel := callCtx()
+	url, err := sqsAPI.GetQueueUrl(ctx, &sqs.GetQueueUrlInput{QueueName: aws.String(queue)})
+	cancel()
+	if err != nil {
+		t.Fatalf("get %s url: %v", queue, err)
+	}
+	for empty := 0; empty < 2; {
+		if receive(t, queue, url.QueueUrl, keep) == 0 {
+			empty++
+		} else {
+			empty = 0
+		}
+	}
+}
+
+// receive does one long-poll receive, hands each body to keep and deletes
+// the message, all under a fresh call context, and returns how many messages
+// it received.
+func receive(t *testing.T, queue string, queueURL *string, keep func(body string)) int {
 	t.Helper()
 	ctx, cancel := callCtx()
 	defer cancel()
@@ -723,12 +773,12 @@ func receiveAlerts(t *testing.T, queueURL *string) int {
 		QueueUrl: queueURL, MaxNumberOfMessages: 10, WaitTimeSeconds: alertWaitSeconds,
 	})
 	if err != nil {
-		t.Fatalf("receive from %s: %v", alertQueue, err)
+		t.Fatalf("receive from %s: %v", queue, err)
 	}
 	for _, msg := range out.Messages {
-		alertLog.entries = append(alertLog.entries, parseAlert(t, aws.ToString(msg.Body)))
+		keep(aws.ToString(msg.Body))
 		if _, err := sqsAPI.DeleteMessage(ctx, &sqs.DeleteMessageInput{QueueUrl: queueURL, ReceiptHandle: msg.ReceiptHandle}); err != nil {
-			t.Fatalf("delete alert: %v", err)
+			t.Fatalf("delete message from %s: %v", queue, err)
 		}
 	}
 	return len(out.Messages)

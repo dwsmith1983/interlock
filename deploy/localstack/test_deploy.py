@@ -100,6 +100,7 @@ class CmdDeployTest(unittest.TestCase):
             "ensure_watchdog_schedule": None,
             "ensure_stream_mapping": None,
             "ensure_sqs_mapping": None,
+            "ensure_sns_routing": None,
         }
         mocks: dict[str, mock.MagicMock] = {}
         with contextlib.ExitStack() as stack:
@@ -117,6 +118,7 @@ class CmdDeployTest(unittest.TestCase):
         mocks["ensure_watchdog_schedule"].assert_not_called()
         mocks["ensure_sqs_mapping"].assert_not_called()
         mocks["ensure_schedules_table"].assert_called_once_with()
+        mocks["ensure_sns_routing"].assert_called_once_with()
         mocks["ensure_lambdas"].assert_called_once_with(
             sfn_arn=SFN_ARN, alert_queue_url="queue-url", e2e=True
         )
@@ -125,6 +127,7 @@ class CmdDeployTest(unittest.TestCase):
         mocks["ensure_watchdog_schedule"].assert_called_once()
         mocks["ensure_sqs_mapping"].assert_called_once()
         mocks["ensure_schedules_table"].assert_not_called()
+        mocks["ensure_sns_routing"].assert_not_called()
         mocks["ensure_lambdas"].assert_called_once_with(
             sfn_arn=SFN_ARN, alert_queue_url="queue-url", e2e=False
         )
@@ -221,6 +224,114 @@ class AlertQueueTest(unittest.TestCase):
         )
         client.get_queue_url.return_value = {"QueueUrl": "queue-url"}
         self._ensure(client)
+
+
+class SnsRoutingTest(unittest.TestCase):
+    LEVELS = ("critical", "high")
+
+    @staticmethod
+    def _queue_arn(name: str) -> str:
+        return f"arn:aws:sqs:{deploy.REGION}:{deploy.DUMMY_ACCOUNT_ID}:{name}"
+
+    def _clients(self) -> dict[str, mock.MagicMock]:
+        clients = {name: mock.MagicMock() for name in ("events", "sns", "sqs")}
+        sqs = clients["sqs"]
+        sqs.create_queue.side_effect = lambda QueueName: {"QueueUrl": f"url:{QueueName}"}
+        sqs.get_queue_url.side_effect = lambda QueueName: {"QueueUrl": f"url:{QueueName}"}
+        sqs.get_queue_attributes.side_effect = lambda QueueUrl, AttributeNames: {
+            "Attributes": {"QueueArn": self._queue_arn(QueueUrl.removeprefix("url:"))}
+        }
+        clients["sns"].create_topic.side_effect = lambda Name: {"TopicArn": f"topic-arn:{Name}"}
+        return clients
+
+    def _run(self, fn, clients: dict[str, mock.MagicMock]) -> None:
+        with mock.patch.object(deploy, "_client", side_effect=lambda service, **_: clients[service]), \
+                contextlib.redirect_stdout(io.StringIO()):
+            fn()
+
+    def test_each_topic_delivers_raw_to_its_own_queue(self) -> None:
+        clients = self._clients()
+        self._run(deploy.ensure_sns_routing, clients)
+        topics = [f"{deploy.PREFIX}-alerts-{level}" for level in self.LEVELS]
+        queues = [f"{deploy.PREFIX}-sns-capture-{level}" for level in self.LEVELS]
+        self.assertEqual([c.kwargs["Name"] for c in clients["sns"].create_topic.call_args_list], topics)
+        self.assertEqual(clients["sqs"].create_queue.call_args_list, [mock.call(QueueName=q) for q in queues])
+        self.assertEqual(clients["sns"].subscribe.call_args_list, [
+            mock.call(TopicArn=f"topic-arn:{topic}", Protocol="sqs", Endpoint=self._queue_arn(queue),
+                      Attributes={"RawMessageDelivery": "true"})
+            for topic, queue in zip(topics, queues)
+        ])
+
+    def test_rule_pattern_and_input_transformer(self) -> None:
+        clients = self._clients()
+        self._run(deploy.ensure_sns_routing, clients)
+        rules = clients["events"].put_rule.call_args_list
+        targets = clients["events"].put_targets.call_args_list
+        self.assertEqual(len(rules), 2)
+        self.assertEqual(len(targets), 2)
+        for level, rule, target in zip(self.LEVELS, rules, targets):
+            with self.subTest(level=level):
+                name = f"{deploy.PREFIX}-sns-{level}"
+                self.assertEqual(rule.kwargs["Name"], name)
+                self.assertEqual(rule.kwargs["EventBusName"], deploy.EVENT_BUS_NAME)
+                self.assertEqual(json.loads(rule.kwargs["EventPattern"]), {
+                    "source": ["interlock"],
+                    "detail-type": deploy.SNS_DETAIL_TYPES,
+                    "detail": {"criticality": [level]},
+                })
+                self.assertEqual(target.kwargs, {
+                    "Rule": name,
+                    "EventBusName": deploy.EVENT_BUS_NAME,
+                    "Targets": [{
+                        "Id": "sns-0",
+                        "Arn": f"topic-arn:{deploy.PREFIX}-alerts-{level}",
+                        "InputTransformer": {
+                            "InputPathsMap": {"summary": "$.detail.summary"},
+                            "InputTemplate": '"<summary>"',
+                        },
+                    }],
+                })
+
+    def test_teardown_deletes_rules_topics_and_queues(self) -> None:
+        clients = self._clients()
+        clients["events"].list_targets_by_rule.return_value = {"Targets": [{"Id": "sns-0"}]}
+        self._run(deploy.delete_event_resources, clients)
+        deleted_rules = [c.kwargs["Name"] for c in clients["events"].delete_rule.call_args_list]
+        for level in self.LEVELS:
+            self.assertIn(f"{deploy.PREFIX}-sns-{level}", deleted_rules)
+
+        self._run(deploy.delete_sns_routing, clients)
+        self.assertEqual(clients["sns"].delete_topic.call_args_list, [
+            mock.call(TopicArn=f"arn:aws:sns:{deploy.REGION}:{deploy.DUMMY_ACCOUNT_ID}:{deploy.PREFIX}-alerts-{level}")
+            for level in self.LEVELS
+        ])
+        self.assertEqual(clients["sqs"].delete_queue.call_args_list, [
+            mock.call(QueueUrl=f"url:{deploy.PREFIX}-sns-capture-{level}") for level in self.LEVELS
+        ])
+
+    def test_teardown_without_topics_or_capture_queues(self) -> None:
+        clients = self._clients()
+        clients["sns"].delete_topic.side_effect = ClientError({"Error": {"Code": "NotFound"}}, "DeleteTopic")
+        clients["sqs"].get_queue_url.side_effect = ClientError(
+            {"Error": {"Code": "AWS.SimpleQueueService.NonExistentQueue"}}, "GetQueueUrl"
+        )
+        self._run(deploy.delete_sns_routing, clients)
+        clients["sqs"].delete_queue.assert_not_called()
+
+    def test_cmd_teardown_deletes_sns_routing_last(self) -> None:
+        # SNS goes last, so a LocalStack without the sns service still loses
+        # everything else first; the SNS rules go earlier, with the bus.
+        names = [n for n in dir(deploy) if n.startswith("delete_") and callable(getattr(deploy, n))]
+        parent = mock.Mock()
+        with contextlib.ExitStack() as stack:
+            for n in names:
+                parent.attach_mock(stack.enter_context(mock.patch.object(deploy, n)), n)
+            stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            deploy.cmd_teardown()
+        order = [c[0] for c in parent.mock_calls]
+        self.assertEqual(order[-1], "delete_sns_routing")
+        self.assertEqual(order.count("delete_sns_routing"), 1)
+        self.assertLess(order.index("delete_event_resources"), order.index("delete_sns_routing"))
 
 
 class AlertAllowlistTest(unittest.TestCase):

@@ -17,7 +17,7 @@ services:
     # Time to stop the Lambda containers it started before it is killed.
     stop_grace_period: 30s
     environment:
-      SERVICES: lambda,dynamodb,dynamodbstreams,events,sqs,stepfunctions,iam,logs
+      SERVICES: lambda,dynamodb,dynamodbstreams,events,sqs,sns,stepfunctions,iam,logs
       LAMBDA_DOCKER_NETWORK: interlock-e2e
       DEBUG: "0"
     volumes:
