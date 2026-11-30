@@ -15,7 +15,9 @@ Skipped relative to production (Pro-only or not useful locally):
 `deploy --e2e` targets Lambdas built with EXTRA_TAGS=e2e: every Lambda reads
 time from the mock server (E2E_MOCK_URL), schedules land in the schedules
 table instead of EventBridge Scheduler, and the watchdog rule and alert SQS
-mapping are left out because the e2e harness drives both itself.
+mapping are left out because the e2e harness drives both itself. It also
+routes critical and high problem events to SNS topics, as Terraform does,
+each topic delivering to a capture queue of its level that the harness reads.
 
 Usage:
     python deploy.py deploy         # create all resources (idempotent)
@@ -147,6 +149,43 @@ ALERT_DETAIL_TYPES = [
     "CONFIG_INVALID",
     "MANUAL_RERUN_REQUIRED",
 ]
+
+# e2e only: the per-level SNS routing of deploy/terraform/eventbridge.tf, for
+# the levels that have topics here. Each topic delivers raw to a capture queue
+# of its own level, which the e2e harness reads.
+SNS_LEVELS = ("critical", "high")
+
+# Problem detail-types sent to SNS. Must match local.sns_problem_types in
+# deploy/terraform/eventbridge.tf (deploy/sns_types_test.go checks this).
+SNS_DETAIL_TYPES = [
+    "JOB_FAILED",
+    "INFRA_FAILURE",
+    "SFN_TIMEOUT",
+    "POST_RUN_FAILED",
+    "RETRY_EXHAUSTED",
+    "VALIDATION_EXHAUSTED",
+    "SCHEDULE_MISSED",
+    "IRREGULAR_SCHEDULE_MISSED",
+    "SENSOR_DEADLINE_EXPIRED",
+    "SLA_BREACH",
+    "RELATIVE_SLA_BREACH",
+    "MANUAL_RERUN_REQUIRED",
+    "CONFIG_INVALID",
+    "WATCHDOG_DEGRADED",
+]
+
+
+def _sns_topic_name(level: str) -> str:
+    return f"{PREFIX}-alerts-{level}"
+
+
+def _sns_rule_name(level: str) -> str:
+    return f"{PREFIX}-sns-{level}"
+
+
+def _sns_capture_queue_name(level: str) -> str:
+    return f"{PREFIX}-sns-capture-{level}"
+
 
 # ---------------------------------------------------------------------------
 # boto3 clients
@@ -378,11 +417,15 @@ def ensure_alert_queue() -> tuple[str, str]:
 
 
 def delete_alert_queue() -> None:
+    _delete_queue(ALERT_QUEUE_NAME)
+
+
+def _delete_queue(name: str) -> None:
     sqs = _client("sqs")
     try:
-        url = sqs.get_queue_url(QueueName=ALERT_QUEUE_NAME)["QueueUrl"]
+        url = sqs.get_queue_url(QueueName=name)["QueueUrl"]
         sqs.delete_queue(QueueUrl=url)
-        print(f"  [sqs] deleted queue {ALERT_QUEUE_NAME}")
+        print(f"  [sqs] deleted queue {name}")
     except ClientError as e:
         code = e.response["Error"]["Code"]
         if code in (
@@ -452,6 +495,67 @@ def ensure_event_rule_to_alerts(alert_queue_arn: str) -> None:
     print(f"  [events] rule {RULE_ALERT_EVENTS} -> alert SQS")
 
 
+def ensure_sns_routing() -> None:
+    """e2e only: a topic and rule per SNS level, as Terraform builds them, with
+    each topic delivering raw to its own capture queue. Each call is idempotent."""
+    sqs, sns, events = _client("sqs"), _client("sns"), _client("events")
+    for level in SNS_LEVELS:
+        queue = _sns_capture_queue_name(level)
+        # No queue policy: LocalStack does not enforce one. Real AWS would need
+        # one allowing sqs:SendMessage from sns.amazonaws.com for the topic.
+        queue_url = sqs.create_queue(QueueName=queue)["QueueUrl"]
+        attrs = sqs.get_queue_attributes(QueueUrl=queue_url, AttributeNames=["QueueArn"])
+        queue_arn = attrs["Attributes"]["QueueArn"]
+        topic_arn = sns.create_topic(Name=_sns_topic_name(level))["TopicArn"]
+        sns.subscribe(
+            TopicArn=topic_arn,
+            Protocol="sqs",
+            Endpoint=queue_arn,
+            Attributes={"RawMessageDelivery": "true"},
+        )
+        rule = _sns_rule_name(level)
+        pattern = {
+            "source": ["interlock"],
+            "detail-type": SNS_DETAIL_TYPES,
+            "detail": {"criticality": [level]},
+        }
+        events.put_rule(
+            Name=rule,
+            EventBusName=EVENT_BUS_NAME,
+            EventPattern=json.dumps(pattern),
+            State="ENABLED",
+            Description=f"Route {level} interlock problem events to SNS",
+        )
+        events.put_targets(
+            Rule=rule,
+            EventBusName=EVENT_BUS_NAME,
+            Targets=[{
+                "Id": "sns-0",
+                "Arn": topic_arn,
+                "InputTransformer": {
+                    "InputPathsMap": {"summary": "$.detail.summary"},
+                    "InputTemplate": '"<summary>"',
+                },
+            }],
+        )
+        print(f"  [events] rule {rule} -> SNS {_sns_topic_name(level)} -> {queue}")
+
+
+def delete_sns_routing() -> None:
+    """Delete the e2e SNS topics (and so their subscriptions) and the capture
+    queues. The rules go with the other bus rules in delete_event_resources."""
+    sns = _client("sns")
+    for level in SNS_LEVELS:
+        name = _sns_topic_name(level)
+        try:
+            sns.delete_topic(TopicArn=f"arn:aws:sns:{REGION}:{DUMMY_ACCOUNT_ID}:{name}")
+            print(f"  [sns] deleted topic {name}")
+        except ClientError as e:
+            if e.response["Error"]["Code"] != "NotFound":
+                raise
+        _delete_queue(_sns_capture_queue_name(level))
+
+
 RULE_WATCHDOG_SCHEDULE = f"{PREFIX}-watchdog-schedule"
 
 
@@ -504,7 +608,8 @@ def delete_event_resources() -> None:
             else:
                 raise
 
-    for rule_name in (RULE_ALL_EVENTS, RULE_ALERT_EVENTS):
+    sns_rules = tuple(_sns_rule_name(level) for level in SNS_LEVELS)
+    for rule_name in (RULE_ALL_EVENTS, RULE_ALERT_EVENTS, *sns_rules):
         try:
             targets = events.list_targets_by_rule(Rule=rule_name, EventBusName=EVENT_BUS_NAME)
             ids = [t["Id"] for t in targets.get("Targets", [])]
@@ -879,7 +984,9 @@ def cmd_deploy(e2e: bool = False) -> None:
     print("--> EventBridge rules")
     ensure_event_rule_to_sink(lambda_arns["event-sink"])
     ensure_event_rule_to_alerts(alert_queue_arn)
-    if not e2e:  # the e2e harness invokes the watchdog itself
+    if e2e:  # the e2e harness reads what SNS delivers
+        ensure_sns_routing()
+    else:  # the e2e harness invokes the watchdog itself
         ensure_watchdog_schedule(lambda_arns["watchdog"])
 
     print("--> Event source mappings")
@@ -902,6 +1009,8 @@ def cmd_teardown() -> None:
     delete_alert_queue()
     delete_tables()
     delete_iam_roles()
+    # Last: it fails on a LocalStack without the sns service.
+    delete_sns_routing()
     print("==> Teardown complete")
 
 

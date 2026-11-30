@@ -6,7 +6,7 @@ localstack-up:
 	  --network interlock-net --network-alias localstack \
 	  -p 4566:4566 \
 	  -v /var/run/docker.sock:/var/run/docker.sock \
-	  -e SERVICES=lambda,dynamodb,dynamodbstreams,events,sqs,stepfunctions,iam,logs \
+	  -e SERVICES=lambda,dynamodb,dynamodbstreams,events,sqs,sns,stepfunctions,iam,logs \
 	  -e LAMBDA_DOCKER_NETWORK=interlock-net \
 	  -e DEBUG=0 \
 	  localstack/localstack:3.7.2

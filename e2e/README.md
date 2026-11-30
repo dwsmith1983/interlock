@@ -70,8 +70,8 @@ feature (as `relative_sla_test.go`, `watch_window_test.go` and
    accepted; the run stays RUNNING until its JOB# row appears. `waitLaunch`
    returns the run ID a launch carried (`X-Interlock-Run-Id`) and `reportJob`
    writes the row the job would write (`success`, `fail` or `timeout`).
-4. Wait for the effects with `waitCompleted`, `waitEvents` and `waitAlerts`,
-   then check `assertLaunches` and `assertTriggerStatus`.
+4. Wait for the effects with `waitCompleted`, `waitEvents`, `waitAlerts`
+   and `waitSNS`, then check `assertLaunches` and `assertTriggerStatus`.
 
 Use `advanceTo` to move the clock, `invokeWatchdog` for the watchdog's
 EventBridge rule and `fireDueSchedules` for EventBridge Scheduler. Read the
@@ -189,3 +189,20 @@ code path first and assert the exact values it produces.
   calendar check. Unit tests cover the invalidation, the TTL, the unknown
   calendar and the sla-monitor check.
 - Slack delivery. The dispatcher's queue mapping is off in e2e.
+- Part of SNS routing. The e2e deploy has topics for `critical` and `high`,
+  each delivering raw to its own queue,
+  `local-interlock-sns-capture-{critical,high}`. `waitSNS(t, level, ...)`
+  reads one level's queue, filtered by the pipeline ID in each summary, so a
+  rule wired to the other level's topic fails. The unmapped pipeline of
+  `TestScenarioRetriesExhausted` routes as `critical`: two `JOB_FAILED` and
+  one `RETRY_EXHAUSTED` summary, word for word, and nothing on `high`.
+  `TestScenarioSharedCalendar` expects the `high` sentinel's
+  `SCHEDULE_MISSED` summary on `high` only, nothing on either queue for a
+  pipeline mapped `non-critical` (whose `JOB_FAILED` reaches the alerts
+  queue), and nothing for a `PIPELINE_EXCLUDED`, which is not an SNS type.
+  Not run: delivery to a
+  pager, phone or email; topic policies and the queue policy (LocalStack
+  Community does not enforce them); the Terraform rules themselves
+  (`deploy.py` keeps its own copy, and `deploy/sns_types_test.go` checks its
+  type list); CloudWatch alarm actions on the critical topics; the rules'
+  `FailedInvocations` alarms; and a `low` topic.

@@ -1,7 +1,7 @@
 # LocalStack Deploy
 
 Runs the full Interlock stack (Lambdas, DynamoDB, EventBridge, SQS, Step
-Functions) against [LocalStack](https://localstack.cloud/) Community so the
+Functions, and SNS in e2e mode) against [LocalStack](https://localstack.cloud/) Community so the
 system can be smoke-tested without an AWS account.
 
 ## Prerequisites
@@ -84,10 +84,23 @@ expects Lambdas built with `EXTRA_TAGS=e2e bash deploy/localstack/build.sh`
   `JOB_CHECK_INTERVAL_SECONDS=5` and `RETRY_DELAY_MAX_SECONDS=5` (which can
   only shorten the wait before a job-failure retry) on every Lambda;
 - skips the watchdog schedule rule and the SQS to alert-dispatcher mapping,
-  since the harness invokes the watchdog and reads the alerts queue itself.
+  since the harness invokes the watchdog and reads the alerts queue itself;
+- routes problem events to SNS as Terraform's `alert_sns_topic_arns` rules
+  do, for the levels `critical` and `high`: topics
+  `local-interlock-alerts-{critical,high}`, rules
+  `local-interlock-sns-{critical,high}` on the bus (the 14 types in
+  `SNS_DETAIL_TYPES`, `detail.criticality` set to the level, the event's
+  summary as the message), and a queue per topic,
+  `local-interlock-sns-capture-{critical,high}`, subscribed to it alone with
+  raw delivery. A message on one is the summary as a JSON string, quotes
+  included. The queues have no policy, which LocalStack does not enforce.
 
 Tear down first when switching an existing stack between modes: a redeploy
-does not remove the watchdog rule or the SQS mapping a normal deploy created.
+does not remove the watchdog rule or the SQS mapping a normal deploy created,
+nor the SNS topics, rules and capture queues an e2e deploy created.
+`teardown` deletes the SNS topics and capture queues last and needs `sns` in
+LocalStack's `SERVICES` (as `localstack-up` and the e2e compose file set it);
+without it, everything else is gone by the time that step fails.
 
 ## Verifying
 
