@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/service/eventbridge"
 	ebTypes "github.com/aws/aws-sdk-go-v2/service/eventbridge/types"
@@ -28,6 +29,7 @@ func PublishEvent(ctx context.Context, d *Deps, eventType, pipelineID, schedule,
 	if d.Mapping != nil {
 		evt.Criticality = criticality(ctx, d, pipelineID)
 	}
+	evt.Summary, evt.ProblemKey = eventSummary(evt.Criticality, eventType, pipelineID, date)
 	if len(detail) > 0 && detail[0] != nil {
 		evt.Detail = detail[0]
 	}
@@ -74,4 +76,25 @@ func criticality(ctx context.Context, d *Deps, pipelineID string) string {
 		return types.LevelCritical
 	}
 	return m.Criticality(pipelineID)
+}
+
+// eventSummary is the one-line text an SNS target sends, and the key that
+// names one problem: pipeline, date and type. An event with no pipeline is
+// named interlock and, like one with no date, has no key.
+func eventSummary(level, eventType, pipelineID, date string) (summary, key string) {
+	name := pipelineID
+	if name == "" {
+		name = "interlock"
+		date = ""
+	}
+	parts := make([]string, 0, 5)
+	if level != "" {
+		parts = append(parts, strings.ToUpper(level))
+	}
+	parts = append(parts, name, eventType)
+	if date != "" {
+		key = pipelineID + "#" + date + "#" + eventType
+		parts = append(parts, date, "key="+key)
+	}
+	return strings.Join(parts, " "), key
 }

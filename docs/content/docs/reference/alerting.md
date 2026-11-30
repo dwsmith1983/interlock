@@ -26,7 +26,7 @@ output "event_bus_arn" {
 
 Each event is published with a `detail-type` field that classifies the event. Use these values in EventBridge rule patterns for filtering and routing.
 
-The event-sink records every event in the events table. The module's alert rule sends every type below to the alert queue (Slack) except `VALIDATION_PASSED`, `EVALUATION_RELEASED`, `JOB_TRIGGERED`, `POST_RUN_PASSED`, `POST_RUN_BASELINE_CAPTURED`, `MANUAL_RERUN_STILL_REQUIRED` and `WATCHDOG_DEGRADED`, which are recorded only. `INFRA_ALARM` reaches both through its own rules (see [CloudWatch Alarms](#cloudwatch-alarms)).
+The event-sink records every event in the events table. The module's alert rule sends every type below to the alert queue (Slack) except `VALIDATION_PASSED`, `EVALUATION_RELEASED`, `JOB_TRIGGERED`, `POST_RUN_PASSED`, `POST_RUN_BASELINE_CAPTURED`, `MANUAL_RERUN_STILL_REQUIRED` and `WATCHDOG_DEGRADED`, which are recorded only. `INFRA_ALARM` reaches both through its own rules (see [CloudWatch Alarms](#cloudwatch-alarms)). Problem events also go to the SNS topics of their level (see [Paging by Criticality](#paging-by-criticality)).
 
 ### SLA Events
 
@@ -108,8 +108,8 @@ Published by the **watchdog** Lambda, invoked on an EventBridge schedule (defaul
 | `IRREGULAR_SCHEDULE_MISSED` | An inclusion-calendar date has no run | Once per `schedule.include` date with no trigger row, once the date has begun in `schedule.timezone` (UTC when unset) and, when set, `schedule.time` on that date has passed; without `schedule.time` it fires at local midnight of the date. Only dates up to 8 days before the current date in `schedule.timezone` are checked, at most the 3 most recent. Retried on the next pass if the publish fails |
 | `SCHEDULE_MISSED` | The job for a run date has not started by the cron's start-by time, so the SLA is at risk | Once per `RUN#` date of a cron pipeline, on the first watchdog pass after the start-by time; detail carries `cron` and `startBy`. A date that already ended `COMPLETED` or `FAILED_FINAL` (for example after `RETRY_EXHAUSTED`) is not reported |
 | `TRIGGER_RECOVERED` | Sensor trigger condition met but no trigger existed | Watchdog re-evaluated sensor data and self-healed a trigger the stream-router missed. The recovered run records its first sensor arrival at this start, unless one is already recorded, so its SLA verdict counts `maxDuration` from it. A restart of a date whose evaluation was released publishes `JOB_TRIGGERED` instead |
-| `WATCHDOG_DEGRADED` | One or more watchdog checks failed | The message lists the failed checks; there is no inner `detail`, and `pipelineId` is empty (the event-sink row's PK is `PIPELINE#`). Not an alert |
-| `CONFIG_INVALID` | A pipeline's `CONFIG` row was rejected, so that pipeline does not run | At the end of a watchdog pass, for a row whose PK is not `PIPELINE#<id>`, whose `config` is missing, not a string or not valid JSON for the config, or that fails validation (for example no `schedule.trigger` or no `schedule.trigger.cutoff`, an `sla` block with neither `deadline` nor `maxDuration`, a `deadline` that is not `HH:MM` or `:MM` or has no positive `expectedDuration`, a cutoff earlier than the `sla.deadline` breach, a trigger condition or `validation`/`postRun` rule that can never pass (an unknown `check`, a missing `key` or `field`, `equals` without a `value`, a threshold that is not a number, an `age_lt` that is not a positive Go duration), a rule `key` with `#` or equal to one of Interlock's own sensor row names, a `validation.trigger` other than `ALL` or `ANY` or `ANY` with no rules, or a `schedule.evaluation` window or interval that is not whole seconds of at least `1s`, an interval longer than the window, a window that allows more than 1000 evaluations, or a window plus `job.jobPollWindowSeconds` plus the longest [retry delay](../../configuration/pipelines/#retry-budgets) longer than `sfn_timeout_seconds`, a sum that is only a floor for the execution's length, so leave headroom). Once per broken config version and day: a marker row `CONFIG_INVALID#<hash>` with a 24 h TTL holds it, so a changed but still broken config reports at once, while a config fixed and broken again with the same content within 24 h does not report again. At most 20 reports per pass; the rest follow on later passes. `pipelineId` is the parsed ID, or the raw PK; detail carries `reason` (cut to 1 KB) and `hash` (first 16 hex characters of the SHA-256 of the `config` string, absent when there is none) |
+| `WATCHDOG_DEGRADED` | One or more watchdog checks failed | The message lists the failed checks; there is no inner `detail`, and `pipelineId` is empty (the event-sink row's PK is `PIPELINE#`). Not sent to Slack; it goes to the `critical` SNS topics |
+| `CONFIG_INVALID` | A pipeline's `CONFIG` row was rejected, so that pipeline does not run | At the end of a watchdog pass, for a row whose PK is not `PIPELINE#<id>`, whose `config` is missing, not a string or not valid JSON for the config, or that fails validation (for example no `schedule.trigger` or no `schedule.trigger.cutoff`, an `sla` block with neither `deadline` nor `maxDuration`, a `deadline` that is not `HH:MM` or `:MM` or has no positive `expectedDuration`, a cutoff earlier than the `sla.deadline` breach, a trigger condition or `validation`/`postRun` rule that can never pass (an unknown `check`, a missing `key` or `field`, `equals` without a `value`, a threshold that is not a number, an `age_lt` that is not a positive Go duration), a rule `key` with `#` or equal to one of Interlock's own sensor row names, a `validation.trigger` other than `ALL` or `ANY` or `ANY` with no rules, or a `schedule.evaluation` window or interval that is not whole seconds of at least `1s`, an interval longer than the window, a window that allows more than 1000 evaluations, or a window plus `job.jobPollWindowSeconds` plus the longest [retry delay](../../configuration/pipelines/#retry-budgets) longer than `sfn_timeout_seconds`, a sum that is only a floor for the execution's length, so leave headroom). Once per broken config version and day: a marker row `CONFIG_INVALID#<hash>` with a 24 h TTL holds it, so a changed but still broken config reports at once, while a config fixed and broken again with the same content within 24 h does not report again. At most 20 reports per pass; the rest follow on later passes. `pipelineId` is the parsed ID, or the raw PK, when that is a valid pipeline ID (1 to 31 of `A-Z`, `a-z`, `0-9`, `_` and `-`). Otherwise it is empty and the raw key is only in the message: the event-sink row's PK is `PIPELINE#`, the Slack header has no pipeline, and such reports share one Slack thread per UTC day. Detail carries `reason` (cut to 1 KB) and `hash` (first 16 hex characters of the SHA-256 of the `config` string, absent when there is none) |
 
 ## Event Payload Structure
 
@@ -129,6 +129,8 @@ Events follow the standard EventBridge envelope format:
     "scheduleId": "stream",
     "date": "2026-03-01",
     "criticality": "high",
+    "summary": "HIGH gold-revenue SLA_WARNING 2026-03-01 key=gold-revenue#2026-03-01#SLA_WARNING",
+    "problemKey": "gold-revenue#2026-03-01#SLA_WARNING",
     "message": "pipeline gold-revenue: SLA_WARNING",
     "timestamp": "2026-03-01T10:00:00.482913Z",
     "detail": {
@@ -146,6 +148,34 @@ Events follow the standard EventBridge envelope format:
 The outer `detail` object always includes `pipelineId`. `scheduleId` is `cron` for a pipeline with `schedule.cron` and `stream` otherwise. The inner `detail` map holds the fields of that event type; an event without any has none.
 
 `criticality` is the pipeline's level from the [mapping file](../../configuration/mapping/): `critical`, `high`, `low` or `non-critical`. A rule matches it as `detail.criticality`. All four publishers set it on every event. A pipeline with no level in the mapping row, an event with no pipeline (`WATCHDOG_DEGRADED`), no mapping row, or a row the Lambda cannot read or decode gives `critical`, so a gap pages rather than going quiet; a failed read also logs a warning, and the event is still published. The publishers cache the row for 5 minutes, so a changed level reaches events within that time. `INFRA_ALARM` events come from CloudWatch, not from a publisher, and have no `criticality`.
+
+`summary` is the one line sent to the SNS topics: the level in capitals, the pipeline, the detail type, the date and `key=<problemKey>`. `problemKey` is `<pipeline>#<date>#<detail-type>`, the same for every event of one problem, so a pager or ticket system can group on it. An event with no pipeline is named `interlock` and has neither a date nor a key (`CRITICAL interlock WATCHDOG_DEGRADED`); one with no date (`CONFIG_INVALID`) has no key either. Interlock itself does not group or drop repeats.
+
+## Paging by Criticality
+
+Set `alert_sns_topic_arns` to send problem events to SNS topics you own, up to 5 per level, in the deployment's region. SNS then reaches PagerDuty, SMS, email or anything else subscribed. Slack still gets every level.
+
+```hcl
+module "interlock" {
+  source = "path/to/interlock/deploy/terraform"
+
+  alert_sns_topic_arns = {
+    critical = [aws_sns_topic.pager.arn]
+    high     = [aws_sns_topic.team_email.arn]
+  }
+  # ...
+}
+```
+
+For each level with a topic the module creates a rule `{environment}-interlock-sns-<level>` on the Interlock bus that matches `detail.criticality` and these detail types: `JOB_FAILED`, `INFRA_FAILURE`, `SFN_TIMEOUT`, `POST_RUN_FAILED`, `RETRY_EXHAUSTED`, `VALIDATION_EXHAUSTED`, `SCHEDULE_MISSED`, `IRREGULAR_SCHEDULE_MISSED`, `SENSOR_DEADLINE_EXPIRED`, `SLA_BREACH`, `RELATIVE_SLA_BREACH`, `MANUAL_RERUN_REQUIRED`, `CONFIG_INVALID` and `WATCHDOG_DEGRADED`. Other types, among them `POST_RUN_DRIFT` and the warnings, go to Slack only; drift pages when it asks for a manual rerun (`MANUAL_RERUN_REQUIRED`). `POST_RUN_SENSOR_MISSING` and `BASELINE_CAPTURE_FAILED` are Slack only too: the run succeeded and only a post-run check could not run, which can wait for working hours. Every topic of the level is a target, and the message is the event's `summary`:
+
+```
+CRITICAL orders-daily RETRY_EXHAUSTED 2026-11-30 key=orders-daily#2026-11-30#RETRY_EXHAUSTED
+```
+
+An event with no pipeline (`WATCHDOG_DEGRADED`) or an unreadable mapping row is `critical`, so it reaches the critical topics. Each level rule has a `FailedInvocations` alarm (`{environment}-interlock-rule-sns_<level>-failed-invocations`); it fires when EventBridge cannot publish to a topic, most often because the topic policy does not allow it. EventBridge drops an event refused for missing permissions at once and retries other failed publishes for up to 24 hours before dropping them, so that alarm is the signal. The event's own Slack alert is a second one for every routed type except `WATCHDOG_DEGRADED`, which is not sent to Slack. CloudWatch alarms go to the `critical` topics as well (see [SNS Integration](#sns-integration)). The topic and key policies the topics need are in [SNS Topics](../../deployment/terraform/#sns-topics).
+
+The LocalStack e2e run does not create these rules. Delivery to a pager, phone or email, topic policies and CloudWatch alarm actions are not run there; `terraform test` checks the rules, targets and alarm actions.
 
 ## Creating EventBridge Rules
 
@@ -335,7 +365,7 @@ With `slack_bot_token`, `slack_secret_arn` and `slack_channel_id` all empty, the
 
 - A post that timed out may already have been delivered, so a retry can show the same alert twice.
 - A retried alert can arrive after later alerts of the same date, and the first one posted starts the thread.
-- A permanent error, such as a revoked token or an unknown channel, is retried like a passing one: 10 tries over about 90 to 135 minutes, then the DLQ 15 to 23 minutes later. The alert is not posted. The DLQ depth alarm fires, but its own Slack message fails the same way, and the Lambda error alarm does not count a failed post. Set `sns_alarm_topic_arn` to hear about it. Once the cause is fixed, alerts still in the queue are delivered at their next try (a new secret value is read at the dispatcher's next cold start). Those in the DLQ stay until you redrive them to the alert queue.
+- A permanent error, such as a revoked token or an unknown channel, is retried like a passing one: 10 tries over about 90 to 135 minutes, then the DLQ 15 to 23 minutes later. The alert is not posted. The DLQ depth alarm fires, but its own Slack message fails the same way, and the Lambda error alarm does not count a failed post. Set a `critical` topic in `alert_sns_topic_arns` to hear about it. Once the cause is fixed, alerts still in the queue are delivered at their next try (a new secret value is read at the dispatcher's next cold start). Those in the DLQ stay until you redrive them to the alert queue.
 
 **SLA warning suppression**: when an SLA breach has already occurred, the `fire-alert` handler suppresses the corresponding `SLA_WARNING` to prevent duplicate notifications.
 
@@ -363,10 +393,10 @@ The Terraform module creates CloudWatch alarms that monitor infrastructure healt
 | Step Functions failures | 1 | `ExecutionsFailed` | `>= 1` per 5-minute period |
 | DLQ depth | 4 (control, joblog, alert, event-sink) | `ApproximateNumberOfMessagesVisible` | `>= 1` |
 | Stream iterator age | 1 (stream-router, covers the control and joblog streams) | `IteratorAge` | `>= 300,000ms` (5 minutes) |
-| Alert rule delivery | 2 (the `alert_events` and `cw_alarm_alert` rules, which send alerts to the alert queue) | `FailedInvocations` | `>= 1` per 5-minute period |
+| Alert rule delivery | 2 (the `alert_events` and `cw_alarm_alert` rules, which send alerts to the alert queue), plus one per level rule of `alert_sns_topic_arns` | `FailedInvocations` | `>= 1` per 5-minute period |
 | Watchdog heartbeat | 1 (`{environment}-interlock-watchdog-heartbeat`) | watchdog `Invocations` | `< 1` in every 5-minute period for `watchdog_heartbeat_minutes` (default 15); no data counts as breaching |
 
-The heartbeat alarm is the one that fires when something stops: if the watchdog's schedule rule is disabled or stalls, or the function is never invoked, its `Errors` alarm stays `OK` while missed-schedule, SLA, cutoff, stale-run and post-run checks stop. Its name has the `{environment}-interlock-` prefix, so its change to `ALARM` reaches Slack as an `INFRA_ALARM` like the others, and the SNS topic when one is set. It returns to `OK` once the watchdog runs again.
+The heartbeat alarm is the one that fires when something stops: if the watchdog's schedule rule is disabled or stalls, or the function is never invoked, its `Errors` alarm stays `OK` while missed-schedule, SLA, cutoff, stale-run and post-run checks stop. Its name has the `{environment}-interlock-` prefix, so its change to `ALARM` reaches Slack as an `INFRA_ALARM` like the others, and the `critical` SNS topics when they are set. It returns to `OK` once the watchdog runs again.
 
 ### How It Works
 
@@ -377,15 +407,4 @@ The heartbeat alarm is the one that fires when something stops: if the watchdog'
 
 ### SNS Integration
 
-Optionally route alarm notifications to an SNS topic for external consumers (PagerDuty, email, etc.):
-
-```hcl
-module "interlock" {
-  source = "path/to/interlock/deploy/terraform"
-
-  sns_alarm_topic_arn = aws_sns_topic.ops_alerts.arn
-  # ...
-}
-```
-
-When `sns_alarm_topic_arn` is set, every alarm notifies the topic both on entering `ALARM` and on returning to `OK` (alarm and OK actions), alongside the EventBridge route.
+An alarm belongs to no pipeline, so every Interlock alarm notifies the `critical` topics of `alert_sns_topic_arns` (its alarm actions) when it enters `ALARM`, alongside the EventBridge route. A return to `OK` notifies no topic; it is recorded in the events table. With no `critical` topics the alarms have no actions. No EventBridge rule sends `INFRA_ALARM` to SNS, so an alarm pages once. The message is CloudWatch's own alarm notification, not a `summary` line.

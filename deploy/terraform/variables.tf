@@ -164,10 +164,33 @@ variable "kms_key_arn" {
   }
 }
 
-variable "sns_alarm_topic_arn" {
-  description = "SNS topic ARN for CloudWatch alarm notifications (empty = alarms fire but no notifications)"
-  type        = string
-  default     = ""
+variable "alert_sns_topic_arns" {
+  description = "SNS topic ARNs by criticality (critical, high, low, non-critical). Topics must be in the deployment's region. Problem events of a level go to its topics; CloudWatch alarms go to the critical ones. Empty = no SNS notifications."
+  type        = map(list(string))
+  default     = {}
+
+  validation {
+    condition     = alltrue([for level in keys(var.alert_sns_topic_arns) : contains(["critical", "high", "low", "non-critical"], level)])
+    error_message = "alert_sns_topic_arns keys must be critical, high, low or non-critical."
+  }
+
+  validation {
+    condition     = alltrue([for arns in values(var.alert_sns_topic_arns) : length(arns) <= 5])
+    error_message = "alert_sns_topic_arns allows at most 5 topics per level (the EventBridge limit of targets per rule)."
+  }
+
+  validation {
+    condition     = alltrue([for arns in values(var.alert_sns_topic_arns) : length(distinct(arns)) == length(arns)])
+    error_message = "alert_sns_topic_arns lists a topic twice in one level."
+  }
+
+  validation {
+    condition = alltrue(flatten([
+      for arns in values(var.alert_sns_topic_arns) :
+      [for arn in arns : can(regex("^arn:aws[a-z-]*:sns:[a-z0-9-]+:[0-9]{12}:[A-Za-z0-9_-]+$", arn))]
+    ]))
+    error_message = "alert_sns_topic_arns values must be SNS topic ARNs."
+  }
 }
 
 variable "enable_glue_trigger" {

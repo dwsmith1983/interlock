@@ -285,10 +285,10 @@ The Terraform module creates CloudWatch alarms across six categories to monitor 
 | SFN failures | 1 (pipeline state machine) | `ExecutionsFailed` | `>= 1` per 5-minute period |
 | DLQ depth | 4 (control, joblog, alert and event-sink queues) | `ApproximateNumberOfMessagesVisible` | `>= 1` |
 | Stream iterator age | 1 (stream-router, covers the control and joblog streams) | `IteratorAge` | `>= 300,000ms` (5 min) |
-| Alert rule delivery | 2 (`alert_events` and `cw_alarm_alert` rules to the alert queue) | `FailedInvocations` | `>= 1` per 5-minute period |
+| Alert rule delivery | 2 (`alert_events` and `cw_alarm_alert` rules to the alert queue), plus one per level rule of `alert_sns_topic_arns` | `FailedInvocations` | `>= 1` per 5-minute period |
 | Watchdog heartbeat | 1 (watchdog function, fires when it stops running) | `Invocations` | `< 1` per 5-minute period for `watchdog_heartbeat_minutes` (default 15); no data counts as breaching |
 
-Alarm state changes are reshaped into `INFRA_ALARM` events via EventBridge input transformers. Every state change goes to event-sink; only a change to `ALARM` goes to the alert queue and alert-dispatcher. Optionally, alarms also notify an SNS topic, on `ALARM` and on `OK`, via the `sns_alarm_topic_arn` variable.
+Alarm state changes are reshaped into `INFRA_ALARM` events via EventBridge input transformers. Every state change goes to event-sink; only a change to `ALARM` goes to the alert queue and alert-dispatcher. Alarms also notify the `critical` topics of `alert_sns_topic_arns` on `ALARM`, when set.
 
 See [Alerting](../../reference/alerting/#cloudwatch-alarms) for details on the event flow and consumer patterns.
 

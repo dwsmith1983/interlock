@@ -16,7 +16,7 @@ run "heartbeat_alarm_watches_watchdog_invocations" {
   command = plan
 
   variables {
-    sns_alarm_topic_arn = "arn:aws:sns:eu-west-1:123456789012:ops"
+    alert_sns_topic_arns = { critical = ["arn:aws:sns:eu-west-1:123456789012:ops"] }
   }
 
   assert {
@@ -65,10 +65,10 @@ run "heartbeat_alarm_watches_watchdog_invocations" {
 
   assert {
     condition = (
-      aws_cloudwatch_metric_alarm.watchdog_heartbeat.alarm_actions == toset([var.sns_alarm_topic_arn]) &&
-      aws_cloudwatch_metric_alarm.watchdog_heartbeat.ok_actions == toset([var.sns_alarm_topic_arn])
+      aws_cloudwatch_metric_alarm.watchdog_heartbeat.alarm_actions == toset(["arn:aws:sns:eu-west-1:123456789012:ops"]) &&
+      try(length(aws_cloudwatch_metric_alarm.watchdog_heartbeat.ok_actions), 0) == 0
     )
-    error_message = "The heartbeat alarm must notify sns_alarm_topic_arn on ALARM and OK."
+    error_message = "The heartbeat alarm must notify the critical topics on ALARM only."
   }
 }
 

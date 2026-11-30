@@ -39,6 +39,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/sqs"
 
 	"github.com/dwsmith1983/interlock/pkg/types"
+	"github.com/dwsmith1983/interlock/pkg/validation"
 )
 
 // Resource names as deploy/localstack/deploy.py creates them (INTERLOCK_ENV=local).
@@ -742,11 +743,23 @@ func parseAlert(t *testing.T, body string) alert {
 	if err := json.Unmarshal([]byte(body), &env); err != nil || env.DetailType == "" {
 		t.Fatalf("alert body is not an interlock EventBridge event (%v): %s", err, body)
 	}
-	if env.Detail.PipelineID == "" {
+	pipeline := env.Detail.PipelineID
+	if pipeline == "" && env.DetailType == string(types.EventConfigInvalid) {
+		if rest, ok := strings.CutPrefix(env.Detail.Message, "config for "); ok {
+			if id, _, ok := strings.Cut(rest, " rejected"); ok && !validation.IsPipelineID(id) {
+				pipeline = unnamedConfig(id)
+			}
+		}
+	}
+	if pipeline == "" {
 		t.Fatalf("alert %s has no pipelineId, so it would match no pipeline: %s", env.DetailType, body)
 	}
-	return alert{Pipeline: env.Detail.PipelineID, Date: env.Detail.Date, Type: env.DetailType}
+	return alert{Pipeline: pipeline, Date: env.Detail.Date, Type: env.DetailType}
 }
+
+// unnamedConfig files a CONFIG_INVALID with no pipelineId under the invalid ID
+// its message names, marked so it never matches a real pipeline.
+func unnamedConfig(id string) string { return "unnamed-config:" + id }
 
 // schedule is one item the e2ehooks TableScheduler recorded.
 type schedule struct {

@@ -38,6 +38,12 @@ const MaxPipelineIDLen = 31
 // Functions and the Scheduler name alphabets.
 var pipelineIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
+// IsPipelineID reports whether id is a valid pipeline ID: 1 to
+// MaxPipelineIDLen characters of the pipeline ID alphabet.
+func IsPipelineID(id string) bool {
+	return len(id) <= MaxPipelineIDLen && pipelineIDRe.MatchString(id)
+}
+
 // clockRe is a schedule.trigger.cutoff or an sla.deadline: "HH:MM" (daily) or
 // ":MM" (hourly). It also checks schedule.time, where the caller rejects the
 // ":MM" form.
@@ -93,7 +99,7 @@ func ParseCron(expr string) (*cron.SpecSchedule, error) {
 func ValidatePipelineConfig(cfg *types.PipelineConfig) []string {
 	var errs []string
 
-	if id := cfg.Pipeline.ID; len(id) > MaxPipelineIDLen || !pipelineIDRe.MatchString(id) {
+	if id := cfg.Pipeline.ID; !IsPipelineID(id) {
 		errs = append(errs, fmt.Sprintf("pipeline.id %q must be 1-%d characters of A-Z, a-z, 0-9, _ and -", id, MaxPipelineIDLen))
 	}
 

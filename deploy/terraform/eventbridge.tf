@@ -135,6 +135,71 @@ resource "aws_cloudwatch_event_target" "alert_sqs" {
 }
 
 # -----------------------------------------------------------------------------
+# EventBridge rules: problem events -> SNS topics of their criticality
+# -----------------------------------------------------------------------------
+
+locals {
+  # Events that page. POST_RUN_DRIFT pages only as MANUAL_RERUN_REQUIRED.
+  sns_problem_types = [
+    "JOB_FAILED",
+    "INFRA_FAILURE",
+    "SFN_TIMEOUT",
+    "POST_RUN_FAILED",
+    "RETRY_EXHAUSTED",
+    "VALIDATION_EXHAUSTED",
+    "SCHEDULE_MISSED",
+    "IRREGULAR_SCHEDULE_MISSED",
+    "SENSOR_DEADLINE_EXPIRED",
+    "SLA_BREACH",
+    "RELATIVE_SLA_BREACH",
+    "MANUAL_RERUN_REQUIRED",
+    "CONFIG_INVALID",
+    "WATCHDOG_DEGRADED",
+  ]
+
+  # One target per level and topic, keyed by position: a topic created in the
+  # same apply has no ARN at plan time. A changed ARN updates its target in
+  # place.
+  sns_targets = merge([
+    for level, arns in var.alert_sns_topic_arns : {
+      for idx, arn in arns : "${level}/${idx}" => { level = level, idx = idx, arn = arn }
+    }
+  ]...)
+}
+
+resource "aws_cloudwatch_event_rule" "sns_level" {
+  for_each = { for level, arns in var.alert_sns_topic_arns : level => arns if length(arns) > 0 }
+
+  name           = "${var.environment}-interlock-sns-${each.key}"
+  description    = "Route ${each.key} interlock problem events to SNS"
+  event_bus_name = aws_cloudwatch_event_bus.interlock.name
+  tags           = var.tags
+
+  event_pattern = jsonencode({
+    source      = ["interlock"]
+    detail-type = local.sns_problem_types
+    detail      = { criticality = [each.key] }
+  })
+}
+
+# The message is the event's one-line summary. EventBridge inserts it without
+# escaping; the summary holds a level, a valid pipeline ID or interlock, a
+# detail type and a run date.
+resource "aws_cloudwatch_event_target" "sns" {
+  for_each = local.sns_targets
+
+  rule           = aws_cloudwatch_event_rule.sns_level[each.value.level].name
+  event_bus_name = aws_cloudwatch_event_bus.interlock.name
+  target_id      = "sns-${each.value.idx}"
+  arn            = each.value.arn
+
+  input_transformer {
+    input_paths    = { summary = "$.detail.summary" }
+    input_template = "\"<summary>\""
+  }
+}
+
+# -----------------------------------------------------------------------------
 # CloudWatch Alarm state changes → event pipeline (default bus)
 #
 # CW alarms automatically publish state-change events to the default bus.

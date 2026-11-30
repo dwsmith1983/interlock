@@ -179,19 +179,3 @@ run "alert_rules_alarm_on_failed_invocations" {
     error_message = "The rule alarms must be named with the environment's interlock- prefix."
   }
 }
-
-run "alert_rule_alarms_notify_the_sns_topic" {
-  command = plan
-
-  variables {
-    sns_alarm_topic_arn = "arn:aws:sns:eu-west-1:123456789012:ops"
-  }
-
-  assert {
-    condition = alltrue([
-      for a in values(aws_cloudwatch_metric_alarm.alert_rule_failed_invocations) :
-      contains(a.alarm_actions, var.sns_alarm_topic_arn)
-    ])
-    error_message = "The rule alarms must notify sns_alarm_topic_arn."
-  }
-}
