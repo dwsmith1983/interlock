@@ -399,6 +399,22 @@ func deleteControlRow(t *testing.T, pk, sk string) {
 	}
 }
 
+// problemRow is the pipeline's PROBLEM# row for date and eventType, or nil.
+func problemRow(t *testing.T, pipeline, date, eventType string) map[string]ddbtypes.AttributeValue {
+	t.Helper()
+	ctx, cancel := callCtx()
+	defer cancel()
+	out, err := ddb.GetItem(ctx, &dynamodb.GetItemInput{TableName: aws.String(controlTable), ConsistentRead: aws.Bool(true),
+		Key: map[string]ddbtypes.AttributeValue{
+			"PK": &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK(pipeline)},
+			"SK": &ddbtypes.AttributeValueMemberS{Value: types.ProblemSK(date, eventType)},
+		}})
+	if err != nil {
+		t.Fatalf("get problem %s %s for %s: %v", date, eventType, pipeline, err)
+	}
+	return out.Item
+}
+
 // assertCriticality fails unless the pipeline has events and each one carries
 // level, the criticality its publisher read from the mapping row.
 func assertCriticality(t *testing.T, pipeline, level string) {

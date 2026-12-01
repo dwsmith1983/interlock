@@ -340,7 +340,8 @@ resource "aws_iam_role_policy" "dynamodb_watchdog" {
 }
 
 # -----------------------------------------------------------------------------
-# DynamoDB read — sla-monitor (control + joblog, read-only for alert suppression)
+# DynamoDB sla-monitor: read control + joblog for alert suppression; put the
+# problem rows its SLA_BREACH events open in the control table
 # -----------------------------------------------------------------------------
 
 data "aws_iam_policy_document" "dynamodb_sla_read" {
@@ -354,6 +355,12 @@ data "aws_iam_policy_document" "dynamodb_sla_read" {
       aws_dynamodb_table.control.arn,
       aws_dynamodb_table.joblog.arn,
     ]
+  }
+
+  statement {
+    sid       = "PutProblemRows"
+    actions   = ["dynamodb:PutItem"]
+    resources = [aws_dynamodb_table.control.arn]
   }
 }
 

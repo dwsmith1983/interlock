@@ -5,11 +5,13 @@ import (
 	"fmt"
 )
 
-// Mapping is the operations-owned mapping row: shared skip calendars and each
-// pipeline's criticality level. Terraform validates it; Go trusts it.
+// Mapping is the operations-owned mapping row: shared skip calendars, each
+// pipeline's criticality level and each level's settings. Terraform validates
+// it and writes every level's effective settings; Go trusts it.
 type Mapping struct {
 	Calendars map[string][]DateRange   `json:"calendars,omitempty"`
 	Pipelines map[string]PipelineLevel `json:"pipelines,omitempty"`
+	Levels    map[string]LevelConfig   `json:"levels,omitempty"`
 }
 
 // DateRange is an inclusive range of YYYY-MM-DD dates.
@@ -41,6 +43,11 @@ type PipelineLevel struct {
 	Criticality string `json:"criticality"`
 }
 
+// LevelConfig is one level's settings; Reminder is "<n>m", "<n>h" or "none".
+type LevelConfig struct {
+	Reminder string `json:"reminder"`
+}
+
 // The four criticality levels.
 const (
 	LevelCritical    = "critical"
@@ -67,4 +74,11 @@ func isLevel(level string) bool {
 		return true
 	}
 	return false
+}
+
+// Reminds reports whether an open problem at level is reminded about: false
+// only when the level's reminder is exactly "none". A nil mapping, a missing
+// level and any other value give true, so a gap keeps the problem open.
+func (m *Mapping) Reminds(level string) bool {
+	return m == nil || m.Levels[level].Reminder != "none"
 }

@@ -1,0 +1,125 @@
+package store_test
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
+	ddbtypes "github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
+
+	"github.com/dwsmith1983/interlock/internal/store"
+	"github.com/dwsmith1983/interlock/internal/store/storetest"
+	"github.com/dwsmith1983/interlock/pkg/types"
+)
+
+// TestOpenProblem: the first open writes the row from the store's clock with
+// count 1 and no ttl; a later open for the same completion keeps the row as it
+// is, one for another completion replaces it; a delete removes it.
+func TestOpenProblem(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 11, 30, 9, 0, 0, 0, time.FixedZone("CET", 3600)) // 08:00 UTC
+	fake, mem := storetest.NewMem()
+	s := storetest.NewStore(fake)
+	s.Now = func() time.Time { return now }
+	if sk := types.ProblemSK("2026-11-30", "SLA_BREACH"); sk != "PROBLEM#2026-11-30#SLA_BREACH" {
+		t.Errorf("ProblemSK = %q", sk)
+	}
+
+	p := store.Problem{PipelineID: "orders-daily", Schedule: "cron", Date: "2026-11-30", Type: "MANUAL_RERUN_REQUIRED", CompletedAt: "2026-11-30T07:00:00Z"}
+	if err := s.OpenProblem(ctx, p); err != nil {
+		t.Fatalf("OpenProblem: %v", err)
+	}
+	item := mem.Get("control", "PIPELINE#orders-daily", "PROBLEM#2026-11-30#MANUAL_RERUN_REQUIRED")
+	if _, ok := item["ttl"]; ok || len(item) != 7 {
+		t.Errorf("row = %v, want PK, SK, schedule, firstSeen, lastSent, count and completedAt, and no ttl", item)
+	}
+
+	reopen := func(completedAt, wantSeen string) {
+		t.Helper()
+		now = now.Add(time.Hour)
+		p.CompletedAt = completedAt
+		if err := s.OpenProblem(ctx, p); err != nil {
+			t.Fatalf("OpenProblem: %v", err)
+		}
+		got, err := s.ScanProblems(ctx)
+		want := store.Problem{PipelineID: "orders-daily", Schedule: "cron", Date: "2026-11-30", Type: "MANUAL_RERUN_REQUIRED",
+			FirstSeen: wantSeen, LastSent: wantSeen, CompletedAt: completedAt, Count: 1}
+		if err != nil || len(got) != 1 || got[0] != want {
+			t.Fatalf("after an open for %s = %+v, %v, want only %+v", completedAt, got, err, want)
+		}
+	}
+	reopen("2026-11-30T07:00:00Z", "2026-11-30T08:00:00Z") // same completion: kept
+	reopen("2026-11-30T08:30:00Z", "2026-11-30T10:00:00Z") // a rerun's completion: replaced
+
+	if err := s.DeleteProblem(ctx, "orders-daily", "2026-11-30", "MANUAL_RERUN_REQUIRED"); err != nil {
+		t.Fatal(err)
+	}
+	if item := mem.Get("control", "PIPELINE#orders-daily", "PROBLEM#2026-11-30#MANUAL_RERUN_REQUIRED"); item != nil {
+		t.Errorf("row still there after delete: %v", item)
+	}
+}
+
+// TestScanProblems: only PROBLEM# rows come back, across pages.
+func TestScanProblems(t *testing.T) {
+	ctx := context.Background()
+	fake, mem := storetest.NewMem()
+	s := storetest.NewStore(fake)
+	for _, sk := range []string{types.ConfigSK, types.TriggerSK("cron", "2026-11-30"), types.SensorSK("PROBLEM#x")} {
+		mem.Put("control", map[string]ddbtypes.AttributeValue{
+			"PK": &ddbtypes.AttributeValueMemberS{Value: "PIPELINE#a"}, "SK": &ddbtypes.AttributeValueMemberS{Value: sk}})
+	}
+	for _, p := range []store.Problem{
+		{PipelineID: "a", Schedule: "cron", Date: "2026-11-30T05", Type: "SCHEDULE_MISSED"},
+		{PipelineID: "b", Schedule: "stream", Date: "2026-11-29", Type: "RETRY_EXHAUSTED"},
+	} {
+		if err := s.OpenProblem(ctx, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Two pages: the second scan starts at the first page's last key.
+	var starts []map[string]ddbtypes.AttributeValue
+	last := map[string]ddbtypes.AttributeValue{"PK": &ddbtypes.AttributeValueMemberS{Value: "PIPELINE#a"}}
+	paged := storetest.NewStore(&storetest.FakeDynamo{ScanFn: func(_ context.Context, in *dynamodb.ScanInput) (*dynamodb.ScanOutput, error) {
+		starts = append(starts, in.ExclusiveStartKey)
+		out, err := fake.Scan(ctx, in)
+		if err != nil {
+			return nil, err
+		}
+		if len(starts) > 1 {
+			return &dynamodb.ScanOutput{Items: out.Items[1:]}, nil
+		}
+		return &dynamodb.ScanOutput{Items: out.Items[:1], LastEvaluatedKey: last}, nil
+	}})
+	got, err := paged.ScanProblems(ctx)
+	if err != nil || len(got) != 2 || len(starts) != 2 || starts[0] != nil || starts[1]["PK"] != last["PK"] {
+		t.Fatalf("ScanProblems = %+v, %v with starts %v, want both problems over two scans", got, err, starts)
+	}
+	if got[0].PipelineID != "a" || got[0].Date != "2026-11-30T05" || got[0].Type != "SCHEDULE_MISSED" ||
+		got[1].PipelineID != "b" || got[1].Schedule != "stream" || got[1].Count != 1 {
+		t.Errorf("ScanProblems = %+v, want the two problems", got)
+	}
+}
+
+// TestProblem_Errors: DynamoDB errors come back wrapped.
+func TestProblem_Errors(t *testing.T) {
+	ctx, throttled := context.Background(), errors.New("throttled")
+	s := storetest.NewStore(&storetest.FakeDynamo{
+		PutItemFn: func(context.Context, *dynamodb.PutItemInput) (*dynamodb.PutItemOutput, error) { return nil, throttled },
+		ScanFn:    func(context.Context, *dynamodb.ScanInput) (*dynamodb.ScanOutput, error) { return nil, throttled },
+		DeleteItemFn: func(context.Context, *dynamodb.DeleteItemInput) (*dynamodb.DeleteItemOutput, error) {
+			return nil, throttled
+		},
+	})
+	_, scanErr := s.ScanProblems(ctx)
+	for name, err := range map[string]error{
+		"open": s.OpenProblem(ctx, store.Problem{PipelineID: "a", Date: "2026-11-30", Type: "SLA_BREACH"}),
+		"scan": scanErr, "delete": s.DeleteProblem(ctx, "a", "2026-11-30", "SLA_BREACH"),
+	} {
+		if !errors.Is(err, throttled) {
+			t.Errorf("%s: err = %v, want it to wrap %v", name, err, throttled)
+		}
+	}
+}

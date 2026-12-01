@@ -26,11 +26,15 @@ type testEventBridge struct {
 	calls            int
 	err              error
 	last             *eventbridge.PutEventsInput
+	onPut            func() // called on each PutEvents before it answers
 }
 
 func (t *testEventBridge) PutEvents(_ context.Context, in *eventbridge.PutEventsInput, _ ...func(*eventbridge.Options)) (*eventbridge.PutEventsOutput, error) {
 	t.calls++
 	t.last = in
+	if t.onPut != nil {
+		t.onPut()
+	}
 	if t.err != nil {
 		return nil, t.err
 	}
@@ -210,13 +214,14 @@ func TestEventSummary(t *testing.T) {
 func TestPublishEvent_SummaryAndProblemKey(t *testing.T) {
 	eb := &testEventBridge{}
 	d := &Deps{EventBridge: eb, EventBusName: "test-bus", Logger: slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))}
-	d.Mapping = store.NewMappingCache(storetest.NewStore(&storetest.FakeDynamo{
+	d.Store = storetest.NewStore(&storetest.FakeDynamo{
 		GetItemFn: func(context.Context, *dynamodb.GetItemInput) (*dynamodb.GetItemOutput, error) {
 			return &dynamodb.GetItemOutput{Item: map[string]ddbtypes.AttributeValue{
 				"mapping": &ddbtypes.AttributeValueMemberS{Value: `{"pipelines":{"orders-daily":{"criticality":"critical"}}}`},
 			}}, nil
 		},
-	}), time.Minute)
+	})
+	d.Mapping = store.NewMappingCache(d.Store, time.Minute)
 
 	if err := PublishEvent(context.Background(), d, "RETRY_EXHAUSTED", "orders-daily", "cron", "2026-11-30", "m"); err != nil {
 		t.Fatal(err)
