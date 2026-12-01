@@ -329,8 +329,9 @@ func TestScenarioSLAMet(t *testing.T) {
 // Cron is the start-by time for each RUN# date (08:00 here), never a start.
 // "start-by-on-time" is ready at 07:00, so the watchdog stays quiet. For
 // "start-by-late", ready at 10:00, the 08:05 pass publishes one SCHEDULE_MISSED
-// and opens its problem row, which has no ttl; the 09:00 pass publishes none,
-// and the sensor still launches the job once.
+// and opens its problem row, which has no ttl; the 09:00 pass publishes none
+// and keeps the row, and the sensor still launches the job once. The pass
+// after that run deletes the row.
 func TestScenarioStartBy(t *testing.T) {
 	const onTimeID, lateID, cronSchedule = "start-by-on-time", "start-by-late", "cron"
 	start, date := startDay(t)
@@ -368,6 +369,9 @@ func TestScenarioStartBy(t *testing.T) {
 	}
 	advanceTo(t, at(9, 0))
 	invokeWatchdog(t)
+	if problemRow(t, lateID, date, missed) == nil {
+		t.Fatalf("%s problem row gone before the run started", missed)
+	}
 
 	advanceTo(t, at(10, 0))
 	run(lateID)
@@ -379,6 +383,10 @@ func TestScenarioStartBy(t *testing.T) {
 	assertLaunches(t, lateID, 1)
 	if row := problemRow(t, onTimeID, date, missed); row != nil {
 		t.Errorf("%s has a %s problem row: %v", onTimeID, missed, row)
+	}
+	invokeWatchdog(t)
+	if row := problemRow(t, lateID, date, missed); row != nil {
+		t.Errorf("%s problem row = %v after the run, want it deleted", missed, row)
 	}
 }
 

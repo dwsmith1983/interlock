@@ -95,17 +95,27 @@ func (s *Store) ScanProblems(ctx context.Context) ([]Problem, error) {
 	return problems, nil
 }
 
-// DeleteProblem removes the problem row for a pipeline, date and event type.
-func (s *Store) DeleteProblem(ctx context.Context, pipelineID, date, eventType string) error {
+// DeleteProblem removes p's row while its firstSeen is still p.FirstSeen, and
+// reports whether it did. A row opened again since p was read (replaced, or
+// deleted and reopened) has another firstSeen and stays. A row replaced within
+// the same second as the read is still deleted, since firstSeen has second
+// precision.
+func (s *Store) DeleteProblem(ctx context.Context, p Problem) (bool, error) {
 	_, err := s.Client.DeleteItem(ctx, &dynamodb.DeleteItemInput{
 		TableName: &s.ControlTable,
 		Key: map[string]ddbtypes.AttributeValue{
-			"PK": &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK(pipelineID)},
-			"SK": &ddbtypes.AttributeValueMemberS{Value: types.ProblemSK(date, eventType)},
+			"PK": &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK(p.PipelineID)},
+			"SK": &ddbtypes.AttributeValueMemberS{Value: types.ProblemSK(p.Date, p.Type)},
 		},
+		ConditionExpression:       aws.String("firstSeen = :f"),
+		ExpressionAttributeValues: map[string]ddbtypes.AttributeValue{":f": &ddbtypes.AttributeValueMemberS{Value: p.FirstSeen}},
 	})
-	if err != nil {
-		return fmt.Errorf("delete problem %q/%s/%s: %w", pipelineID, date, eventType, err)
+	var ccfe *ddbtypes.ConditionalCheckFailedException
+	if errors.As(err, &ccfe) {
+		return false, nil
 	}
-	return nil
+	if err != nil {
+		return false, fmt.Errorf("delete problem %q/%s/%s: %w", p.PipelineID, p.Date, p.Type, err)
+	}
+	return true, nil
 }

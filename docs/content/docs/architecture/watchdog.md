@@ -1,10 +1,10 @@
 ---
 title: Watchdog
 weight: 3
-description: Nine scheduled checks for stale runs, missed cron schedules, missed inclusion-calendar dates, missed triggers, SLA schedules, cutoffs, post-run sensors, relative SLAs and invalid configs.
+description: Ten scheduled checks for stale runs, missed cron schedules, missed inclusion-calendar dates, missed triggers, SLA schedules, cutoffs, post-run sensors, relative SLAs, invalid configs and open problems.
 ---
 
-The watchdog is one of six Lambda functions in the Interlock framework. It runs independently on an EventBridge schedule (default: every 5 minutes) and runs nine checks in a table-driven loop to detect silent failures:
+The watchdog is one of six Lambda functions in the Interlock framework. It runs independently on an EventBridge schedule (default: every 5 minutes) and runs ten checks in a table-driven loop to detect silent failures:
 
 1. **Stale triggers** -- a Step Function execution started but never completed (timeout, infrastructure failure)
 2. **Missed schedules** -- a cron pipeline's job has not started by the cron start-by time for a `RUN#` date
@@ -15,8 +15,9 @@ The watchdog is one of six Lambda functions in the Interlock framework. It runs 
 7. **Missing post-run sensors** -- a pipeline completed but the expected post-run sensor never arrived
 8. **Relative SLA** -- a pipeline with `maxDuration` SLA whose run has not finished: `RELATIVE_SLA_WARNING` once at first sensor arrival + `maxDuration` - `expectedDuration` (75% of `maxDuration` without `expectedDuration`), then `RELATIVE_SLA_BREACH` once at arrival + `maxDuration`. Run dates with a first sensor arrival, daily and hourly, are checked from 8 days before to 2 days after today (UTC). Nothing is sent once a breach time is more than 24 hours past, so an alert the watchdog could not send by then (an outage, say) is lost. For a run the watchdog started itself, the arrival is the time it started it. A calendar-excluded run date gets neither alert
 9. **Invalid configs** -- a pipeline's `CONFIG` row was rejected (malformed or failing validation), so that pipeline is skipped while the others run; reported as `CONFIG_INVALID` once per broken config version and day
+10. **Open problems** -- a `PROBLEM#` row whose problem has cleared is deleted (see [Clearing Open Problems](#clearing-open-problems)); no reminders are sent yet
 
-A dry-run pipeline is skipped by every check except stale triggers and invalid configs.
+A dry-run pipeline is skipped by every check except stale triggers, invalid configs and open problems.
 
 In STAMP terms, these are safety constraint violations caused by _what didn't happen_ rather than what went wrong.
 
@@ -200,6 +201,29 @@ postRun:
 
 `sensorTimeout` is the configured value, empty when it is unset (the 2-hour default applies). `ruleKeys` lists the `postRun.rules` keys, separated by a comma and a space. `completedAt` is the trigger row's completion the timeout was counted from. The event's `date` is the trigger key, `YYYY-MM-DDThh` for an hourly run.
 
+## Clearing Open Problems
+
+The publisher opens a `PROBLEM#<date>#<type>` row for nine event types (see [Control Table](../aws/#control-table)). Each pass that finds such rows reloads the pipeline configs and the mapping row, so a pipeline created or a level raised since the last load counts, and then deletes the rows whose problem has cleared; it sends nothing. A row is deleted when its pipeline has no `CONFIG` row or is a dry run, its date is excluded by the pipeline's calendars, its pipeline's level has `reminder: none`, or its type is not one of the nine. Otherwise the date's trigger row (`TRIGGER#<schedule>#<date>`) decides:
+
+| Type | Cleared when |
+|---|---|
+| `SCHEDULE_MISSED` | the trigger row exists and the job started (`startedAt` set) or the row is no longer `RUNNING` |
+| `IRREGULAR_SCHEDULE_MISSED` | the date is no longer in `schedule.include.dates`, or one of the date's trigger rows, hourly rows (`<date>T<hh>`) included, passes the `SCHEDULE_MISSED` test |
+| `SENSOR_DEADLINE_EXPIRED`, `RETRY_EXHAUSTED`, `VALIDATION_EXHAUSTED`, `SFN_TIMEOUT` | the trigger row is `COMPLETED` (a rerun of the date succeeded) |
+| `SLA_BREACH`, `RELATIVE_SLA_BREACH` | the run finished: the trigger row is `COMPLETED` or `FAILED_FINAL`, or, with no trigger row, the date's job log has a final result |
+| `MANUAL_RERUN_REQUIRED` | the trigger row is not the `COMPLETED` row the event was raised for: another status (a rerun that is `RUNNING`), another `completedAt`, or no row |
+
+What keeps a row:
+
+- A pipeline whose `CONFIG` row exists but is rejected keeps all its rows until the config loads again, so a broken config push does not erase open problems. Only a missing `CONFIG` row clears them.
+- A trigger or job log read that fails logs a warning and keeps the row for the next pass.
+- A mapping row that does not decode rejects every config that names a calendar, which keeps those rows, and every level counts as reminding, so no row is deleted for its level. A mapping read that fails fails the config load, and with it the check.
+- A row opened again after the pass read it (a `MANUAL_RERUN_REQUIRED` for a newer completion, say) has another `firstSeen`, and the delete leaves it.
+
+Otherwise a row stays open until its problem clears. One whose problem cannot clear on its own, for example after an operator deletes the trigger row or the pipeline's schedule changes, stays open; the reminders breaker, coming with reminders, stops reminding about it. A clear caused by setting the level's reminder to `none`, a calendar coming to exclude the date, switching the pipeline to dry run or dropping an inclusion date is permanent: undoing the change does not bring the row back.
+
+A failed scan of the control table, config load or delete fails the check, and the watchdog publishes `WATCHDOG_DEGRADED`. The rows after a failed delete are still checked.
+
 ## Deployment
 
 The watchdog Lambda is invoked by an EventBridge scheduled rule on the default event bus:
@@ -209,7 +233,7 @@ EventBridge rule (rate) → watchdog Lambda → DynamoDB (read configs, triggers
                                           → EventBridge custom bus (publish events)
 ```
 
-The watchdog reads from the control and joblog tables and writes only to the control table (trigger status, dedup markers, released locks). It also starts executions during sensor-trigger reconciliation and creates the SLA Scheduler entries.
+The watchdog reads from the control and joblog tables and writes only to the control table (trigger status, dedup markers, released locks, deleted problem rows). It also starts executions during sensor-trigger reconciliation and creates the SLA Scheduler entries.
 
 ### IAM Permissions
 
@@ -239,7 +263,7 @@ If the watchdog stops running (its rule is disabled or stalls, or invocations st
 
 ## Error Handling
 
-All nine checks run independently in sequence. An error in any check does not prevent the remaining checks from running. Errors are collected into an aggregate error and returned to the Lambda runtime.
+All ten checks run independently in sequence. An error in any check does not prevent the remaining checks from running. Errors are collected into an aggregate error and returned to the Lambda runtime.
 
 When one or more checks fail, the watchdog publishes a `WATCHDOG_DEGRADED` event to EventBridge whose message lists the failed check names. It has no inner `detail`, and `pipelineId` is empty, so the event-sink stores it under the PK `PIPELINE#`. The event-sink records it, but it is not on the module's alert rule, so it does not reach Slack; add a rule on the bus to route it.
 

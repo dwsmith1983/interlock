@@ -36,6 +36,7 @@ func TestPublishEvent_OpensProblem(t *testing.T) {
 		wantCompletedAt                 string
 	}{
 		{name: "critical schedule missed", eventType: "SCHEDULE_MISSED", pipeline: "orders-daily", date: "2026-11-30", wantRow: true},
+		{name: "stale run timed out", eventType: "SFN_TIMEOUT", pipeline: "orders-daily", date: "2026-11-30", wantRow: true},
 		{name: "level reminder none", eventType: "SCHEDULE_MISSED", pipeline: "orders-weekly", date: "2026-11-30"},
 		{name: "not a repeating type", eventType: "JOB_FAILED", pipeline: "orders-daily", date: "2026-11-30"},
 		{name: "no pipeline", eventType: "SLA_BREACH", date: "2026-11-30"},
