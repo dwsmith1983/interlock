@@ -140,7 +140,8 @@ func handleRerunRequest(ctx context.Context, d *lambda.Deps, pk, sk string, reco
 
 	// Acceptance: acquire lock FIRST (before writing rerun). The reset refuses
 	// a RUNNING row, so a run that took the date after the read above is
-	// rejected here like one the read saw.
+	// rejected here like one the read saw. It also needs a row, so a date
+	// the read found without one has no run to rerun.
 	acquired, err := d.Store.ResetTriggerLock(ctx, pipelineID, schedule, date, lambda.ResolveTriggerLockTTL())
 	if err != nil {
 		return fmt.Errorf("reset trigger lock for %q: %w", pipelineID, err)
@@ -150,12 +151,7 @@ func handleRerunRequest(ctx context.Context, d *lambda.Deps, pk, sk string, reco
 		return nil
 	}
 	if !acquired {
-		if pubErr := lambda.PublishEvent(ctx, d, string(types.EventInfraFailure), pipelineID, schedule, date,
-			fmt.Sprintf("lock reset failed for rerun of %s", pipelineID)); pubErr != nil {
-			d.Logger.WarnContext(ctx, "failed to publish event", "error", pubErr)
-		}
-		d.Logger.Warn("failed to reset trigger lock for rerun",
-			"pipelineId", pipelineID, "schedule", schedule, "date", date)
+		rejectRerun(ctx, d, pipelineID, schedule, date, reason, noRunToRerun(date))
 		return nil
 	}
 
@@ -253,6 +249,11 @@ func rejectRerun(ctx context.Context, d *lambda.Deps, pipelineID, schedule, date
 // runInProgress is the rejection reason for a date whose run is RUNNING.
 func runInProgress(date string) string {
 	return "a run is in progress for " + date
+}
+
+// noRunToRerun is the rejection reason for a date with no trigger row.
+func noRunToRerun(date string) string {
+	return "no run to rerun for " + date
 }
 
 // Circuit breaker verdicts. The dry-run detail reports them as they are.

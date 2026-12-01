@@ -102,7 +102,7 @@ func problemCleared(ctx context.Context, d *lambda.Deps, cfg *types.PipelineConf
 		return finished, nil
 	case types.EventManualRerunRequired:
 		return tr == nil || tr.Status != types.TriggerStatusCompleted || tr.CompletedAt != p.CompletedAt, nil
-	default: // SENSOR_DEADLINE_EXPIRED, RETRY_EXHAUSTED, VALIDATION_EXHAUSTED, SFN_TIMEOUT
+	default: // SENSOR_DEADLINE_EXPIRED, RETRY_EXHAUSTED, VALIDATION_EXHAUSTED, SFN_TIMEOUT, INFRA_FAILURE
 		return tr != nil && tr.Status == types.TriggerStatusCompleted, nil
 	}
 }

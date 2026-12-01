@@ -1049,6 +1049,7 @@ func waitIDReports(t *testing.T, id string, n int) {
 // report an error until the window closes, and ValidationExhausted then fails
 // through its retries. RecordInfraFailure reads the execution's start time,
 // publishes one INFRA_FAILURE and sets FAILED_FINAL, and the execution fails.
+// The INFRA_FAILURE opens the date's problem row.
 func TestScenarioInfraFailure(t *testing.T) {
 	const id = "infra-failure"
 	_, date := startDay(t)
@@ -1087,6 +1088,9 @@ func TestScenarioInfraFailure(t *testing.T) {
 		t.Fatalf("execution %s did not leave RecordInfraFailure", exec)
 	}
 	assertTriggerStatus(t, id, date, types.TriggerStatusFailedFinal)
+	if row := problemRow(t, id, date, infra); row == nil || row["ttl"] != nil {
+		t.Fatalf("%s problem row = %v, want one with no ttl", infra, row)
+	}
 	waitAlerts(t, id, alert{id, date, infra})
 	assertLaunches(t, id, 0)
 }

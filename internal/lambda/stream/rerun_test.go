@@ -338,7 +338,7 @@ func TestRerunRequest_Outcomes(t *testing.T) {
 		{name: "third manual", reason: "manual", reruns: []string{"data-drift", "manual", "manual"}, tweak: budgets(1, 2),
 			wantEvents: rejected, wantJobs: []string{success}, wantReruns: 3, wantStatus: completed},
 		{name: "no trigger row", reason: "manual", trigger: noTrigger, job: fail,
-			wantEvents: []string{string(types.EventInfraFailure)}, wantJobs: []string{fail}},
+			wantEvents: rejected, wantJobs: []string{fail}, wantMsg: "rerun rejected for p: no run to rerun for " + date},
 		{name: "fail, no sensor", reason: "manual", job: fail, noSensor: true,
 			wantStarts: 1, wantEvents: accepted, wantJobs: []string{fail, types.JobEventRerunAccepted}, wantReruns: 1, wantStatus: running},
 		{name: "infra-trigger-exhausted", reason: "manual", trigger: types.TriggerStatusFailedFinal, job: types.JobEventInfraTriggerExhausted, updatedAt: stale, wantStarts: 1, wantEvents: accepted,
