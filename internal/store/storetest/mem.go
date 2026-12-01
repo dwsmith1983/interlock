@@ -317,17 +317,23 @@ func (m *Mem) query(_ context.Context, in *dynamodb.QueryInput) (*dynamodb.Query
 	return out, nil
 }
 
-// scan supports no filter or "SK = :sk" (store.ScanConfigs).
+// scan supports no filter, "SK = :sk" (store.ScanConfigs) or
+// "begins_with(SK, :prefix)" (store.ScanProblems).
 func (m *Mem) scan(_ context.Context, in *dynamodb.ScanInput) (*dynamodb.ScanOutput, error) {
-	sk := ""
-	if in.FilterExpression != nil {
-		if *in.FilterExpression != "SK = :sk" {
-			return nil, unsupported("Scan", "FilterExpression", in.FilterExpression)
-		}
-		sk = str(in.ExpressionAttributeValues[":sk"])
+	keep := func(string) bool { return true }
+	switch deref(in.FilterExpression) {
+	case "":
+	case "SK = :sk":
+		want := str(in.ExpressionAttributeValues[":sk"])
+		keep = func(sk string) bool { return sk == want }
+	case "begins_with(SK, :prefix)":
+		prefix := str(in.ExpressionAttributeValues[":prefix"])
+		keep = func(sk string) bool { return strings.HasPrefix(sk, prefix) }
+	default:
+		return nil, unsupported("Scan", "FilterExpression", in.FilterExpression)
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	items := m.sorted(*in.TableName, func(it map[string]ddbtypes.AttributeValue) bool { return sk == "" || str(it["SK"]) == sk })
+	items := m.sorted(*in.TableName, func(it map[string]ddbtypes.AttributeValue) bool { return keep(str(it["SK"])) })
 	return &dynamodb.ScanOutput{Items: items, Count: int32(len(items))}, nil
 }

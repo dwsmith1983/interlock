@@ -8,12 +8,29 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/service/eventbridge"
 	ebTypes "github.com/aws/aws-sdk-go-v2/service/eventbridge/types"
+
+	"github.com/dwsmith1983/interlock/internal/store"
 	"github.com/dwsmith1983/interlock/pkg/types"
 )
 
+// repeatingTypes are the events that stay open as a problem row until their
+// problem clears, for the level's reminders.
+var repeatingTypes = map[string]bool{
+	string(types.EventManualRerunRequired):     true,
+	string(types.EventScheduleMissed):          true,
+	string(types.EventIrregularScheduleMissed): true,
+	string(types.EventSensorDeadlineExpired):   true,
+	string(types.EventRetryExhausted):          true,
+	string(types.EventValidationExhausted):     true,
+	string(types.EventSLABreach):               true,
+	string(types.EventRelativeSLABreach):       true,
+}
+
 // PublishEvent sends an event to EventBridge. It is safe to call when
 // EventBridge is nil or EventBusName is empty (returns nil with no action).
-// With d.Mapping set the event carries the pipeline's criticality.
+// With d.Mapping set the event carries the pipeline's criticality, and a
+// repeating event for a pipeline and date whose level reminds first opens its
+// problem row (openProblem).
 func PublishEvent(ctx context.Context, d *Deps, eventType, pipelineID, schedule, date, message string, detail ...map[string]interface{}) error {
 	if d.EventBridge == nil || d.EventBusName == "" {
 		return nil
@@ -26,13 +43,17 @@ func PublishEvent(ctx context.Context, d *Deps, eventType, pipelineID, schedule,
 		Message:    message,
 		Timestamp:  d.Now(),
 	}
-	if d.Mapping != nil {
-		evt.Criticality = criticality(ctx, d, pipelineID)
-	}
-	evt.Summary, evt.ProblemKey = eventSummary(evt.Criticality, eventType, pipelineID, date)
 	if len(detail) > 0 && detail[0] != nil {
 		evt.Detail = detail[0]
 	}
+	if d.Mapping != nil {
+		m := cachedMapping(ctx, d, pipelineID)
+		evt.Criticality = m.Criticality(pipelineID)
+		if repeatingTypes[eventType] && pipelineID != "" && date != "" && m.Reminds(evt.Criticality) {
+			openProblem(ctx, d, eventType, evt)
+		}
+	}
+	evt.Summary, evt.ProblemKey = eventSummary(evt.Criticality, eventType, pipelineID, date)
 	detailJSON, err := json.Marshal(evt)
 	if err != nil {
 		return fmt.Errorf("marshal event detail: %w", err)
@@ -54,28 +75,49 @@ func PublishEvent(ctx context.Context, d *Deps, eventType, pipelineID, schedule,
 	if err != nil {
 		return fmt.Errorf("publish %s event: %w", eventType, err)
 	}
-	if out.FailedEntryCount > 0 {
-		code, msg := "", ""
-		if len(out.Entries) > 0 && out.Entries[0].ErrorCode != nil {
-			code = *out.Entries[0].ErrorCode
-			if out.Entries[0].ErrorMessage != nil {
-				msg = *out.Entries[0].ErrorMessage
-			}
-		}
-		return fmt.Errorf("publish %s event: partial failure (code=%s, message=%s)", eventType, code, msg)
-	}
-	return nil
+	return partialFailure(eventType, out)
 }
 
-// criticality is the pipeline's level from the cached mapping row. A row that
-// cannot be read or decoded gives critical, so the event still pages.
-func criticality(ctx context.Context, d *Deps, pipelineID string) string {
+// partialFailure is the error for a PutEvents call whose entry was refused,
+// naming the first entry's error code and message, or nil.
+func partialFailure(eventType string, out *eventbridge.PutEventsOutput) error {
+	if out.FailedEntryCount == 0 {
+		return nil
+	}
+	code, msg := "", ""
+	if len(out.Entries) > 0 && out.Entries[0].ErrorCode != nil {
+		code = *out.Entries[0].ErrorCode
+		if out.Entries[0].ErrorMessage != nil {
+			msg = *out.Entries[0].ErrorMessage
+		}
+	}
+	return fmt.Errorf("publish %s event: partial failure (code=%s, message=%s)", eventType, code, msg)
+}
+
+// cachedMapping is the cached mapping row. A row that cannot be read or
+// decoded gives nil, which Criticality reads as critical and Reminds as
+// reminding, so the event still pages and its problem stays open.
+func cachedMapping(ctx context.Context, d *Deps, pipelineID string) *types.Mapping {
 	m, err := d.Mapping.Get(ctx)
 	if err != nil {
 		d.Logger.WarnContext(ctx, "mapping unavailable, event marked critical", "pipeline", pipelineID, "error", err)
-		return types.LevelCritical
+		return nil
 	}
-	return m.Criticality(pipelineID)
+	return m
+}
+
+// openProblem writes the event's problem row, copying a manual rerun's
+// completedAt. It is best effort: a failed write is logged and the event is
+// still published, since a lost reminder costs less than a lost first alert.
+func openProblem(ctx context.Context, d *Deps, eventType string, evt types.InterlockEvent) {
+	p := store.Problem{PipelineID: evt.PipelineID, Schedule: evt.ScheduleID, Date: evt.Date, Type: eventType}
+	if eventType == string(types.EventManualRerunRequired) {
+		p.CompletedAt, _ = evt.Detail["completedAt"].(string)
+	}
+	if err := d.Store.OpenProblem(ctx, p); err != nil {
+		d.Logger.WarnContext(ctx, "failed to open problem row, publishing anyway",
+			"pipeline", evt.PipelineID, "date", evt.Date, "type", eventType, "error", err)
+	}
 }
 
 // eventSummary is the one-line text an SNS target sends, and the key that

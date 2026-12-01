@@ -328,8 +328,9 @@ func TestScenarioSLAMet(t *testing.T) {
 
 // Cron is the start-by time for each RUN# date (08:00 here), never a start.
 // "start-by-on-time" is ready at 07:00, so the watchdog stays quiet. For
-// "start-by-late", ready at 10:00, the 08:05 pass publishes one SCHEDULE_MISSED,
-// the 09:00 pass none, and the sensor still launches the job once.
+// "start-by-late", ready at 10:00, the 08:05 pass publishes one SCHEDULE_MISSED
+// and opens its problem row, which has no ttl; the 09:00 pass publishes none,
+// and the sensor still launches the job once.
 func TestScenarioStartBy(t *testing.T) {
 	const onTimeID, lateID, cronSchedule = "start-by-on-time", "start-by-late", "cron"
 	start, date := startDay(t)
@@ -362,6 +363,9 @@ func TestScenarioStartBy(t *testing.T) {
 	advanceTo(t, at(8, 5))
 	invokeWatchdog(t)
 	waitEvents(t, lateID, date, map[string]int{missed: 1})
+	if row := problemRow(t, lateID, date, missed); row == nil || row["ttl"] != nil {
+		t.Fatalf("%s problem row = %v, want one with no ttl", missed, row)
+	}
 	advanceTo(t, at(9, 0))
 	invokeWatchdog(t)
 
@@ -373,6 +377,9 @@ func TestScenarioStartBy(t *testing.T) {
 	waitAlerts(t, lateID, alert{lateID, date, missed}, alert{lateID, date, jc})
 	assertLaunches(t, onTimeID, 1)
 	assertLaunches(t, lateID, 1)
+	if row := problemRow(t, onTimeID, date, missed); row != nil {
+		t.Errorf("%s has a %s problem row: %v", onTimeID, missed, row)
+	}
 }
 
 // A rejected launch is a Trigger task error: the 400 is permanent for that

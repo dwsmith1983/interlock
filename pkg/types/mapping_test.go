@@ -54,9 +54,24 @@ func TestMapping_Criticality(t *testing.T) {
 	assert.Equal(t, types.LevelCritical, m.Criticality("other"), "no entry is critical")
 	assert.Equal(t, types.LevelCritical, m.Criticality(""), "no pipeline is critical")
 
-	var row types.Mapping // the row Terraform writes: team and levels are ignored
+	var row types.Mapping // the row Terraform writes: team is ignored
 	require.NoError(t, json.Unmarshal([]byte(`{"pipelines":{"orders-daily":{"criticality":"high","team":true}},"levels":{"high":{"reminder":"30m"}}}`), &row))
 	assert.Equal(t, types.LevelHigh, row.Criticality("orders-daily"))
+}
+
+// TestMapping_Reminds: only a level whose reminder is exactly "none" stops
+// reminders; a nil mapping, a missing entry and any other value remind.
+func TestMapping_Reminds(t *testing.T) {
+	var nilMapping *types.Mapping
+	assert.True(t, nilMapping.Reminds(types.LevelNonCritical), "nil mapping")
+	assert.True(t, (&types.Mapping{}).Reminds(types.LevelNonCritical), "no levels")
+
+	var row types.Mapping
+	require.NoError(t, json.Unmarshal([]byte(`{"levels":{"critical":{"reminder":"10m"},"low":{"reminder":""},"non-critical":{"reminder":"none"}}}`), &row))
+	assert.True(t, row.Reminds(types.LevelCritical), "interval")
+	assert.True(t, row.Reminds(types.LevelLow), "empty reminder")
+	assert.True(t, row.Reminds("urgent"), "missing level")
+	assert.False(t, row.Reminds(types.LevelNonCritical), "none")
 }
 
 func TestPipelineConfig_DeepCopyCalendarsAndSkip(t *testing.T) {

@@ -47,6 +47,10 @@ func RerunRequestSK(schedule, date string) string {
 // or YYYY-MM-DDThh for an hourly run, the same forms as the execution date.
 func RunSK(runKey string) string { return "RUN#" + runKey }
 
+// ProblemSK returns the sort key for an open problem: one event type on one
+// run date.
+func ProblemSK(date, eventType string) string { return "PROBLEM#" + date + "#" + eventType }
+
 // DryRunSK returns the sort key for a dry-run marker.
 func DryRunSK(schedule, date string) string {
 	return "DRY_RUN#" + schedule + "#" + date

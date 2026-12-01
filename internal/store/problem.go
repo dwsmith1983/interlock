@@ -1,0 +1,111 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/feature/dynamodb/attributevalue"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
+	ddbtypes "github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
+
+	"github.com/dwsmith1983/interlock/pkg/types"
+)
+
+const problemPrefix = "PROBLEM#"
+
+// Problem is one open problem: an event of Type for a pipeline's run date that
+// has not cleared. FirstSeen and LastSent are RFC3339 UTC; CompletedAt is the
+// trigger row's completion a MANUAL_RERUN_REQUIRED was raised for.
+type Problem struct {
+	PipelineID, Schedule, Date, Type, FirstSeen, LastSent, CompletedAt string
+	Count                                                              int
+}
+
+// problemRow is a PROBLEM# row in the control table. It has no ttl: the row
+// stays until its problem clears.
+type problemRow struct {
+	PK          string `dynamodbav:"PK"`
+	SK          string `dynamodbav:"SK"`
+	Schedule    string `dynamodbav:"schedule"`
+	FirstSeen   string `dynamodbav:"firstSeen"`
+	LastSent    string `dynamodbav:"lastSent"`
+	Count       int    `dynamodbav:"count"`
+	CompletedAt string `dynamodbav:"completedAt,omitempty"`
+}
+
+// OpenProblem writes p's row unless one exists, which is kept as it is. A row
+// raised for another completion than p.CompletedAt (when set) is replaced, as
+// a new problem. The row's firstSeen and lastSent are the store's clock and its
+// count is 1; p's own FirstSeen, LastSent and Count are not used.
+func (s *Store) OpenProblem(ctx context.Context, p Problem) error {
+	now := s.now().UTC().Format(time.RFC3339)
+	item, err := attributevalue.MarshalMap(problemRow{
+		PK: types.PipelinePK(p.PipelineID), SK: types.ProblemSK(p.Date, p.Type), Schedule: p.Schedule,
+		FirstSeen: now, LastSent: now, Count: 1, CompletedAt: p.CompletedAt,
+	})
+	if err != nil {
+		return fmt.Errorf("marshal problem %q/%s/%s: %w", p.PipelineID, p.Date, p.Type, err)
+	}
+	in := &dynamodb.PutItemInput{TableName: &s.ControlTable, Item: item, ConditionExpression: aws.String("attribute_not_exists(PK)")}
+	if p.CompletedAt != "" {
+		in.ConditionExpression = aws.String("attribute_not_exists(PK) OR completedAt <> :c")
+		in.ExpressionAttributeValues = map[string]ddbtypes.AttributeValue{":c": &ddbtypes.AttributeValueMemberS{Value: p.CompletedAt}}
+	}
+	_, err = s.Client.PutItem(ctx, in)
+	var ccfe *ddbtypes.ConditionalCheckFailedException
+	if err != nil && !errors.As(err, &ccfe) {
+		return fmt.Errorf("open problem %q/%s/%s: %w", p.PipelineID, p.Date, p.Type, err)
+	}
+	return nil
+}
+
+// ScanProblems returns every PROBLEM# row in the control table.
+func (s *Store) ScanProblems(ctx context.Context) ([]Problem, error) {
+	var problems []Problem
+	err := ScanAll(ctx, s.Client, func(startKey map[string]ddbtypes.AttributeValue) *dynamodb.ScanInput {
+		return &dynamodb.ScanInput{
+			TableName:        &s.ControlTable,
+			FilterExpression: aws.String("begins_with(SK, :prefix)"),
+			ExpressionAttributeValues: map[string]ddbtypes.AttributeValue{
+				":prefix": &ddbtypes.AttributeValueMemberS{Value: problemPrefix},
+			},
+			ExclusiveStartKey: startKey,
+		}
+	}, func(items []map[string]ddbtypes.AttributeValue) error {
+		for _, item := range items {
+			var row problemRow
+			if err := attributevalue.UnmarshalMap(item, &row); err != nil {
+				return fmt.Errorf("unmarshal problem row: %w", err)
+			}
+			date, eventType, _ := strings.Cut(strings.TrimPrefix(row.SK, problemPrefix), "#")
+			problems = append(problems, Problem{
+				PipelineID: strings.TrimPrefix(row.PK, "PIPELINE#"), Schedule: row.Schedule, Date: date, Type: eventType,
+				FirstSeen: row.FirstSeen, LastSent: row.LastSent, CompletedAt: row.CompletedAt, Count: row.Count,
+			})
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("scan problems: %w", err)
+	}
+	return problems, nil
+}
+
+// DeleteProblem removes the problem row for a pipeline, date and event type.
+func (s *Store) DeleteProblem(ctx context.Context, pipelineID, date, eventType string) error {
+	_, err := s.Client.DeleteItem(ctx, &dynamodb.DeleteItemInput{
+		TableName: &s.ControlTable,
+		Key: map[string]ddbtypes.AttributeValue{
+			"PK": &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK(pipelineID)},
+			"SK": &ddbtypes.AttributeValueMemberS{Value: types.ProblemSK(date, eventType)},
+		},
+	})
+	if err != nil {
+		return fmt.Errorf("delete problem %q/%s/%s: %w", pipelineID, date, eventType, err)
+	}
+	return nil
+}
