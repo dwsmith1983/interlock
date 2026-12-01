@@ -1,8 +1,8 @@
 // Package watchdog implements the periodic health-check Lambda handler.
 // It detects stale triggers, missed cron and inclusion schedules, missed
 // sensor-triggered runs, missing post-run sensors and relative SLA breaches,
-// schedules SLA alerts, closes runs past their trigger cutoff, and reports
-// rejected pipeline configs.
+// schedules SLA alerts, closes runs past their trigger cutoff, reports
+// rejected pipeline configs and deletes problem rows that have cleared.
 package watchdog
 
 import (
@@ -30,6 +30,7 @@ func HandleWatchdog(ctx context.Context, d *lambda.Deps) error {
 		{"post-run-sensors", detectMissingPostRunSensors},
 		{"relative-sla-breaches", detectRelativeSLABreaches},
 		{"invalid-configs", reportInvalidConfigs},
+		{"reminders", sendReminders},
 	}
 
 	var errs []error

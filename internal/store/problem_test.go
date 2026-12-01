@@ -16,7 +16,8 @@ import (
 
 // TestOpenProblem: the first open writes the row from the store's clock with
 // count 1 and no ttl; a later open for the same completion keeps the row as it
-// is, one for another completion replaces it; a delete removes it.
+// is, one for another completion replaces it. A delete removes the row only while
+// its firstSeen is the one read, so a row replaced since then stays.
 func TestOpenProblem(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 11, 30, 9, 0, 0, 0, time.FixedZone("CET", 3600)) // 08:00 UTC
@@ -36,7 +37,7 @@ func TestOpenProblem(t *testing.T) {
 		t.Errorf("row = %v, want PK, SK, schedule, firstSeen, lastSent, count and completedAt, and no ttl", item)
 	}
 
-	reopen := func(completedAt, wantSeen string) {
+	reopen := func(completedAt, wantSeen string) store.Problem {
 		t.Helper()
 		now = now.Add(time.Hour)
 		p.CompletedAt = completedAt
@@ -49,15 +50,17 @@ func TestOpenProblem(t *testing.T) {
 		if err != nil || len(got) != 1 || got[0] != want {
 			t.Fatalf("after an open for %s = %+v, %v, want only %+v", completedAt, got, err, want)
 		}
+		return got[0]
 	}
-	reopen("2026-11-30T07:00:00Z", "2026-11-30T08:00:00Z") // same completion: kept
-	reopen("2026-11-30T08:30:00Z", "2026-11-30T10:00:00Z") // a rerun's completion: replaced
+	read := reopen("2026-11-30T07:00:00Z", "2026-11-30T08:00:00Z")    // same completion: kept
+	current := reopen("2026-11-30T08:30:00Z", "2026-11-30T10:00:00Z") // a rerun's completion: replaced
 
-	if err := s.DeleteProblem(ctx, "orders-daily", "2026-11-30", "MANUAL_RERUN_REQUIRED"); err != nil {
-		t.Fatal(err)
+	sk := "PROBLEM#2026-11-30#MANUAL_RERUN_REQUIRED"
+	if deleted, err := s.DeleteProblem(ctx, read); err != nil || deleted || mem.Get("control", "PIPELINE#orders-daily", sk) == nil {
+		t.Fatalf("DeleteProblem(row read before the replace) = %v, %v, want the row kept", deleted, err)
 	}
-	if item := mem.Get("control", "PIPELINE#orders-daily", "PROBLEM#2026-11-30#MANUAL_RERUN_REQUIRED"); item != nil {
-		t.Errorf("row still there after delete: %v", item)
+	if deleted, err := s.DeleteProblem(ctx, current); err != nil || !deleted || mem.Get("control", "PIPELINE#orders-daily", sk) != nil {
+		t.Errorf("DeleteProblem(current row) = %v, %v, want the row gone", deleted, err)
 	}
 }
 
@@ -114,9 +117,10 @@ func TestProblem_Errors(t *testing.T) {
 		},
 	})
 	_, scanErr := s.ScanProblems(ctx)
+	_, deleteErr := s.DeleteProblem(ctx, store.Problem{PipelineID: "a", Date: "2026-11-30", Type: "SLA_BREACH"})
 	for name, err := range map[string]error{
 		"open": s.OpenProblem(ctx, store.Problem{PipelineID: "a", Date: "2026-11-30", Type: "SLA_BREACH"}),
-		"scan": scanErr, "delete": s.DeleteProblem(ctx, "a", "2026-11-30", "SLA_BREACH"),
+		"scan": scanErr, "delete": deleteErr,
 	} {
 		if !errors.Is(err, throttled) {
 			t.Errorf("%s: err = %v, want it to wrap %v", name, err, throttled)

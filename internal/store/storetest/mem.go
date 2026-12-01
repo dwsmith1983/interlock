@@ -199,12 +199,13 @@ func (m *Mem) putItem(_ context.Context, in *dynamodb.PutItemInput) (*dynamodb.P
 }
 
 func (m *Mem) deleteItem(_ context.Context, in *dynamodb.DeleteItemInput) (*dynamodb.DeleteItemOutput, error) {
-	if in.ConditionExpression != nil {
-		return nil, unsupported("DeleteItem", "ConditionExpression", in.ConditionExpression)
-	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	delete(m.table(*in.TableName), key(in.Key))
+	t := m.table(*in.TableName)
+	if err := condition("DeleteItem", in.ConditionExpression, t[key(in.Key)], in.ExpressionAttributeNames, in.ExpressionAttributeValues); err != nil {
+		return nil, err
+	}
+	delete(t, key(in.Key))
 	return &dynamodb.DeleteItemOutput{}, nil
 }
 

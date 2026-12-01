@@ -24,7 +24,11 @@ var repeatingTypes = map[string]bool{
 	string(types.EventValidationExhausted):     true,
 	string(types.EventSLABreach):               true,
 	string(types.EventRelativeSLABreach):       true,
+	string(types.EventSFNTimeout):              true,
 }
+
+// IsRepeatingType reports whether eventType opens a problem row.
+func IsRepeatingType(eventType string) bool { return repeatingTypes[eventType] }
 
 // PublishEvent sends an event to EventBridge. It is safe to call when
 // EventBridge is nil or EventBusName is empty (returns nil with no action).

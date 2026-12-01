@@ -89,7 +89,7 @@ A dry-run pipeline reads the same config as a live one, but some of it does not 
 
 - **No cutoff.** `schedule.trigger.cutoff` is still required, but it is not applied: a trigger sensor processed after the cutoff can still record a would-trigger, and no `SENSOR_DEADLINE_EXPIRED` is published.
 - **No evaluation window.** The validation rules are evaluated once, on each trigger sensor write. A live pipeline re-evaluates every `schedule.evaluation.interval` until the window closes; a dry-run pipeline records nothing until a trigger sensor write finds the rules passing.
-- **No watchdog checks.** The watchdog skips dry-run pipelines in every check except stale triggers and invalid configs. So there are no SLA schedules (no `SLA_WARNING` or `SLA_BREACH`), no `SCHEDULE_MISSED` or `IRREGULAR_SCHEDULE_MISSED`, no reconciliation of missed triggers, no `POST_RUN_SENSOR_MISSING` and no `RELATIVE_SLA_WARNING` or `RELATIVE_SLA_BREACH`.
+- **No watchdog checks.** The watchdog skips dry-run pipelines in every check except stale triggers, invalid configs and open problems, which deletes the pipeline's open problem rows. So there are no SLA schedules (no `SLA_WARNING` or `SLA_BREACH`), no `SCHEDULE_MISSED` or `IRREGULAR_SCHEDULE_MISSED`, no reconciliation of missed triggers, no `POST_RUN_SENSOR_MISSING` and no `RELATIVE_SLA_WARNING` or `RELATIVE_SLA_BREACH`.
 - **No watch window.** Late data and drift are reported for as long as the date's marker exists (7 days), not for `postRun.watchWindow`.
 - **Nothing runs.** No trigger row, no Step Functions execution, no job and no rerun request.
 
