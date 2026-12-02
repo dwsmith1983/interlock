@@ -52,6 +52,8 @@ const (
 	// each later one for the same completion.
 	EventManualRerunRequired      EventDetailType = "MANUAL_RERUN_REQUIRED"
 	EventManualRerunStillRequired EventDetailType = "MANUAL_RERUN_STILL_REQUIRED"
+	// EventAlertReminder repeats an open problem at its level's interval.
+	EventAlertReminder EventDetailType = "ALERT_REMINDER"
 )
 
 // EventSource is the EventBridge source for all interlock events.

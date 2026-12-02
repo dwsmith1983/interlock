@@ -338,6 +338,10 @@ class AlertAllowlistTest(unittest.TestCase):
     def test_config_invalid_alerts(self) -> None:
         self.assertIn("CONFIG_INVALID", deploy.ALERT_DETAIL_TYPES)
 
+    def test_reminders_alert_and_page(self) -> None:
+        self.assertIn("ALERT_REMINDER", deploy.ALERT_DETAIL_TYPES)
+        self.assertIn("ALERT_REMINDER", deploy.SNS_DETAIL_TYPES)
+
 
 class CmdSmokeTest(unittest.TestCase):
     def _client(self) -> mock.MagicMock:

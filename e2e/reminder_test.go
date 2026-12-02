@@ -1,0 +1,60 @@
+//go:build e2e
+
+package e2e
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	sfntypes "github.com/aws/aws-sdk-go-v2/service/sfn/types"
+
+	"github.com/dwsmith1983/interlock/pkg/types"
+)
+
+// A critical cron pipeline (10m reminders) misses its 08:00 start-by: the 08:05
+// pass publishes SCHEDULE_MISSED, the 08:15:30 pass one ALERT_REMINDER (Slack
+// and the critical SNS topic, with the problem's key), the 08:20:30 pass
+// nothing. Once the run started a pass deletes the row, and 08:30:30 sends nothing.
+func TestScenarioReminders(t *testing.T) {
+	const id = "reminder-critical"
+	start, date := startDay(t)
+	putMapping(t, types.Mapping{Pipelines: map[string]types.PipelineLevel{id: {Criticality: types.LevelCritical}},
+		Levels: map[string]types.LevelConfig{types.LevelCritical: {Reminder: "10m"}}})
+	t.Cleanup(func() { putMapping(t, types.Mapping{}) })
+	cfg := scenarioConfig(id)
+	cfg.Schedule.Cron = "0 8 * * *"
+	putConfig(t, cfg)
+	putRunDate(t, id, date)
+	missed, reminder := string(types.EventScheduleMissed), string(types.EventAlertReminder)
+	pass := func(minute, second int) { // seconds give the ticking mock clock slack both ways
+		t.Helper()
+		advanceTo(t, time.Date(start.Year(), start.Month(), start.Day(), 8, minute, second, 0, time.UTC))
+		invokeWatchdog(t)
+	}
+
+	pass(5, 0)
+	waitEvents(t, id, date, map[string]int{missed: 1})
+	pass(15, 30)
+	waitEvents(t, id, date, map[string]int{missed: 1, reminder: 1}, []string{missed, reminder})
+	assertDetails(t, id, reminder, map[string]any{"problemType": missed, "openFor": "10m", "reminder": float64(1)})
+	pass(20, 30)
+	waitEvents(t, id, date, map[string]int{missed: 1, reminder: 1})
+
+	writeReady(t, id, date)
+	runID := waitLaunch(t, id, 1)
+	reportJobOn(t, "cron", id, date, runID, types.JobEventSuccess)
+	waitFor(t, settleTimeout, id+" execution to succeed", func() bool {
+		return executionStatus(t, runID) == sfntypes.ExecutionStatusSucceeded
+	})
+	invokeWatchdog(t)
+	if row := problemRow(t, id, date, missed); row != nil {
+		t.Fatalf("%s problem row = %v after the run started, want it deleted", missed, row)
+	}
+	pass(30, 30)
+	jt, vp, jc := string(types.EventJobTriggered), string(types.EventValidationPassed), string(types.EventJobCompleted)
+	waitEvents(t, id, date, map[string]int{missed: 1, reminder: 1, jt: 2, vp: 1, jc: 1})
+	waitAlerts(t, id, alert{id, date, missed}, alert{id, date, reminder}, alert{id, date, jc})
+	missedSummary := snsSummary(types.LevelCritical, id, missed, date)
+	waitSNS(t, types.LevelCritical, id, missedSummary, strings.Replace(missedSummary, " key=", " (open 10m, reminder 1) key=", 1))
+}

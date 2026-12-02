@@ -148,6 +148,7 @@ ALERT_DETAIL_TYPES = [
     "DRY_RUN_RETRY_EXHAUSTED",
     "CONFIG_INVALID",
     "MANUAL_RERUN_REQUIRED",
+    "ALERT_REMINDER",
 ]
 
 # e2e only: the per-level SNS routing of deploy/terraform/eventbridge.tf, for
@@ -172,6 +173,7 @@ SNS_DETAIL_TYPES = [
     "MANUAL_RERUN_REQUIRED",
     "CONFIG_INVALID",
     "WATCHDOG_DEGRADED",
+    "ALERT_REMINDER",
 ]
 
 

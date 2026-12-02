@@ -239,7 +239,7 @@ func TestScenarioSLAMet(t *testing.T) {
 	const metID, sameDayID, noRowID = "sla-met", "sla-same-day", "sla-no-row"
 	start, date := startDay(t)
 	putMapping(t, types.Mapping{Pipelines: map[string]types.PipelineLevel{sameDayID: {Criticality: types.LevelHigh}}})
-	t.Cleanup(func() { deleteControlRow(t, types.MappingPK, types.MappingSK) })
+	t.Cleanup(func() { putMapping(t, types.Mapping{}) })
 	at := func(day, hour int) time.Time {
 		return time.Date(start.Year(), start.Month(), start.Day()+day, hour, 0, 0, 0, time.UTC)
 	}

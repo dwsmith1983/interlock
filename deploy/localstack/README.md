@@ -88,7 +88,7 @@ expects Lambdas built with `EXTRA_TAGS=e2e bash deploy/localstack/build.sh`
 - routes problem events to SNS as Terraform's `alert_sns_topic_arns` rules
   do, for the levels `critical` and `high`: topics
   `local-interlock-alerts-{critical,high}`, rules
-  `local-interlock-sns-{critical,high}` on the bus (the 14 types in
+  `local-interlock-sns-{critical,high}` on the bus (the 15 types in
   `SNS_DETAIL_TYPES`, `detail.criticality` set to the level, the event's
   summary as the message), and a queue per topic,
   `local-interlock-sns-capture-{critical,high}`, subscribed to it alone with

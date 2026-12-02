@@ -3,6 +3,7 @@ package types
 import (
 	"encoding/json"
 	"fmt"
+	"time"
 )
 
 // Mapping is the operations-owned mapping row: shared skip calendars, each
@@ -81,4 +82,18 @@ func isLevel(level string) bool {
 // level and any other value give true, so a gap keeps the problem open.
 func (m *Mapping) Reminds(level string) bool {
 	return m == nil || m.Levels[level].Reminder != "none"
+}
+
+// ReminderInterval is the level's reminder ("<n>m" or "<n>h", which Terraform
+// validates) as a duration. A nil mapping, a missing level and a value that
+// does not parse, none included, give 0.
+func (m *Mapping) ReminderInterval(level string) time.Duration {
+	if m == nil {
+		return 0
+	}
+	d, err := time.ParseDuration(m.Levels[level].Reminder)
+	if err != nil || d < 0 {
+		return 0
+	}
+	return d
 }

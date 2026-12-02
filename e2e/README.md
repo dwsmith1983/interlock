@@ -188,6 +188,11 @@ code path first and assert the exact values it produces.
   orchestrator and watchdog), an unknown calendar, and the sla-monitor's
   calendar check. Unit tests cover the invalidation, the TTL, the unknown
   calendar and the sla-monitor check.
+- Part of reminders. The harness writes all four levels (`24h`, non-critical
+  `none`), as Terraform does; `TestScenarioReminders` sets `critical` to `10m`
+  and checks one reminder (events, alerts and critical SNS queues), none 5
+  minutes later and none after the run starts. Not run: `rerun in progress`,
+  other types and levels, the grace and failures. Unit tests cover these.
 - Slack delivery. The dispatcher's queue mapping is off in e2e.
 - Part of SNS routing. The e2e deploy has topics for `critical` and `high`,
   each delivering raw to its own queue,

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/service/eventbridge"
@@ -58,7 +59,7 @@ func PublishEvent(ctx context.Context, d *Deps, eventType, pipelineID, schedule,
 			openProblem(ctx, d, eventType, evt)
 		}
 	}
-	evt.Summary, evt.ProblemKey = eventSummary(evt.Criticality, eventType, pipelineID, date)
+	evt.Summary, evt.ProblemKey = eventSummary(evt.Criticality, eventType, pipelineID, date, evt.Detail)
 	detailJSON, err := json.Marshal(evt)
 	if err != nil {
 		return fmt.Errorf("marshal event detail: %w", err)
@@ -127,21 +128,28 @@ func openProblem(ctx context.Context, d *Deps, eventType string, evt types.Inter
 
 // eventSummary is the one-line text an SNS target sends, and the key that
 // names one problem: pipeline, date and type. An event with no pipeline is
-// named interlock and, like one with no date, has no key.
-func eventSummary(level, eventType, pipelineID, date string) (summary, key string) {
+// named interlock and, like one with no date, has no key. An ALERT_REMINDER
+// names its problem's type and key, with a note such as "(open 40m, reminder
+// 4, rerun in progress)".
+func eventSummary(level, eventType, pipelineID, date string, detail map[string]interface{}) (summary, key string) {
 	name := pipelineID
 	if name == "" {
 		name = "interlock"
 		date = ""
 	}
-	parts := make([]string, 0, 5)
-	if level != "" {
-		parts = append(parts, strings.ToUpper(level))
+	note := ""
+	if eventType == string(types.EventAlertReminder) {
+		eventType, _ = detail["problemType"].(string)
+		note = fmt.Sprintf("(open %v, reminder %v", detail["openFor"], detail["reminder"])
+		if rerun, _ := detail["rerunInProgress"].(bool); rerun {
+			note += ", rerun in progress"
+		}
+		note += ")"
 	}
-	parts = append(parts, name, eventType)
+	parts := []string{strings.ToUpper(level), name, eventType, date, note}
 	if date != "" {
 		key = pipelineID + "#" + date + "#" + eventType
-		parts = append(parts, date, "key="+key)
+		parts = append(parts, "key="+key)
 	}
-	return strings.Join(parts, " "), key
+	return strings.Join(slices.DeleteFunc(parts, func(s string) bool { return s == "" }), " "), key
 }

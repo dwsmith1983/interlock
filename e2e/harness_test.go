@@ -175,6 +175,9 @@ func setup() error {
 			}
 		}
 	}
+	if _, err := ddb.PutItem(ctx, &dynamodb.PutItemInput{TableName: aws.String(controlTable), Item: mappingItem(types.Mapping{})}); err != nil {
+		return fmt.Errorf("put the mapping row: %w", err)
+	}
 	return nil
 }
 
@@ -372,19 +375,28 @@ func putConfig(t *testing.T, cfg types.PipelineConfig) {
 	})
 }
 
-// putMapping writes the mapping row the way store.GetMapping reads it: the
-// mapping as a JSON string attribute.
-func putMapping(t *testing.T, m types.Mapping) {
-	t.Helper()
-	data, err := json.Marshal(m)
-	if err != nil {
-		t.Fatalf("marshal mapping: %v", err)
+// mappingItem is the mapping row as store.GetMapping reads it. A mapping with no
+// levels gets all four, as Terraform writes them, with intervals no scenario
+// spans. Rows left open by earlier scenarios do remind after 24h of simulated
+// time and during the reminder scenario, which is harmless: every read filters
+// by pipeline.
+func mappingItem(m types.Mapping) map[string]ddbtypes.AttributeValue {
+	if m.Levels == nil {
+		m.Levels = map[string]types.LevelConfig{types.LevelCritical: {Reminder: "24h"}, types.LevelHigh: {Reminder: "24h"},
+			types.LevelLow: {Reminder: "24h"}, types.LevelNonCritical: {Reminder: "none"}}
 	}
-	putItem(t, map[string]ddbtypes.AttributeValue{
+	data, _ := json.Marshal(m) // maps of strings always marshal
+	return map[string]ddbtypes.AttributeValue{
 		"PK":      &ddbtypes.AttributeValueMemberS{Value: types.MappingPK},
 		"SK":      &ddbtypes.AttributeValueMemberS{Value: types.MappingSK},
 		"mapping": &ddbtypes.AttributeValueMemberS{Value: string(data)},
-	})
+	}
+}
+
+// putMapping writes the mapping row; a scenario puts back types.Mapping{} after.
+func putMapping(t *testing.T, m types.Mapping) {
+	t.Helper()
+	putItem(t, mappingItem(m))
 }
 
 // deleteControlRow deletes one control table row; it reports a failure with
