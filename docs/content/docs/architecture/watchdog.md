@@ -15,7 +15,7 @@ The watchdog is one of six Lambda functions in the Interlock framework. It runs 
 7. **Missing post-run sensors** -- a pipeline completed but the expected post-run sensor never arrived
 8. **Relative SLA** -- a pipeline with `maxDuration` SLA whose run has not finished: `RELATIVE_SLA_WARNING` once at first sensor arrival + `maxDuration` - `expectedDuration` (75% of `maxDuration` without `expectedDuration`), then `RELATIVE_SLA_BREACH` once at arrival + `maxDuration`. Run dates with a first sensor arrival, daily and hourly, are checked from 8 days before to 2 days after today (UTC). Nothing is sent once a breach time is more than 24 hours past, so an alert the watchdog could not send by then (an outage, say) is lost. For a run the watchdog started itself, the arrival is the time it started it. A calendar-excluded run date gets neither alert
 9. **Invalid configs** -- a pipeline's `CONFIG` row was rejected (malformed or failing validation), so that pipeline is skipped while the others run; reported as `CONFIG_INVALID` once per broken config version and day
-10. **Open problems** -- a `PROBLEM#` row whose problem has cleared is deleted (see [Clearing Open Problems](#clearing-open-problems)); no reminders are sent yet
+10. **Open problems** -- a `PROBLEM#` row whose problem has cleared is deleted (see [Clearing Open Problems](#clearing-open-problems)), and one still open is repeated as `ALERT_REMINDER` at its level's interval (see [Reminders](../../reference/alerting/#reminders))
 
 A dry-run pipeline is skipped by every check except stale triggers, invalid configs and open problems.
 
@@ -203,7 +203,7 @@ postRun:
 
 ## Clearing Open Problems
 
-The publisher opens a `PROBLEM#<date>#<type>` row for ten event types (see [Control Table](../aws/#control-table)). Each pass that finds such rows reloads the pipeline configs and the mapping row, so a pipeline created or a level raised since the last load counts, and then deletes the rows whose problem has cleared; it sends nothing. A row is deleted when its pipeline has no `CONFIG` row or is a dry run, its date is excluded by the pipeline's calendars, its pipeline's level has `reminder: none`, or its type is not one of the ten. Otherwise the date's trigger row (`TRIGGER#<schedule>#<date>`) decides:
+The publisher opens a `PROBLEM#<date>#<type>` row for ten event types (see [Control Table](../aws/#control-table)). Each pass that finds such rows reloads the pipeline configs and the mapping row, so a pipeline created or a level raised since the last load counts, and then deletes the rows whose problem has cleared and sends an `ALERT_REMINDER` for each other row whose level's interval has passed since its last send (see [Reminders](../../reference/alerting/#reminders)). A row is deleted when its pipeline has no `CONFIG` row or is a dry run, its date is excluded by the pipeline's calendars, its pipeline's level has `reminder: none`, or its type is not one of the ten. Otherwise the date's trigger row (`TRIGGER#<schedule>#<date>`) decides:
 
 | Type | Cleared when |
 |---|---|
@@ -215,14 +215,14 @@ The publisher opens a `PROBLEM#<date>#<type>` row for ten event types (see [Cont
 
 What keeps a row:
 
-- A pipeline whose `CONFIG` row exists but is rejected keeps all its rows until the config loads again, so a broken config push does not erase open problems. Only a missing `CONFIG` row clears them.
-- A trigger or job log read that fails logs a warning and keeps the row for the next pass.
-- A mapping row that does not decode rejects every config that names a calendar, which keeps those rows, and every level counts as reminding, so no row is deleted for its level. A mapping read that fails fails the config load, and with it the check.
+- A pipeline whose `CONFIG` row exists but is rejected keeps all its rows until the config loads again, and they still remind, so a broken config push does not erase or silence open problems. Only a missing `CONFIG` row clears them.
+- A trigger read that fails logs a warning and keeps the row, with no reminder that pass. A job log read that fails (for an SLA breach with no trigger row) logs a warning and keeps the row, which still reminds when due.
+- A mapping row that does not decode rejects every config that names a calendar, which keeps those rows, and every level counts as reminding, so no row is deleted for its level and every row reminds on every pass. A mapping read that fails fails the config load or the mapping load, and with it the check: that pass deletes and sends nothing.
 - A row opened again after the pass read it (a `MANUAL_RERUN_REQUIRED` for a newer completion, say) has another `firstSeen`, and the delete leaves it.
 
-Otherwise a row stays open until its problem clears. One whose problem cannot clear on its own, for example after an operator deletes the trigger row or the pipeline's schedule changes, stays open; the reminders breaker, coming with reminders, stops reminding about it. A clear caused by setting the level's reminder to `none`, a calendar coming to exclude the date, switching the pipeline to dry run or dropping an inclusion date is permanent: undoing the change does not bring the row back.
+Otherwise a row stays open until its problem clears. One whose problem cannot clear on its own, for example after an operator deletes the trigger row or the pipeline's schedule changes, stays open and keeps reminding; nothing stops those reminders yet. A clear caused by setting the level's reminder to `none`, a calendar coming to exclude the date, switching the pipeline to dry run or dropping an inclusion date is permanent: undoing the change does not bring the row back.
 
-A failed scan of the control table, config load or delete fails the check, and the watchdog publishes `WATCHDOG_DEGRADED`. The rows after a failed delete are still checked.
+A failed scan of the control table, config or mapping load, delete or reminder publish fails the check, and the watchdog publishes `WATCHDOG_DEGRADED`. The rows after a failed delete or publish are still checked.
 
 ## Deployment
 

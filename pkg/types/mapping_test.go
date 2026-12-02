@@ -3,6 +3,7 @@ package types_test
 import (
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -72,6 +73,17 @@ func TestMapping_Reminds(t *testing.T) {
 	assert.True(t, row.Reminds(types.LevelLow), "empty reminder")
 	assert.True(t, row.Reminds("urgent"), "missing level")
 	assert.False(t, row.Reminds(types.LevelNonCritical), "none")
+}
+
+// TestMapping_ReminderInterval: "<n>m" and "<n>h" parse; none, an empty or
+// unparsed value, a missing level and a nil mapping give 0.
+func TestMapping_ReminderInterval(t *testing.T) {
+	assert.Zero(t, (*types.Mapping)(nil).ReminderInterval(types.LevelCritical), "nil mapping")
+	row := types.Mapping{Levels: map[string]types.LevelConfig{"critical": {Reminder: "10m"}, "high": {Reminder: "2h"},
+		"low": {Reminder: ""}, "non-critical": {Reminder: "none"}, "bad": {Reminder: "5x"}}}
+	for level, want := range map[string]time.Duration{"critical": 10 * time.Minute, "high": 2 * time.Hour, "low": 0, "non-critical": 0, "bad": 0, "urgent": 0} {
+		assert.Equal(t, want, row.ReminderInterval(level), level)
+	}
 }
 
 func TestPipelineConfig_DeepCopyCalendarsAndSkip(t *testing.T) {

@@ -44,10 +44,10 @@ func TestScenarioSharedCalendar(t *testing.T) {
 		putConfig(t, cfg)
 		putRunDate(t, id, date)
 	}
-	t.Cleanup(func() { // configs naming a calendar first, so no load sees them without the row
+	t.Cleanup(func() { // configs naming a calendar first, so no load sees them without it
 		deleteControlRow(t, types.PipelinePK(followerID), types.ConfigSK)
 		deleteControlRow(t, types.PipelinePK(otherID), types.ConfigSK)
-		deleteControlRow(t, types.MappingPK, types.MappingSK)
+		putMapping(t, types.Mapping{})
 	})
 
 	writeReady(t, followerID, date)

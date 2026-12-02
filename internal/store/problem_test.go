@@ -106,6 +106,34 @@ func TestScanProblems(t *testing.T) {
 	}
 }
 
+// TestMarkReminderSent: a mark sets lastSent and the read count plus one while
+// firstSeen is the one read; a row opened at another time, or none, is left alone.
+func TestMarkReminderSent(t *testing.T) {
+	ctx := context.Background()
+	fake, _ := storetest.NewMem()
+	s := storetest.NewStore(fake)
+	s.Now = func() time.Time { return time.Date(2026, 11, 30, 8, 0, 0, 0, time.UTC) }
+	mark := func(p store.Problem, at time.Time, want bool) {
+		t.Helper()
+		if marked, err := s.MarkReminderSent(ctx, p, at); err != nil || marked != want {
+			t.Fatalf("MarkReminderSent(%+v) = %v, %v, want %v", p, marked, err, want)
+		}
+	}
+	p := store.Problem{PipelineID: "p", Schedule: "cron", Date: "2026-11-30", Type: "SCHEDULE_MISSED", FirstSeen: "2026-11-30T08:00:00Z", Count: 1}
+	mark(p, time.Now(), false) // no row: none is written
+	if err := s.OpenProblem(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	mark(p, time.Date(2026, 11, 30, 9, 10, 0, 0, time.FixedZone("CET", 3600)), true) // 08:10 UTC
+	mark(store.Problem{PipelineID: "p", Date: "2026-11-30", Type: "SCHEDULE_MISSED", FirstSeen: "2026-11-30T07:00:00Z"}, time.Now(), false)
+	got, err := s.ScanProblems(ctx)
+	want := store.Problem{PipelineID: "p", Schedule: "cron", Date: "2026-11-30", Type: "SCHEDULE_MISSED",
+		FirstSeen: "2026-11-30T08:00:00Z", LastSent: "2026-11-30T08:10:00Z", Count: 2}
+	if err != nil || len(got) != 1 || got[0] != want {
+		t.Errorf("rows = %+v, %v, want only %+v", got, err, want)
+	}
+}
+
 // TestProblem_Errors: DynamoDB errors come back wrapped.
 func TestProblem_Errors(t *testing.T) {
 	ctx, throttled := context.Background(), errors.New("throttled")
@@ -115,12 +143,16 @@ func TestProblem_Errors(t *testing.T) {
 		DeleteItemFn: func(context.Context, *dynamodb.DeleteItemInput) (*dynamodb.DeleteItemOutput, error) {
 			return nil, throttled
 		},
+		UpdateItemFn: func(context.Context, *dynamodb.UpdateItemInput) (*dynamodb.UpdateItemOutput, error) {
+			return nil, throttled
+		},
 	})
 	_, scanErr := s.ScanProblems(ctx)
 	_, deleteErr := s.DeleteProblem(ctx, store.Problem{PipelineID: "a", Date: "2026-11-30", Type: "SLA_BREACH"})
+	_, markErr := s.MarkReminderSent(ctx, store.Problem{PipelineID: "a", Date: "2026-11-30", Type: "SLA_BREACH"}, time.Now())
 	for name, err := range map[string]error{
 		"open": s.OpenProblem(ctx, store.Problem{PipelineID: "a", Date: "2026-11-30", Type: "SLA_BREACH"}),
-		"scan": scanErr, "delete": deleteErr,
+		"scan": scanErr, "delete": deleteErr, "mark": markErr,
 	} {
 		if !errors.Is(err, throttled) {
 			t.Errorf("%s: err = %v, want it to wrap %v", name, err, throttled)

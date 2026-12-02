@@ -201,7 +201,7 @@ func TestEventSummary(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			summary, key := eventSummary(tt.level, tt.eventType, tt.pipeline, tt.date)
+			summary, key := eventSummary(tt.level, tt.eventType, tt.pipeline, tt.date, nil)
 			if summary != tt.summary || key != tt.key {
 				t.Errorf("eventSummary = (%q, %q), want (%q, %q)", summary, key, tt.summary, tt.key)
 			}

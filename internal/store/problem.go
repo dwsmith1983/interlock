@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -102,11 +103,8 @@ func (s *Store) ScanProblems(ctx context.Context) ([]Problem, error) {
 // precision.
 func (s *Store) DeleteProblem(ctx context.Context, p Problem) (bool, error) {
 	_, err := s.Client.DeleteItem(ctx, &dynamodb.DeleteItemInput{
-		TableName: &s.ControlTable,
-		Key: map[string]ddbtypes.AttributeValue{
-			"PK": &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK(p.PipelineID)},
-			"SK": &ddbtypes.AttributeValueMemberS{Value: types.ProblemSK(p.Date, p.Type)},
-		},
+		TableName:                 &s.ControlTable,
+		Key:                       problemKey(p),
 		ConditionExpression:       aws.String("firstSeen = :f"),
 		ExpressionAttributeValues: map[string]ddbtypes.AttributeValue{":f": &ddbtypes.AttributeValueMemberS{Value: p.FirstSeen}},
 	})
@@ -118,4 +116,37 @@ func (s *Store) DeleteProblem(ctx context.Context, p Problem) (bool, error) {
 		return false, fmt.Errorf("delete problem %q/%s/%s: %w", p.PipelineID, p.Date, p.Type, err)
 	}
 	return true, nil
+}
+
+// MarkReminderSent records a reminder for p: lastSent becomes at and count
+// p.Count + 1, while the row's firstSeen is still p.FirstSeen. It reports
+// false for a row opened again since p was read, or gone.
+func (s *Store) MarkReminderSent(ctx context.Context, p Problem, at time.Time) (bool, error) {
+	_, err := s.Client.UpdateItem(ctx, &dynamodb.UpdateItemInput{
+		TableName:                &s.ControlTable,
+		Key:                      problemKey(p),
+		UpdateExpression:         aws.String("SET lastSent = :t, #count = :n"),
+		ConditionExpression:      aws.String("firstSeen = :f"),
+		ExpressionAttributeNames: map[string]string{"#count": "count"},
+		ExpressionAttributeValues: map[string]ddbtypes.AttributeValue{
+			":t": &ddbtypes.AttributeValueMemberS{Value: at.UTC().Format(time.RFC3339)},
+			":n": &ddbtypes.AttributeValueMemberN{Value: strconv.Itoa(p.Count + 1)},
+			":f": &ddbtypes.AttributeValueMemberS{Value: p.FirstSeen},
+		},
+	})
+	var ccfe *ddbtypes.ConditionalCheckFailedException
+	if errors.As(err, &ccfe) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("mark reminder sent %q/%s/%s: %w", p.PipelineID, p.Date, p.Type, err)
+	}
+	return true, nil
+}
+
+func problemKey(p Problem) map[string]ddbtypes.AttributeValue {
+	return map[string]ddbtypes.AttributeValue{
+		"PK": &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK(p.PipelineID)},
+		"SK": &ddbtypes.AttributeValueMemberS{Value: types.ProblemSK(p.Date, p.Type)},
+	}
 }

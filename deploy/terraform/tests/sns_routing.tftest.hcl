@@ -42,6 +42,7 @@ run "level_rules_send_problems_to_their_topics" {
       "JOB_FAILED", "INFRA_FAILURE", "SFN_TIMEOUT", "POST_RUN_FAILED", "RETRY_EXHAUSTED",
       "VALIDATION_EXHAUSTED", "SCHEDULE_MISSED", "IRREGULAR_SCHEDULE_MISSED", "SENSOR_DEADLINE_EXPIRED",
       "SLA_BREACH", "RELATIVE_SLA_BREACH", "MANUAL_RERUN_REQUIRED", "CONFIG_INVALID", "WATCHDOG_DEGRADED",
+      "ALERT_REMINDER",
     ]
     error_message = "The level rules must match exactly the problem types."
   }
