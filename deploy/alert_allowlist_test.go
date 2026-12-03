@@ -83,8 +83,8 @@ func TestAlertAllowlistMatchesTerraform(t *testing.T) {
 	}
 }
 
-// TestAlertRuleManualRerun: reminders and the first manual-rerun event of a
-// completion are sent to Slack; later ones for it are only recorded.
+// TestAlertRuleManualRerun: MANUAL_RERUN_REQUIRED and the reminders that
+// repeat it are sent to Slack.
 func TestAlertRuleManualRerun(t *testing.T) {
 	tfMatch := tfDetailTypes.FindStringSubmatch(alertRuleBlock.FindString(readFile(t, "terraform/eventbridge.tf")))
 	pyMatch := pyAlertTypes.FindStringSubmatch(readFile(t, "localstack/deploy.py"))
@@ -98,9 +98,8 @@ func TestAlertRuleManualRerun(t *testing.T) {
 		if !set["ALERT_REMINDER"] {
 			t.Errorf("%s: ALERT_REMINDER not listed", name)
 		}
-		if !set["MANUAL_RERUN_REQUIRED"] || set["MANUAL_RERUN_STILL_REQUIRED"] {
-			t.Errorf("%s: MANUAL_RERUN_REQUIRED listed %v, MANUAL_RERUN_STILL_REQUIRED listed %v; want true and false",
-				name, set["MANUAL_RERUN_REQUIRED"], set["MANUAL_RERUN_STILL_REQUIRED"])
+		if !set["MANUAL_RERUN_REQUIRED"] {
+			t.Errorf("%s: MANUAL_RERUN_REQUIRED not listed", name)
 		}
 	}
 }

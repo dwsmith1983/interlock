@@ -1,8 +1,10 @@
 package stream
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"reflect"
 	"slices"
 	"strings"
@@ -91,7 +93,7 @@ func markerCompletedAt(mem *storetest.Mem, reason string) string {
 	return strAttr(data.Value["completedAt"])
 }
 
-var evManual, evStill, evLate = string(types.EventManualRerunRequired), string(types.EventManualRerunStillRequired), string(types.EventLateDataArrival)
+var evManual, evLate = string(types.EventManualRerunRequired), string(types.EventLateDataArrival)
 
 var evExcluded = string(types.EventPipelineExcluded)
 
@@ -132,16 +134,16 @@ func TestManualRerunRequired_LateData(t *testing.T) {
 // TestManualRerunRequired_RequestRecheck: an automatic request handled past
 // the age publishes MANUAL_RERUN_REQUIRED from the request, with its time and
 // no sensor fields, and marks only its own reason; a second request for the
-// same completion publishes MANUAL_RERUN_STILL_REQUIRED, and so does a
-// late-data request after a late sensor write was alerted.
+// same completion publishes nothing, and neither does a late-data request
+// after a late sensor write was alerted.
 func TestManualRerunRequired_RequestRecheck(t *testing.T) {
 	for _, tt := range []struct{ reason, other string }{{"late-data", "data-drift"}, {"data-drift", "late-data"}} {
 		t.Run(tt.reason, func(t *testing.T) {
 			d, mem, eb := manualRerunWorld(t, httpJobConfig, types.JobEventSuccess)
 			handleRecords(t, d, rerunRequestRecord(tt.reason, "2026-03-11T12:30:00Z"), rerunRequestRecord(tt.reason, "2026-03-11T12:40:00Z"))
 
-			if got := publishedTypes(eb); !slices.Equal(got, []string{evManual, evStill}) {
-				t.Fatalf("events = %v, want [%s %s]", got, evManual, evStill)
+			if got := publishedTypes(eb); !slices.Equal(got, []string{evManual}) {
+				t.Fatalf("events = %v, want [%s]", got, evManual)
 			}
 			got := eb.events[0].Detail
 			if got["source"] != "rerun-request" || got["reason"] != tt.reason || got["requestedAt"] != "2026-03-11T12:30:00Z" ||
@@ -162,8 +164,8 @@ func TestManualRerunRequired_RequestRecheck(t *testing.T) {
 	t.Run("late-data request after a sensor alert", func(t *testing.T) {
 		d, _, eb := manualRerunWorld(t, httpJobConfig, types.JobEventSuccess)
 		handleRecords(t, d, lateRecord(nil), rerunRequestRecord("late-data", "2026-03-11T12:30:00Z"))
-		if got := publishedTypes(eb); !slices.Equal(got, []string{evLate, evManual, evStill}) {
-			t.Errorf("events = %v, want [%s %s %s]", got, evLate, evManual, evStill)
+		if got := publishedTypes(eb); !slices.Equal(got, []string{evLate, evManual}) {
+			t.Errorf("events = %v, want [%s %s]", got, evLate, evManual)
 		}
 	})
 	t.Run("outcome read fails", func(t *testing.T) {
@@ -186,19 +188,25 @@ func TestManualRerunRequired_RequestRecheck(t *testing.T) {
 }
 
 // TestManualRerunRequired_AlertsOncePerCompletion: a second arrival for the
-// same completion publishes MANUAL_RERUN_STILL_REQUIRED; once a later run
-// completes, the next arrival alerts again.
+// same completion publishes only LATE_DATA_ARRIVAL, logs that the rerun is
+// already required and keeps the marker; once a later run completes, the next
+// arrival alerts again.
 func TestManualRerunRequired_AlertsOncePerCompletion(t *testing.T) {
 	d, mem, eb := manualRerunWorld(t, httpJobConfig, types.JobEventSuccess)
+	logs := &bytes.Buffer{}
+	d.Logger = slog.New(slog.NewTextHandler(logs, nil))
 	handleRecords(t, d, lateRecord(nil), lateRecord(nil))
+	if got := strings.Count(logs.String(), `msg="manual rerun already required for this completion"`); got != 1 {
+		t.Errorf("already-required log lines = %d, want 1:\n%s", got, logs)
+	}
+	if got := markerCompletedAt(mem, "late-data"); got != "2026-03-10T12:00:00Z" {
+		t.Errorf("marker completedAt = %q, want the first run's", got)
+	}
 	mem.Put("control", completedRow(manualDate, "2026-03-10T12:30:00Z"))
 	handleRecords(t, d, lateRecord(nil))
 
-	if got, want := publishedTypes(eb), []string{evLate, evManual, evLate, evStill, evLate, evManual}; !slices.Equal(got, want) {
+	if got, want := publishedTypes(eb), []string{evLate, evManual, evLate, evLate, evManual}; !slices.Equal(got, want) {
 		t.Fatalf("events = %v, want %v", got, want)
-	}
-	if got := eb.events[3].Detail["completedAt"]; got != "2026-03-10T12:00:00Z" {
-		t.Errorf("still-required completedAt = %v, want the first run's", got)
 	}
 	if got := markerCompletedAt(mem, "late-data"); got != "2026-03-10T12:30:00Z" {
 		t.Errorf("marker completedAt = %q, want the later run's", got)

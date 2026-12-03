@@ -661,10 +661,10 @@ func TestLateData_MaxAutoRerunAge(t *testing.T) {
 // its drift rerun budget (default 2) spent, each late trigger-sensor write
 // publishes LATE_DATA_ARRIVAL and asks for a manual rerun, blocked by
 // job.maxDriftReruns with the count, the budget and the write, without the
-// window or the age: MANUAL_RERUN_REQUIRED the first time,
-// MANUAL_RERUN_STILL_REQUIRED after. No late-data request is written and no
-// RERUN_REJECTED published. The joblog keeps only the run's row, so the
-// lookup of the date's outcome does not grow with late writes.
+// window or the age: MANUAL_RERUN_REQUIRED the first time, nothing more
+// after. No late-data request is written and no RERUN_REJECTED published. The
+// joblog keeps only the run's row, so the lookup of the date's outcome does
+// not grow with late writes.
 func TestLateData_RepeatedWritesAddNoJobRows(t *testing.T) {
 	const date = "2026-03-10"
 	now := mustTime(t, "2026-03-10T13:00:00Z")
@@ -679,7 +679,7 @@ func TestLateData_RepeatedWritesAddNoJobRows(t *testing.T) {
 		now = now.Add(20 * time.Minute)
 	}
 
-	if want := []string{evLate, evManual, evLate, evStill, evLate, evStill}; !slices.Equal(publishedTypes(eb), want) {
+	if want := []string{evLate, evManual, evLate, evLate}; !slices.Equal(publishedTypes(eb), want) {
 		t.Fatalf("events = %v, want %v", publishedTypes(eb), want)
 	}
 	if want := "manual rerun required for p: late-data, drift rerun limit reached (2/2)"; eb.events[1].Message != want {

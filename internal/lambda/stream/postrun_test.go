@@ -207,11 +207,11 @@ func assertDriftDetail(t *testing.T, got map[string]interface{}, blockedBy, fiel
 // job.maxAutoRerunAge 24h, drift 25h after completedAt publishes
 // MANUAL_RERUN_REQUIRED with the drift and its baseline, not POST_RUN_DRIFT,
 // and writes no data-drift request, so a pending manual request is left as it
-// was; a second drifted write publishes MANUAL_RERUN_STILL_REQUIRED. A failed
-// run or an excluded date publishes nothing, and a failed job log read
-// returns the error for the stream to retry. A baseline entry over 32 KB is
-// left out of the event and flagged. Inside the age POST_RUN_DRIFT is
-// published and the request is written.
+// was; a second drifted write publishes nothing. A failed run or an excluded
+// date publishes nothing, and a failed job log read returns the error for the
+// stream to retry. A baseline entry over 32 KB is left out of the event and
+// flagged. Inside the age POST_RUN_DRIFT is published and the request is
+// written.
 func TestPostRunSensor_MaxAutoRerunAge(t *testing.T) {
 	const date = "2026-03-10"
 	pk := types.PipelinePK("p")
@@ -235,7 +235,7 @@ func TestPostRunSensor_MaxAutoRerunAge(t *testing.T) {
 		wantReason string // the request row's reason; empty means none
 	}{
 		{name: "past the age", now: past, wantEvents: []string{evManual}},
-		{name: "past the age, second write", now: past, writes: 2, wantEvents: []string{evManual, evStill}},
+		{name: "past the age, second write", now: past, writes: 2, wantEvents: []string{evManual}},
 		{name: "past the age, manual request pending", now: past, manualRow: true, wantEvents: []string{evManual}, wantReason: "manual"},
 		{name: "past the age, excluded date", now: past, excluded: true},
 		{name: "past the age, job failed", now: past, jobEvent: types.JobEventFail},
@@ -296,7 +296,7 @@ func TestPostRunSensor_MaxAutoRerunAge(t *testing.T) {
 				t.Errorf("StartExecution calls %d, events %v; want 0 and %v", sfnFake.calls, got, tt.wantEvents)
 			}
 			for _, e := range eb.events {
-				if e.Type == evManual || e.Type == evStill {
+				if e.Type == evManual {
 					assertDriftDetail(t, e.Detail, "job.maxAutoRerunAge", "count", tt.bigEntry)
 					if e.Detail["arrivedAt"] != past {
 						t.Errorf("detail arrivedAt = %v, want %s", e.Detail["arrivedAt"], past)
@@ -316,9 +316,9 @@ func TestPostRunSensor_MaxAutoRerunAge(t *testing.T) {
 
 // TestPostRunSensor_DriftBudget: drift inside the watch window with the
 // date's drift reruns at job.maxDriftReruns (default 2) publishes only
-// MANUAL_RERUN_REQUIRED (drift, baseline, count, budget), then STILL, and
-// writes no request. Under the budget, and for an excluded date (not
-// counted), drift is handled as before. A failed count fails the record.
+// MANUAL_RERUN_REQUIRED (drift, baseline, count, budget) once, and writes no
+// request. Under the budget, and for an excluded date (not counted), drift is
+// handled as before. A failed count fails the record.
 func TestPostRunSensor_DriftBudget(t *testing.T) {
 	const date = "2026-03-10"
 	drift, excluded := string(types.EventPostRunDrift), string(types.EventPipelineExcluded)
@@ -334,7 +334,7 @@ func TestPostRunSensor_DriftBudget(t *testing.T) {
 	}{
 		{name: "under the budget (guard)", reruns: []string{"data-drift"}, wantEvents: []string{drift}, wantRerun: true},
 		{name: "over a budget of 1", reruns: []string{"data-drift", "late-data"}, budget: new(1), wantEvents: []string{evManual}, wantCount: 2, wantBudget: 1},
-		{name: "spent, second write", reruns: []string{"late-data", "data-drift"}, writes: 2, wantEvents: []string{evManual, evStill}, wantCount: 2, wantBudget: 2},
+		{name: "spent, second write", reruns: []string{"late-data", "data-drift"}, writes: 2, wantEvents: []string{evManual}, wantCount: 2, wantBudget: 2},
 		{name: "budget 0", budget: new(int), wantEvents: []string{evManual}},
 		{name: "manual reruns not counted (guard)", reruns: []string{"manual", "manual"}, wantEvents: []string{drift}, wantRerun: true},
 		{name: "spent, excluded date", reruns: []string{"data-drift", "late-data"}, excluded: true, wantEvents: []string{drift, excluded}},
@@ -380,7 +380,7 @@ func TestPostRunSensor_DriftBudget(t *testing.T) {
 				t.Errorf("StartExecution calls %d, events %v; want 0 and %v", sfnFake.calls, got, tt.wantEvents)
 			}
 			for _, e := range eb.events {
-				if e.Type != evManual && e.Type != evStill {
+				if e.Type != evManual {
 					continue
 				}
 				assertDriftDetail(t, e.Detail, "job.maxDriftReruns", "count", false)
