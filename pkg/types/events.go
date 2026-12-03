@@ -52,6 +52,8 @@ const (
 	EventManualRerunRequired EventDetailType = "MANUAL_RERUN_REQUIRED"
 	// EventAlertReminder repeats an open problem at its level's interval.
 	EventAlertReminder EventDetailType = "ALERT_REMINDER"
+	// EventRemindersStopped is a breaker row stopping one problem's reminders.
+	EventRemindersStopped EventDetailType = "REMINDERS_STOPPED"
 )
 
 // EventSource is the EventBridge source for all interlock events.

@@ -210,16 +210,17 @@ func (m *Mem) deleteItem(_ context.Context, in *dynamodb.DeleteItemInput) (*dyna
 }
 
 var (
-	updateRE = regexp.MustCompile(`^SET ([^=]+ = :\w+(?:, [^=]+ = :\w+)*)(?: REMOVE ([#\w]+(?:, [#\w]+)*))?$`)
+	updateRE = regexp.MustCompile(`^(?:SET ([^=]+ = :\w+(?:, [^=]+ = :\w+)*))?(?: ?REMOVE ([#\w]+(?:, [#\w]+)*))?$`)
+	prefixRE = regexp.MustCompile(`^begins_with\(SK, (:\w+)\)$`)
 	queryRE  = regexp.MustCompile(`^PK = (:\w+)(?: AND begins_with\(SK, (:\w+)\)| AND SK BETWEEN (:\w+) AND (:\w+))?$`)
 )
 
-// updateItem supports "SET a = :x[, b = :y] [REMOVE c[, d]]", creating the
+// updateItem supports "[SET a = :x[, b = :y]] [REMOVE c[, d]]", creating the
 // item when it is absent, as DynamoDB does. A SET target may be one field of
 // an existing map attribute ("m.f"); deeper paths are unsupported.
 func (m *Mem) updateItem(_ context.Context, in *dynamodb.UpdateItemInput) (*dynamodb.UpdateItemOutput, error) {
 	match := updateRE.FindStringSubmatch(deref(in.UpdateExpression))
-	if match == nil {
+	if len(match) == 0 || match[0] == "" {
 		return nil, unsupported("UpdateItem", "UpdateExpression", in.UpdateExpression)
 	}
 	name := func(n string) string {
@@ -240,6 +241,9 @@ func (m *Mem) updateItem(_ context.Context, in *dynamodb.UpdateItemInput) (*dyna
 		next[k] = v
 	}
 	for _, assign := range strings.Split(match[1], ", ") {
+		if assign == "" {
+			break
+		}
 		attr, val, _ := strings.Cut(assign, " = ")
 		v, ok := in.ExpressionAttributeValues[val]
 		if !ok {
@@ -319,19 +323,26 @@ func (m *Mem) query(_ context.Context, in *dynamodb.QueryInput) (*dynamodb.Query
 }
 
 // scan supports no filter, "SK = :sk" (store.ScanConfigs) or
-// "begins_with(SK, :prefix)" (store.ScanProblems).
+// "begins_with(SK, :x)" clauses joined by OR (store.ScanProblems).
 func (m *Mem) scan(_ context.Context, in *dynamodb.ScanInput) (*dynamodb.ScanOutput, error) {
 	keep := func(string) bool { return true }
-	switch deref(in.FilterExpression) {
+	switch expr := deref(in.FilterExpression); expr {
 	case "":
 	case "SK = :sk":
 		want := str(in.ExpressionAttributeValues[":sk"])
 		keep = func(sk string) bool { return sk == want }
-	case "begins_with(SK, :prefix)":
-		prefix := str(in.ExpressionAttributeValues[":prefix"])
-		keep = func(sk string) bool { return strings.HasPrefix(sk, prefix) }
 	default:
-		return nil, unsupported("Scan", "FilterExpression", in.FilterExpression)
+		var prefixes []string
+		for _, clause := range strings.Split(expr, " OR ") {
+			match := prefixRE.FindStringSubmatch(clause)
+			if match == nil {
+				return nil, unsupported("Scan", "FilterExpression", in.FilterExpression)
+			}
+			prefixes = append(prefixes, str(in.ExpressionAttributeValues[match[1]]))
+		}
+		keep = func(sk string) bool {
+			return slices.ContainsFunc(prefixes, func(p string) bool { return strings.HasPrefix(sk, p) })
+		}
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()

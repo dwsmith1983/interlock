@@ -183,6 +183,7 @@ func TestPublishEvent_Criticality(t *testing.T) {
 func TestEventSummary(t *testing.T) {
 	tests := []struct {
 		name, level, eventType, pipeline, date string
+		detail                                 map[string]interface{}
 		summary, key                           string
 	}{
 		{name: "pipeline and date", level: "critical", eventType: "RETRY_EXHAUSTED", pipeline: "orders-daily", date: "2026-11-30",
@@ -198,10 +199,18 @@ func TestEventSummary(t *testing.T) {
 		{name: "non-critical", level: "non-critical", eventType: "SLA_BREACH", pipeline: "orders-daily", date: "2026-11-30",
 			summary: "NON-CRITICAL orders-daily SLA_BREACH 2026-11-30 key=orders-daily#2026-11-30#SLA_BREACH",
 			key:     "orders-daily#2026-11-30#SLA_BREACH"},
+		{name: "reminders stopped", level: "critical", eventType: "REMINDERS_STOPPED", pipeline: "p", date: "2026-11-30",
+			detail:  map[string]interface{}{"problemType": "SCHEDULE_MISSED", "by": "jsmith"},
+			summary: "CRITICAL p SCHEDULE_MISSED 2026-11-30 (reminders stopped by jsmith) key=p#2026-11-30#SCHEDULE_MISSED",
+			key:     "p#2026-11-30#SCHEDULE_MISSED"},
+		{name: "reminders stopped, no by", level: "high", eventType: "REMINDERS_STOPPED", pipeline: "p", date: "2026-11-30",
+			detail:  map[string]interface{}{"problemType": "SLA_BREACH"},
+			summary: "HIGH p SLA_BREACH 2026-11-30 (reminders stopped) key=p#2026-11-30#SLA_BREACH",
+			key:     "p#2026-11-30#SLA_BREACH"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			summary, key := eventSummary(tt.level, tt.eventType, tt.pipeline, tt.date, nil)
+			summary, key := eventSummary(tt.level, tt.eventType, tt.pipeline, tt.date, tt.detail)
 			if summary != tt.summary || key != tt.key {
 				t.Errorf("eventSummary = (%q, %q), want (%q, %q)", summary, key, tt.summary, tt.key)
 			}
