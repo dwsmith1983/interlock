@@ -40,13 +40,14 @@ type manualRerunInput struct {
 }
 
 // recordManualRerunRequired publishes MANUAL_RERUN_REQUIRED the first time an
-// automatic rerun of the date's completion tr is stopped for in.reason, and
-// MANUAL_RERUN_STILL_REQUIRED each later time. A date whose latest job outcome
-// is not a success, tr without a completion time, or a calendar-excluded date
-// (a manual rerun of it is refused) gets neither, and false is returned;
-// otherwise true, even when the publish failed. The marker
-// manual-rerun-alert-<reason>#<date> keeps the completion alerted for and is
-// written only after a REQUIRED publish succeeds. Failures are logged.
+// automatic rerun of the date's completion tr is stopped for in.reason. Each
+// later time is only logged, and the open problem row's reminders repeat the
+// alert. A date whose latest job outcome is not a success, tr without a
+// completion time, or a calendar-excluded date (a manual rerun of it is
+// refused) gets nothing, and false is returned; otherwise true, even when the
+// publish failed. The marker manual-rerun-alert-<reason>#<date> keeps the
+// completion alerted for and is written only after a publish succeeds.
+// Failures are logged.
 func recordManualRerunRequired(ctx context.Context, d *lambda.Deps, cfg *types.PipelineConfig, pipelineID, schedule, date string,
 	tr *types.ControlRecord, job *types.JobLogRecord, in manualRerunInput) bool {
 	if lambda.AutoRerunEnd(cfg, tr).IsZero() || job == nil || job.Event != types.JobEventSuccess || lambda.IsExcludedDate(cfg, date) {
@@ -58,21 +59,20 @@ func recordManualRerunRequired(ctx context.Context, d *lambda.Deps, cfg *types.P
 		d.Logger.WarnContext(ctx, "failed to read manual rerun alert marker, alerting as if absent",
 			"pipelineId", pipelineID, "date", date, "error", err)
 	}
-	eventType, state := types.EventManualRerunRequired, "required"
 	if marker != nil && marker["completedAt"] == tr.CompletedAt {
-		eventType, state = types.EventManualRerunStillRequired, "still required"
+		d.Logger.InfoContext(ctx, "manual rerun already required for this completion",
+			"pipelineId", pipelineID, "schedule", schedule, "date", date, "reason", in.reason,
+			"source", in.source, "blockedBy", in.blockedBy)
+		return true
 	}
 	cause := fmt.Sprintf(" after automatic reruns ended (%s)", in.blockedBy)
 	if in.blockedBy == blockedByDriftBudget {
 		cause = fmt.Sprintf(", drift rerun limit reached (%d/%d)", in.rerunCount, in.budget)
 	}
-	msg := fmt.Sprintf("manual rerun %s for %s: %s%s", state, pipelineID, in.reason, cause)
-	if err := lambda.PublishEvent(ctx, d, string(eventType), pipelineID, schedule, date, msg,
+	msg := fmt.Sprintf("manual rerun required for %s: %s%s", pipelineID, in.reason, cause)
+	if err := lambda.PublishEvent(ctx, d, string(types.EventManualRerunRequired), pipelineID, schedule, date, msg,
 		manualRerunDetail(d, cfg, pipelineID, schedule, date, tr, job, in)); err != nil {
-		d.Logger.WarnContext(ctx, "failed to publish event", "type", eventType, "error", err)
-		return true
-	}
-	if eventType != types.EventManualRerunRequired {
+		d.Logger.WarnContext(ctx, "failed to publish event", "type", types.EventManualRerunRequired, "error", err)
 		return true
 	}
 	if err := d.Store.WriteSensor(ctx, pipelineID, markerKey, map[string]interface{}{
@@ -132,8 +132,8 @@ func manualRerunDetail(d *lambda.Deps, cfg *types.PipelineConfig, pipelineID, sc
 // requireManualRerunOnRequest records a manual rerun for an automatic
 // request (in, with its reason and blockedBy set) that was skipped because
 // automatic reruns ended or the drift rerun budget is spent, reading the
-// date's latest job outcome for it. It reports whether the date got a
-// manual-rerun event (recordManualRerunRequired). A failed read is returned
+// date's latest job outcome for it. It reports whether the date asks for a
+// manual rerun (recordManualRerunRequired). A failed read is returned
 // so the stream retries the request.
 func requireManualRerunOnRequest(ctx context.Context, d *lambda.Deps, cfg *types.PipelineConfig, pipelineID, schedule, date string,
 	tr *types.ControlRecord, in manualRerunInput, record events.DynamoDBEventRecord) (bool, error) {

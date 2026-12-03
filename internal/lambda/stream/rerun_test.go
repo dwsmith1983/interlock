@@ -651,9 +651,10 @@ func TestRerunRequest_MaxAutoRerunAge(t *testing.T) {
 
 // TestRerunRequest_DriftBudgetSpent: a data-drift request over job.maxDriftReruns
 // (unset, 2; three rows after a race) publishes MANUAL_RERUN_REQUIRED naming the
-// budget and the count, without the window or the age, then STILL, and starts
-// nothing. The request site is the gate: a request whose drift-site count ran
-// before an earlier rerun's row was written goes manual once that rerun ends.
+// budget and the count, without the window or the age, then nothing for the
+// second request, and starts nothing. The request site is the gate: a request
+// whose drift-site count ran before an earlier rerun's row was written goes
+// manual once that rerun ends.
 func TestRerunRequest_DriftBudgetSpent(t *testing.T) {
 	const date = "2026-03-10"
 	t.Run("spent", func(t *testing.T) {
@@ -662,8 +663,8 @@ func TestRerunRequest_DriftBudgetSpent(t *testing.T) {
 		putReruns(mem, "data-drift", "late-data", "data-drift")
 		handleRecords(t, d, rerunRequestRecord("data-drift", "2026-03-10T12:55:00Z"), rerunRequestRecord("data-drift", "2026-03-10T12:58:00Z"))
 
-		if got := publishedTypes(eb); !slices.Equal(got, []string{evManual, evStill}) {
-			t.Fatalf("events = %v, want [%s %s]", got, evManual, evStill)
+		if got := publishedTypes(eb); !slices.Equal(got, []string{evManual}) {
+			t.Fatalf("events = %v, want [%s]", got, evManual)
 		}
 		if want := "manual rerun required for p: data-drift, drift rerun limit reached (3/2)"; eb.events[0].Message != want {
 			t.Errorf("message = %q, want %q", eb.events[0].Message, want)

@@ -48,10 +48,8 @@ const (
 	EventWatchdogDegraded        EventDetailType = "WATCHDOG_DEGRADED"
 	EventConfigInvalid           EventDetailType = "CONFIG_INVALID"
 	// EventManualRerunRequired is the first late data or drift on a completed
-	// date after its automatic reruns ended; EventManualRerunStillRequired is
-	// each later one for the same completion.
-	EventManualRerunRequired      EventDetailType = "MANUAL_RERUN_REQUIRED"
-	EventManualRerunStillRequired EventDetailType = "MANUAL_RERUN_STILL_REQUIRED"
+	// date after its automatic reruns ended, once per reason and completion.
+	EventManualRerunRequired EventDetailType = "MANUAL_RERUN_REQUIRED"
 	// EventAlertReminder repeats an open problem at its level's interval.
 	EventAlertReminder EventDetailType = "ALERT_REMINDER"
 )

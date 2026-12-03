@@ -64,10 +64,10 @@ func waitExecutionDone(t *testing.T, name string) {
 // first run's window (ends near 08:00), is late data: one LATE_DATA_ARRIVAL and
 // a late-data rerun. Its completion near 07:30 starts a new window ending near
 // 09:30. A rewrite at 09:45 starts no rerun: it publishes only
-// MANUAL_RERUN_REQUIRED (blocked by the window), and a second rewrite only
-// MANUAL_RERUN_STILL_REQUIRED, which is not alerted. A manual RERUN_REQUEST
-// written after them still runs. The clock keeps ticking between advances, so
-// every check keeps at least 15 simulated minutes from a window's end.
+// MANUAL_RERUN_REQUIRED (blocked by the window), and a second rewrite
+// publishes nothing. A manual RERUN_REQUEST written after them still runs.
+// The clock keeps ticking between advances, so every check keeps at least 15
+// simulated minutes from a window's end.
 func TestScenarioLateDataWatchWindow(t *testing.T) {
 	const id = "late-data-window"
 	start, date := startDay(t)
@@ -79,7 +79,7 @@ func TestScenarioLateDataWatchWindow(t *testing.T) {
 	putConfig(t, cfg)
 	jt, vp, jc := string(types.EventJobTriggered), string(types.EventValidationPassed), string(types.EventJobCompleted)
 	late, accepted := string(types.EventLateDataArrival), string(types.EventRerunAccepted)
-	manual, still := string(types.EventManualRerunRequired), string(types.EventManualRerunStillRequired)
+	manual := string(types.EventManualRerunRequired)
 
 	writeReady(t, id, date)
 	run1 := waitLaunch(t, id, 1)
@@ -101,7 +101,6 @@ func TestScenarioLateDataWatchWindow(t *testing.T) {
 	writeSensor(t, id, scenarioSensor, map[string]interface{}{"status": "ready", "date": date, "attempt": 3})
 	waitEvents(t, id, date, map[string]int{jt: 3, vp: 2, jc: 2, late: 1, accepted: 1, manual: 1})
 	writeSensor(t, id, scenarioSensor, map[string]interface{}{"status": "ready", "date": date, "attempt": 4})
-	waitEvents(t, id, date, map[string]int{jt: 3, vp: 2, jc: 2, late: 1, accepted: 1, manual: 1, still: 1})
 	putItem(t, map[string]ddbtypes.AttributeValue{
 		"PK":          &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK(id)},
 		"SK":          &ddbtypes.AttributeValueMemberS{Value: types.RerunRequestSK(streamSchedule, date)},
@@ -110,11 +109,9 @@ func TestScenarioLateDataWatchWindow(t *testing.T) {
 	})
 	run3 := waitLaunch(t, id, 3)
 	reportJob(t, id, date, run3, types.JobEventSuccess)
-	waitEvents(t, id, date, map[string]int{jt: 4, vp: 3, jc: 3, late: 1, accepted: 2, manual: 1, still: 1})
+	waitEvents(t, id, date, map[string]int{jt: 4, vp: 3, jc: 3, late: 1, accepted: 2, manual: 1})
 	waitCompleted(t, id, date)
-	want := map[string]any{"reason": "late-data", "blockedBy": "postRun.watchWindow", "source": "sensor", "sensorKey": scenarioSensor}
-	assertDetails(t, id, manual, want)
-	assertDetails(t, id, still, want)
+	assertDetails(t, id, manual, map[string]any{"reason": "late-data", "blockedBy": "postRun.watchWindow", "source": "sensor", "sensorKey": scenarioSensor})
 
 	wantLog := []string{types.JobEventSuccess, types.JobEventRerunAccepted,
 		types.JobEventSuccess, types.JobEventRerunAccepted, types.JobEventSuccess}
@@ -182,8 +179,8 @@ func arrivalMarker(t *testing.T, pipeline, date string) map[string]ddbtypes.Attr
 // marker and its request row with the own-row ttl. At 07:00, 160 finds the
 // budget spent: only MANUAL_RERUN_REQUIRED (job.maxDriftReruns, with the drift).
 // A manual rerun gives a new completion, so 180 after its window publishes a
-// fresh MANUAL_RERUN_REQUIRED (the window) and 190 only the unalerted STILL. A
-// second manual request is rejected (maxManualReruns 1) without a job row.
+// fresh MANUAL_RERUN_REQUIRED (the window) and 190 nothing. A second manual
+// request is rejected (maxManualReruns 1) without a job row.
 func TestScenarioDriftWatchWindow(t *testing.T) {
 	const id, postRunSensor = "drift-window", "row-count"
 	start, date := startDay(t)
@@ -198,7 +195,7 @@ func TestScenarioDriftWatchWindow(t *testing.T) {
 	putConfig(t, cfg)
 	jt, vp, jc := string(types.EventJobTriggered), string(types.EventValidationPassed), string(types.EventJobCompleted)
 	drift, rejected, base := string(types.EventPostRunDrift), string(types.EventRerunRejected), string(types.EventPostRunBaselineCaptured)
-	manual, still, accepted := string(types.EventManualRerunRequired), string(types.EventManualRerunStillRequired), string(types.EventRerunAccepted)
+	manual, accepted := string(types.EventManualRerunRequired), string(types.EventRerunAccepted)
 	// run reports launch n a success and waits until it completed with want.
 	run := func(n int, want map[string]int) {
 		name := waitLaunch(t, id, n)
@@ -251,16 +248,14 @@ func TestScenarioDriftWatchWindow(t *testing.T) {
 	writeSensor(t, id, postRunSensor, map[string]interface{}{"count": 180, "date": date})
 	waitEvents(t, id, date, map[string]int{jt: 5, vp: 4, jc: 4, base: 4, drift: 2, accepted: 3, manual: 2})
 	writeSensor(t, id, postRunSensor, map[string]interface{}{"count": 190, "date": date})
-	waitEvents(t, id, date, map[string]int{jt: 5, vp: 4, jc: 4, base: 4, drift: 2, accepted: 3, manual: 2, still: 1})
 	manualRequest()
-	waitEvents(t, id, date, map[string]int{jt: 5, vp: 4, jc: 4, base: 4, drift: 2, accepted: 3, manual: 2, still: 1, rejected: 1})
+	waitEvents(t, id, date, map[string]int{jt: 5, vp: 4, jc: 4, base: 4, drift: 2, accepted: 3, manual: 2, rejected: 1})
 	window := map[string]any{"reason": "data-drift", "blockedBy": "postRun.watchWindow", "source": "sensor",
 		"sensorKey": postRunSensor, "driftField": "count"}
 	assertDetails(t, id, manual,
 		map[string]any{"reason": "data-drift", "blockedBy": "job.maxDriftReruns", "source": "sensor", "sensorKey": postRunSensor,
 			"driftField": "count", "previousCount": 140.0, "currentCount": 160.0, "rerunCount": 2.0, "budget": 2.0},
 		window)
-	assertDetails(t, id, still, window)
 	assertDetails(t, id, rejected, map[string]any{"reason": "manual", "why": "manual rerun limit exceeded"})
 
 	wantLog := []string{types.JobEventSuccess, types.JobEventRerunAccepted, types.JobEventSuccess, types.JobEventRerunAccepted,
