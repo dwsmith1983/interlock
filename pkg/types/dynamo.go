@@ -51,6 +51,12 @@ func RunSK(runKey string) string { return "RUN#" + runKey }
 // run date.
 func ProblemSK(date, eventType string) string { return "PROBLEM#" + date + "#" + eventType }
 
+// StopRemindersSK returns the sort key of the breaker row that stops one
+// problem's reminders: the same date and type as its ProblemSK.
+func StopRemindersSK(date, eventType string) string {
+	return "STOP_REMINDERS#" + date + "#" + eventType
+}
+
 // DryRunSK returns the sort key for a dry-run marker.
 func DryRunSK(schedule, date string) string {
 	return "DRY_RUN#" + schedule + "#" + date

@@ -124,6 +124,7 @@ resource "aws_cloudwatch_event_rule" "alert_events" {
       "CONFIG_INVALID",
       "MANUAL_RERUN_REQUIRED",
       "ALERT_REMINDER",
+      "REMINDERS_STOPPED",
     ]
   })
 }
@@ -157,6 +158,7 @@ locals {
     "CONFIG_INVALID",
     "WATCHDOG_DEGRADED",
     "ALERT_REMINDER",
+    "REMINDERS_STOPPED",
   ]
 
   # One target per level and topic, keyed by position: a topic created in the

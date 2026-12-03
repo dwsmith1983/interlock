@@ -16,15 +16,25 @@ import (
 	"github.com/dwsmith1983/interlock/pkg/types"
 )
 
-const problemPrefix = "PROBLEM#"
+const (
+	problemPrefix = "PROBLEM#"
+	stopPrefix    = "STOP_REMINDERS#"
+)
 
 // Problem is one open problem: an event of Type for a pipeline's run date that
-// has not cleared. FirstSeen and LastSent are RFC3339 UTC; CompletedAt is the
-// trigger row's completion a MANUAL_RERUN_REQUIRED was raised for.
+// has not cleared. FirstSeen, LastSent and StoppedAt are RFC3339 UTC;
+// CompletedAt is the trigger row's completion a MANUAL_RERUN_REQUIRED was
+// raised for. StoppedAt is when a breaker row stopped its reminders, and Stop
+// is that breaker row, nil when there is none.
 type Problem struct {
-	PipelineID, Schedule, Date, Type, FirstSeen, LastSent, CompletedAt string
-	Count                                                              int
+	PipelineID, Schedule, Date, Type, FirstSeen, LastSent, CompletedAt, StoppedAt string
+	Count                                                                         int
+	Stop                                                                          *ReminderStop
 }
+
+// ReminderStop is a STOP_REMINDERS# breaker row: who wrote it and why, both
+// optional.
+type ReminderStop struct{ By, Why string }
 
 // problemRow is a PROBLEM# row in the control table. It has no ttl: the row
 // stays until its problem clears.
@@ -36,6 +46,7 @@ type problemRow struct {
 	LastSent    string `dynamodbav:"lastSent"`
 	Count       int    `dynamodbav:"count"`
 	CompletedAt string `dynamodbav:"completedAt,omitempty"`
+	StoppedAt   string `dynamodbav:"stoppedAt,omitempty"`
 }
 
 // OpenProblem writes p's row unless one exists, which is kept as it is. A row
@@ -64,20 +75,29 @@ func (s *Store) OpenProblem(ctx context.Context, p Problem) error {
 	return nil
 }
 
-// ScanProblems returns every PROBLEM# row in the control table.
+// ScanProblems returns every PROBLEM# row in the control table, each with
+// the STOP_REMINDERS# row of the same pipeline, date and type, if any. A
+// breaker row with no problem is left out. by and why are read only as
+// strings, so a hand-written row of another shape still matches.
 func (s *Store) ScanProblems(ctx context.Context) ([]Problem, error) {
 	var problems []Problem
+	stops := map[string]ReminderStop{}
 	err := ScanAll(ctx, s.Client, func(startKey map[string]ddbtypes.AttributeValue) *dynamodb.ScanInput {
 		return &dynamodb.ScanInput{
 			TableName:        &s.ControlTable,
-			FilterExpression: aws.String("begins_with(SK, :prefix)"),
+			FilterExpression: aws.String("begins_with(SK, :p) OR begins_with(SK, :s)"),
 			ExpressionAttributeValues: map[string]ddbtypes.AttributeValue{
-				":prefix": &ddbtypes.AttributeValueMemberS{Value: problemPrefix},
+				":p": &ddbtypes.AttributeValueMemberS{Value: problemPrefix},
+				":s": &ddbtypes.AttributeValueMemberS{Value: stopPrefix},
 			},
 			ExclusiveStartKey: startKey,
 		}
 	}, func(items []map[string]ddbtypes.AttributeValue) error {
 		for _, item := range items {
+			if sk := attrString(item, "SK"); strings.HasPrefix(sk, stopPrefix) {
+				stops[attrString(item, "PK")+"#"+strings.TrimPrefix(sk, stopPrefix)] = ReminderStop{By: attrString(item, "by"), Why: attrString(item, "why")}
+				continue
+			}
 			var row problemRow
 			if err := attributevalue.UnmarshalMap(item, &row); err != nil {
 				return fmt.Errorf("unmarshal problem row: %w", err)
@@ -85,7 +105,7 @@ func (s *Store) ScanProblems(ctx context.Context) ([]Problem, error) {
 			date, eventType, _ := strings.Cut(strings.TrimPrefix(row.SK, problemPrefix), "#")
 			problems = append(problems, Problem{
 				PipelineID: strings.TrimPrefix(row.PK, "PIPELINE#"), Schedule: row.Schedule, Date: date, Type: eventType,
-				FirstSeen: row.FirstSeen, LastSent: row.LastSent, CompletedAt: row.CompletedAt, Count: row.Count,
+				FirstSeen: row.FirstSeen, LastSent: row.LastSent, CompletedAt: row.CompletedAt, StoppedAt: row.StoppedAt, Count: row.Count,
 			})
 		}
 		return nil
@@ -93,7 +113,21 @@ func (s *Store) ScanProblems(ctx context.Context) ([]Problem, error) {
 	if err != nil {
 		return nil, fmt.Errorf("scan problems: %w", err)
 	}
+	for i, p := range problems {
+		if stop, ok := stops[types.PipelinePK(p.PipelineID)+"#"+p.Date+"#"+p.Type]; ok {
+			problems[i].Stop = &stop
+		}
+	}
 	return problems, nil
+}
+
+// attrString is item's string attribute name, or "" when it is absent or not
+// a string.
+func attrString(item map[string]ddbtypes.AttributeValue, name string) string {
+	if v, ok := item[name].(*ddbtypes.AttributeValueMemberS); ok {
+		return v.Value
+	}
+	return ""
 }
 
 // DeleteProblem removes p's row while its firstSeen is still p.FirstSeen, and
@@ -142,6 +176,44 @@ func (s *Store) MarkReminderSent(ctx context.Context, p Problem, at time.Time) (
 		return false, fmt.Errorf("mark reminder sent %q/%s/%s: %w", p.PipelineID, p.Date, p.Type, err)
 	}
 	return true, nil
+}
+
+// SetProblemStopped sets p's stoppedAt, or removes it when stoppedAt is "",
+// while the row's firstSeen is still p.FirstSeen. A row opened again since p
+// was read, or gone, is left alone.
+func (s *Store) SetProblemStopped(ctx context.Context, p Problem, stoppedAt string) error {
+	in := &dynamodb.UpdateItemInput{
+		TableName:                 &s.ControlTable,
+		Key:                       problemKey(p),
+		UpdateExpression:          aws.String("REMOVE stoppedAt"),
+		ConditionExpression:       aws.String("firstSeen = :f"),
+		ExpressionAttributeValues: map[string]ddbtypes.AttributeValue{":f": &ddbtypes.AttributeValueMemberS{Value: p.FirstSeen}},
+	}
+	if stoppedAt != "" {
+		in.UpdateExpression = aws.String("SET stoppedAt = :s")
+		in.ExpressionAttributeValues[":s"] = &ddbtypes.AttributeValueMemberS{Value: stoppedAt}
+	}
+	_, err := s.Client.UpdateItem(ctx, in)
+	var ccfe *ddbtypes.ConditionalCheckFailedException
+	if err != nil && !errors.As(err, &ccfe) {
+		return fmt.Errorf("set problem stopped %q/%s/%s: %w", p.PipelineID, p.Date, p.Type, err)
+	}
+	return nil
+}
+
+// DeleteReminderStop removes the breaker row for a pipeline's date and type.
+func (s *Store) DeleteReminderStop(ctx context.Context, pipelineID, date, eventType string) error {
+	_, err := s.Client.DeleteItem(ctx, &dynamodb.DeleteItemInput{
+		TableName: &s.ControlTable,
+		Key: map[string]ddbtypes.AttributeValue{
+			"PK": &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK(pipelineID)},
+			"SK": &ddbtypes.AttributeValueMemberS{Value: types.StopRemindersSK(date, eventType)},
+		},
+	})
+	if err != nil {
+		return fmt.Errorf("delete reminder stop %q/%s/%s: %w", pipelineID, date, eventType, err)
+	}
+	return nil
 }
 
 func problemKey(p Problem) map[string]ddbtypes.AttributeValue {

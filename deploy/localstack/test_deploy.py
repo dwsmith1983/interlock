@@ -339,8 +339,9 @@ class AlertAllowlistTest(unittest.TestCase):
         self.assertIn("CONFIG_INVALID", deploy.ALERT_DETAIL_TYPES)
 
     def test_reminders_alert_and_page(self) -> None:
-        self.assertIn("ALERT_REMINDER", deploy.ALERT_DETAIL_TYPES)
-        self.assertIn("ALERT_REMINDER", deploy.SNS_DETAIL_TYPES)
+        for detail_type in ("ALERT_REMINDER", "REMINDERS_STOPPED"):
+            self.assertIn(detail_type, deploy.ALERT_DETAIL_TYPES)
+            self.assertIn(detail_type, deploy.SNS_DETAIL_TYPES)
 
 
 class CmdSmokeTest(unittest.TestCase):

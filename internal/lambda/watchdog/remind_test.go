@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -25,6 +26,7 @@ import (
 type remindCase struct {
 	name, level, levels, eventType, mapping                         string
 	rejected, running, failRead, failPublish, failMapping, failMark bool
+	failStopDelete                                                  bool // fails each breaker row delete
 }
 
 // start wires the case; its pass runs sendReminders at hh:mm:ss on 2026-11-30.
@@ -62,6 +64,13 @@ func (c remindCase) start(t *testing.T) (pass func(at string) ([]types.Interlock
 		}
 		return memUpdate(ctx, in)
 	}
+	memDelete := fake.DeleteItemFn
+	fake.DeleteItemFn = func(ctx context.Context, in *dynamodb.DeleteItemInput) (*dynamodb.DeleteItemOutput, error) {
+		if c.failStopDelete && strings.HasPrefix(skOf(in.Key), "STOP_REMINDERS#") {
+			return nil, errThrottled
+		}
+		return memDelete(ctx, in)
+	}
 	if c.failPublish {
 		rec.failEvents = 1
 	}
@@ -71,8 +80,10 @@ func (c remindCase) start(t *testing.T) (pass func(at string) ([]types.Interlock
 		clock, _ = time.Parse(time.RFC3339, "2026-11-30T"+at+"Z")
 		rec.events, rec.details = nil, nil
 		err := sendReminders(context.Background(), d)
-		if slices.ContainsFunc(rec.events, func(typ string) bool { return typ != string(types.EventAlertReminder) }) {
-			t.Errorf("published %v, want only ALERT_REMINDER", rec.events)
+		if slices.ContainsFunc(rec.events, func(typ string) bool {
+			return typ != string(types.EventAlertReminder) && typ != string(types.EventRemindersStopped)
+		}) {
+			t.Errorf("published %v, want only ALERT_REMINDER and REMINDERS_STOPPED", rec.events)
 		}
 		return rec.details, err
 	}, d.Store
@@ -166,6 +177,98 @@ func TestSendReminders_Cases(t *testing.T) {
 			}
 			if again, err := pass("08:20:00"); err != nil || len(again) != 1 || again[0].Detail["reminder"] != float64(1) {
 				t.Errorf("next pass after a failed mark = %+v, %v, want reminder 1 again", again, err)
+			}
+		})
+	}
+}
+
+// TestSendReminders_Breaker: a STOP_REMINDERS# row for the due problem stops
+// its reminders with one REMINDERS_STOPPED and sets the row's stoppedAt; one
+// for another type changes nothing. Deleting the breaker resumes the reminders,
+// a problem that clears takes its breaker with it, and a failed publish is
+// returned and leaves the row unstopped.
+func TestSendReminders_Breaker(t *testing.T) {
+	const (
+		missed = "CRITICAL p SCHEDULE_MISSED 2026-11-30 "
+		key    = " key=p#2026-11-30#SCHEDULE_MISSED | SCHEDULE_MISSED "
+		seen   = "firstSeen:2026-11-30T08:00:00Z"
+		byWhy  = missed + "(reminders stopped by jsmith)" + key + "reminders stopped by jsmith: vendor feed retired | map[by:jsmith " + seen +
+			" problemType:SCHEDULE_MISSED why:vendor feed retired]"
+		bare = missed + "(reminders stopped)" + key + "reminders stopped | map[" + seen + " problemType:SCHEDULE_MISSED]"
+		at   = "2026-11-30T08:10:00Z"
+	)
+	remind := func(openFor string) string {
+		return fmt.Sprintf("%[1]s(open %[2]s, reminder 1)%[3]sopen %[2]s, reminder 1 | map[%[4]s openFor:%[2]s problemType:SCHEDULE_MISSED reminder:1]",
+			missed, openFor, key, seen)
+	}
+	type pass struct {
+		before, at string // before: "unstop" deletes the breaker row, "complete" completes the run
+		err        string // part of the error the pass returns, or none
+		want       []string
+		stoppedAt  string // the problem row's after the pass, or gone
+		hasStop    bool   // the breaker row is left
+	}
+	for _, tt := range []struct {
+		name   string
+		c      remindCase
+		stop   []string // the breaker's type, then its attributes
+		passes []pass
+	}{
+		{"by and why", remindCase{level: "critical"}, []string{"SCHEDULE_MISSED", "by", "jsmith", "why", "vendor feed retired"},
+			[]pass{{at: "08:10:00", want: []string{byWhy}, stoppedAt: at, hasStop: true}, {at: "08:20:00", stoppedAt: at, hasStop: true}}},
+		{"neither by nor why", remindCase{level: "critical"}, []string{"SCHEDULE_MISSED"},
+			[]pass{{at: "08:10:00", want: []string{bare}, stoppedAt: at, hasStop: true}}},
+		{"another type", remindCase{level: "critical"}, []string{"RETRY_EXHAUSTED", "by", "jsmith"},
+			[]pass{{at: "08:10:00", want: []string{remind("10m")}, hasStop: true}}},
+		{"breaker deleted", remindCase{level: "critical"}, []string{"SCHEDULE_MISSED"},
+			[]pass{{at: "08:10:00", want: []string{bare}, stoppedAt: at, hasStop: true}, {before: "unstop", at: "08:20:00", want: []string{remind("20m")}}}},
+		{"cleared while stopped", remindCase{level: "critical"}, []string{"SCHEDULE_MISSED"},
+			[]pass{{at: "08:10:00", want: []string{bare}, stoppedAt: at, hasStop: true}, {before: "complete", at: "08:20:00", stoppedAt: "gone"}}},
+		{"breaker delete fails", remindCase{level: "critical", failStopDelete: true}, []string{"SCHEDULE_MISSED"},
+			[]pass{{at: "08:10:00", want: []string{bare}, stoppedAt: at, hasStop: true},
+				{before: "complete", at: "08:20:00", err: "delete reminder stop", stoppedAt: at, hasStop: true}}},
+		{"rejected config", remindCase{level: "critical", rejected: true}, []string{"SCHEDULE_MISSED"},
+			[]pass{{at: "08:10:00", want: []string{bare}, stoppedAt: at, hasStop: true}}},
+		{"publish fails", remindCase{level: "critical", failPublish: true}, []string{"SCHEDULE_MISSED"},
+			[]pass{{at: "08:10:00", err: "stop reminders", hasStop: true}}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			run, s := tt.c.start(t)
+			stopKey := map[string]ddbtypes.AttributeValue{"PK": &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK("p")},
+				"SK": &ddbtypes.AttributeValueMemberS{Value: types.StopRemindersSK("2026-11-30", tt.stop[0])}}
+			item := sItem(tt.stop[1:]...)
+			maps.Copy(item, stopKey)
+			_, err := s.Client.PutItem(ctx, &dynamodb.PutItemInput{TableName: &s.ControlTable, Item: item})
+			must(t, err)
+			for _, step := range tt.passes {
+				switch step.before {
+				case "unstop":
+					_, err := s.Client.DeleteItem(ctx, &dynamodb.DeleteItemInput{TableName: &s.ControlTable, Key: stopKey})
+					must(t, err)
+				case "complete":
+					must(t, s.SetTriggerStatus(ctx, "p", "cron", "2026-11-30", types.TriggerStatusCompleted))
+				}
+				got, err := run(step.at)
+				if (err != nil) != (step.err != "") || err != nil && !strings.Contains(err.Error(), step.err) {
+					t.Errorf("%s: err = %v, want one containing %q", step.at, err, step.err)
+				}
+				var sent []string
+				for _, e := range got {
+					sent = append(sent, fmt.Sprintf("%s | %s | %v", e.Summary, e.Message, e.Detail))
+				}
+				problems, err := s.ScanProblems(ctx)
+				must(t, err)
+				stoppedAt := "gone"
+				if len(problems) == 1 {
+					stoppedAt = problems[0].StoppedAt
+				}
+				out, err := s.Client.GetItem(ctx, &dynamodb.GetItemInput{TableName: &s.ControlTable, Key: stopKey})
+				must(t, err)
+				if !slices.Equal(sent, step.want) || stoppedAt != step.stoppedAt || (out.Item != nil) != step.hasStop {
+					t.Errorf("%s: published %q, stoppedAt %q, breaker %v; want %q, %q and breaker %v",
+						step.at, sent, stoppedAt, out.Item != nil, step.want, step.stoppedAt, step.hasStop)
+				}
 			}
 		})
 	}

@@ -189,9 +189,14 @@ code path first and assert the exact values it produces.
   calendar and the sla-monitor check.
 - Part of reminders. The harness writes all four levels (`24h`, non-critical
   `none`), as Terraform does; `TestScenarioReminders` sets `critical` to `10m`
-  and checks one reminder (events, alerts and critical SNS queues), none 5
-  minutes later and none after the run starts. Not run: `rerun in progress`,
-  other types and levels, the grace and failures. Unit tests cover these.
+  and checks one reminder (events, alerts and critical SNS queues). It then
+  writes a breaker row (`STOP_REMINDERS#<date>#SCHEDULE_MISSED` with `by`) and
+  checks `REMINDERS_STOPPED` with `by` on the same queues, no reminder 10
+  minutes later with one due, one reminder once the row is deleted, and none
+  after the run starts. Not run: `rerun in progress`, other types and levels,
+  the grace and failures, a breaker row deleted with its cleared problem, the
+  console steps of the Stopping Reminders guide and real SNS delivery. Unit
+  tests cover all but the last two.
 - Slack delivery. The dispatcher's queue mapping is off in e2e.
 - Part of SNS routing. The e2e deploy has topics for `critical` and `high`,
   each delivering raw to its own queue,

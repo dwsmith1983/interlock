@@ -130,7 +130,8 @@ func openProblem(ctx context.Context, d *Deps, eventType string, evt types.Inter
 // names one problem: pipeline, date and type. An event with no pipeline is
 // named interlock and, like one with no date, has no key. An ALERT_REMINDER
 // names its problem's type and key, with a note such as "(open 40m, reminder
-// 4, rerun in progress)".
+// 4, rerun in progress)", and a REMINDERS_STOPPED likewise with "(reminders
+// stopped by jsmith)".
 func eventSummary(level, eventType, pipelineID, date string, detail map[string]interface{}) (summary, key string) {
 	name := pipelineID
 	if name == "" {
@@ -138,11 +139,19 @@ func eventSummary(level, eventType, pipelineID, date string, detail map[string]i
 		date = ""
 	}
 	note := ""
-	if eventType == string(types.EventAlertReminder) {
+	switch eventType {
+	case string(types.EventAlertReminder):
 		eventType, _ = detail["problemType"].(string)
 		note = fmt.Sprintf("(open %v, reminder %v", detail["openFor"], detail["reminder"])
 		if rerun, _ := detail["rerunInProgress"].(bool); rerun {
 			note += ", rerun in progress"
+		}
+		note += ")"
+	case string(types.EventRemindersStopped):
+		eventType, _ = detail["problemType"].(string)
+		note = "(reminders stopped"
+		if by, _ := detail["by"].(string); by != "" {
+			note += " by " + by
 		}
 		note += ")"
 	}

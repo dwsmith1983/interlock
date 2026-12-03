@@ -170,7 +170,7 @@ func passCases() []passCase {
 			},
 			wantLeft: []string{"orders-daily", "orders-weekly"}},
 		{name: "problem scan fails", open: gone, wantErr: errThrottled, wantLeft: gone,
-			setup: failScan(func(in *dynamodb.ScanInput) bool { return in.ExpressionAttributeValues[":prefix"] != nil })},
+			setup: failScan(func(in *dynamodb.ScanInput) bool { return in.ExpressionAttributeValues[":p"] != nil })},
 		{name: "config scan fails", open: gone, wantErr: errThrottled, wantLeft: gone,
 			setup: failScan(func(in *dynamodb.ScanInput) bool { return in.ExpressionAttributeValues[":sk"] != nil })},
 		{name: "mapping read fails", open: gone, wantErr: errThrottled, wantLeft: gone, setup: failMappingRead},

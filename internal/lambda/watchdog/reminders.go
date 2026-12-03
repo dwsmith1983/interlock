@@ -58,12 +58,14 @@ func sendReminders(ctx context.Context, d *lambda.Deps) error {
 	return errors.Join(errs...)
 }
 
-// clearOrRemind deletes p's row when its problem has cleared, else reminds
-// when due; a rejected config is not a removed pipeline, so it only reminds. A
-// failed check is logged and sends nothing; a failed delete or publish is returned.
+// clearOrRemind deletes p's breaker row, if any, then p's row when its problem
+// has cleared, else applies the breaker or reminds when due (stopOrRemind); a
+// rejected config is not a removed pipeline, so it never clears. A failed check
+// is logged and sends nothing; a failed delete or publish is returned, and a
+// failed breaker delete keeps p's row for the next pass.
 func clearOrRemind(ctx context.Context, d *lambda.Deps, cfg *types.PipelineConfig, m *types.Mapping, p store.Problem, isRejected bool) error {
 	if isRejected {
-		return remindIfDue(ctx, d, m, p, nil)
+		return stopOrRemind(ctx, d, m, p, nil)
 	}
 	cleared, tr, err := problemCleared(ctx, d, cfg, m, p)
 	if err != nil {
@@ -72,14 +74,63 @@ func clearOrRemind(ctx context.Context, d *lambda.Deps, cfg *types.PipelineConfi
 		return nil
 	}
 	if !cleared {
-		return remindIfDue(ctx, d, m, p, tr)
+		return stopOrRemind(ctx, d, m, p, tr)
+	}
+	// A breaker left behind would stop a later problem with the same key.
+	if p.Stop != nil {
+		if err := d.Store.DeleteReminderStop(ctx, p.PipelineID, p.Date, p.Type); err != nil {
+			return err
+		}
 	}
 	deleted, err := d.Store.DeleteProblem(ctx, p)
-	if err != nil {
+	if err != nil || !deleted {
 		return err
 	}
-	if deleted {
-		d.Logger.InfoContext(ctx, "problem cleared", "pipelineId", p.PipelineID, "date", p.Date, "type", p.Type)
+	d.Logger.InfoContext(ctx, "problem cleared", "pipelineId", p.PipelineID, "date", p.Date, "type", p.Type)
+	return nil
+}
+
+// stopOrRemind applies p's breaker row: a new one stops its reminders
+// (stopReminders), one already applied sends nothing. Without one, a row
+// stopped before has its breaker deleted, so its stoppedAt is cleared and the
+// reminders resume at once if due (remindIfDue).
+func stopOrRemind(ctx context.Context, d *lambda.Deps, m *types.Mapping, p store.Problem, tr *types.ControlRecord) error {
+	switch {
+	case p.Stop != nil && p.StoppedAt == "":
+		return stopReminders(ctx, d, p)
+	case p.Stop != nil:
+		return nil
+	case p.StoppedAt != "":
+		if err := d.Store.SetProblemStopped(ctx, p, ""); err != nil {
+			d.Logger.WarnContext(ctx, "failed to clear stoppedAt, the next pass tries again",
+				"pipelineId", p.PipelineID, "date", p.Date, "type", p.Type, "error", err)
+		} else {
+			d.Logger.InfoContext(ctx, "breaker row deleted, reminders resumed", "pipelineId", p.PipelineID, "date", p.Date, "type", p.Type)
+		}
+	}
+	return remindIfDue(ctx, d, m, p, tr)
+}
+
+// stopReminders publishes REMINDERS_STOPPED for p, with the breaker's by and
+// why when set, then sets the row's stoppedAt. A failed publish is returned and
+// leaves the row for the next pass; a failed set is logged.
+func stopReminders(ctx context.Context, d *lambda.Deps, p store.Problem) error {
+	detail := map[string]interface{}{"problemType": p.Type, "firstSeen": p.FirstSeen}
+	msg := p.Type + " reminders stopped"
+	if p.Stop.By != "" {
+		detail["by"] = p.Stop.By
+		msg += " by " + p.Stop.By
+	}
+	if p.Stop.Why != "" {
+		detail["why"] = p.Stop.Why
+		msg += ": " + p.Stop.Why
+	}
+	if err := lambda.PublishEvent(ctx, d, string(types.EventRemindersStopped), p.PipelineID, p.Schedule, p.Date, msg, detail); err != nil {
+		return fmt.Errorf("stop reminders %q/%s/%s: %w", p.PipelineID, p.Date, p.Type, err)
+	}
+	if err := d.Store.SetProblemStopped(ctx, p, d.Now().UTC().Format(time.RFC3339)); err != nil {
+		d.Logger.WarnContext(ctx, "failed to set stoppedAt, the next pass may publish again",
+			"pipelineId", p.PipelineID, "date", p.Date, "type", p.Type, "error", err)
 	}
 	return nil
 }

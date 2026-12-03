@@ -153,9 +153,87 @@ func TestProblem_Errors(t *testing.T) {
 	for name, err := range map[string]error{
 		"open": s.OpenProblem(ctx, store.Problem{PipelineID: "a", Date: "2026-11-30", Type: "SLA_BREACH"}),
 		"scan": scanErr, "delete": deleteErr, "mark": markErr,
+		"stop":        s.SetProblemStopped(ctx, store.Problem{PipelineID: "a", Date: "2026-11-30", Type: "SLA_BREACH"}, "x"),
+		"delete stop": s.DeleteReminderStop(ctx, "a", "2026-11-30", "SLA_BREACH"),
 	} {
 		if !errors.Is(err, throttled) {
 			t.Errorf("%s: err = %v, want it to wrap %v", name, err, throttled)
 		}
+	}
+}
+
+// TestReminderStops: ScanProblems matches each STOP_REMINDERS# row onto its
+// problem, with its by and why, and leaves out one with no problem.
+// SetProblemStopped sets and clears stoppedAt while firstSeen is the one read,
+// and DeleteReminderStop removes the breaker row.
+func TestReminderStops(t *testing.T) {
+	ctx := context.Background()
+	fake, mem := storetest.NewMem()
+	s := storetest.NewStore(fake)
+	s.Now = func() time.Time { return time.Date(2026, 11, 30, 8, 0, 0, 0, time.UTC) }
+	if sk := types.StopRemindersSK("2026-11-30", "SCHEDULE_MISSED"); sk != "STOP_REMINDERS#2026-11-30#SCHEDULE_MISSED" {
+		t.Errorf("StopRemindersSK = %q", sk)
+	}
+	for _, id := range []string{"a", "b"} {
+		if err := s.OpenProblem(ctx, store.Problem{PipelineID: id, Schedule: "cron", Date: "2026-11-30", Type: "SCHEDULE_MISSED"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, kv := range [][]string{
+		{"a", "SCHEDULE_MISSED", "by", "jsmith", "why", "feed retired"},
+		{"b", "SLA_BREACH"},      // b's problem is another type
+		{"c", "SCHEDULE_MISSED"}, // c has no problem
+	} {
+		item := map[string]ddbtypes.AttributeValue{"PK": &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK(kv[0])},
+			"SK": &ddbtypes.AttributeValueMemberS{Value: types.StopRemindersSK("2026-11-30", kv[1])}}
+		for i := 2; i < len(kv); i += 2 {
+			item[kv[i]] = &ddbtypes.AttributeValueMemberS{Value: kv[i+1]}
+		}
+		mem.Put("control", item)
+	}
+	scan := func() []store.Problem {
+		t.Helper()
+		got, err := s.ScanProblems(ctx)
+		if err != nil || len(got) != 2 || got[0].PipelineID != "a" || got[1].PipelineID != "b" {
+			t.Fatalf("ScanProblems = %+v, %v, want a's and b's problems only", got, err)
+		}
+		return got
+	}
+	got := scan()
+	if got[0].Stop == nil || *got[0].Stop != (store.ReminderStop{By: "jsmith", Why: "feed retired"}) || got[1].Stop != nil {
+		t.Fatalf("stops = %+v, %+v, want a's with by and why and none for b", got[0].Stop, got[1].Stop)
+	}
+
+	a, stale := got[0], got[0]
+	stale.FirstSeen = "2026-11-30T07:00:00Z"
+	for _, step := range []struct {
+		p               store.Problem
+		stoppedAt, want string
+	}{
+		{a, "2026-11-30T08:10:00Z", "2026-11-30T08:10:00Z"},
+		{stale, "", "2026-11-30T08:10:00Z"}, // a row opened at another time is left alone
+		{a, "", ""},
+	} {
+		if err := s.SetProblemStopped(ctx, step.p, step.stoppedAt); err != nil {
+			t.Fatalf("SetProblemStopped(%q): %v", step.stoppedAt, err)
+		}
+		if got := scan()[0].StoppedAt; got != step.want {
+			t.Errorf("after SetProblemStopped(%q) with firstSeen %s: stoppedAt = %q, want %q", step.stoppedAt, step.p.FirstSeen, got, step.want)
+		}
+	}
+	if item := mem.Get("control", "PIPELINE#a", "PROBLEM#2026-11-30#SCHEDULE_MISSED"); item["stoppedAt"] != nil {
+		t.Errorf("row after the clear = %v, want no stoppedAt", item)
+	}
+	if err := s.SetProblemStopped(ctx, store.Problem{PipelineID: "z", Date: "2026-11-30", Type: "SCHEDULE_MISSED"}, "x"); err != nil ||
+		mem.Get("control", "PIPELINE#z", "PROBLEM#2026-11-30#SCHEDULE_MISSED") != nil {
+		t.Errorf("SetProblemStopped(no row) = %v, want nil and no row written", err)
+	}
+
+	if err := s.DeleteReminderStop(ctx, "a", "2026-11-30", "SCHEDULE_MISSED"); err != nil {
+		t.Fatal(err)
+	}
+	if mem.Get("control", "PIPELINE#a", "STOP_REMINDERS#2026-11-30#SCHEDULE_MISSED") != nil ||
+		mem.Get("control", "PIPELINE#b", "STOP_REMINDERS#2026-11-30#SLA_BREACH") == nil || scan()[0].Stop != nil {
+		t.Errorf("after DeleteReminderStop: want only a's breaker row gone")
 	}
 }
