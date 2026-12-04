@@ -139,7 +139,7 @@ func removeGuardConfig() types.PipelineConfig {
 	}
 }
 
-// configScanItem builds the CONFIG row that store.ScanConfigs (and therefore
+// configScanItem builds the CONFIG row that store.ListConfigs (and therefore
 // ConfigCache) expects for pipeline "p".
 func configScanItem(t *testing.T) map[string]ddbtypes.AttributeValue {
 	t.Helper()
@@ -351,7 +351,7 @@ func TestHandleRecord_RemoveWithoutKeysStillErrors(t *testing.T) {
 // its calendars applying. INSERT and MODIFY (how Terraform updates the
 // mapping row) must keep working. Each record invalidates both caches;
 // neither exposes state, so invalidation is observed through the extra
-// ScanConfigs and mapping GetItem calls a fresh cache would have skipped.
+// ListConfigs and mapping GetItem calls a fresh cache would have skipped.
 func TestHandleRecord_ConfigChangesInvalidateCache(t *testing.T) {
 	type row struct{ name, pk, sk string }
 	rows := []row{

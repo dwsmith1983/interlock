@@ -79,6 +79,11 @@ run "events_table_only_for_the_roles_that_use_it" {
   }
 
   assert {
+    condition     = alltrue([for s in data.aws_iam_policy_document.dynamodb_watchdog.statement : !contains(s.actions, "dynamodb:Scan")])
+    error_message = "The watchdog must not scan: it reads through keys and the live index."
+  }
+
+  assert {
     condition = toset(one([
       for s in data.aws_iam_policy_document.dynamodb_watchdog.statement : s.resources if contains(s.actions, "dynamodb:PutItem")
       ])) == toset([

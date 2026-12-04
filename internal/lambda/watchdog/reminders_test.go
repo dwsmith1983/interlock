@@ -104,7 +104,7 @@ func TestSendReminders_ClearsProblems(t *testing.T) {
 	if err := sendReminders(ctx, d); err != nil {
 		t.Fatalf("sendReminders: %v", err)
 	}
-	problems, err := d.Store.ScanProblems(ctx)
+	problems, err := d.Store.ListOpenProblems(ctx)
 	must(t, err)
 	left := map[string]bool{}
 	for _, p := range problems {
@@ -132,15 +132,13 @@ type passCase struct {
 
 var errThrottled = errors.New("throttled")
 
-func failScan(match func(*dynamodb.ScanInput) bool) func(*testing.T, *lambda.Deps, *storetest.FakeDynamo, *storetest.Mem) {
-	return func(_ *testing.T, _ *lambda.Deps, f *storetest.FakeDynamo, _ *storetest.Mem) {
-		memScan := f.ScanFn
-		f.ScanFn = func(ctx context.Context, in *dynamodb.ScanInput) (*dynamodb.ScanOutput, error) {
-			if match(in) {
-				return nil, errThrottled
-			}
-			return memScan(ctx, in)
+func failProblemRead(_ *testing.T, _ *lambda.Deps, f *storetest.FakeDynamo, _ *storetest.Mem) {
+	memQuery := f.QueryFn
+	f.QueryFn = func(ctx context.Context, in *dynamodb.QueryInput) (*dynamodb.QueryOutput, error) {
+		if storetest.LiveValue(in) == types.LiveProblem {
+			return nil, errThrottled
 		}
+		return memQuery(ctx, in)
 	}
 }
 
@@ -179,8 +177,7 @@ func passCases() []passCase {
 				putMapping(mem, "{")
 			},
 			wantLeft: []string{"orders-daily", "orders-weekly"}},
-		{name: "problem scan fails", open: gone, wantErr: errThrottled, wantLeft: gone,
-			setup: failScan(func(in *dynamodb.ScanInput) bool { return in.ExpressionAttributeValues[":p"] != nil })},
+		{name: "problem read fails", open: gone, wantErr: errThrottled, wantLeft: gone, setup: failProblemRead},
 		{name: "config read fails", open: gone, wantErr: errThrottled, wantLeft: gone, setup: failConfigRead},
 		{name: "mapping read fails", open: gone, wantErr: errThrottled, wantLeft: gone, setup: failMappingRead},
 		{name: "failed delete, the next row still cleared", open: []string{"gone-a", "gone-b"}, wantErr: errThrottled,
@@ -193,11 +190,14 @@ func passCases() []passCase {
 					return memDelete(ctx, in)
 				}
 			}},
-		{name: "row reopened after the scan", open: gone, wantLeft: gone,
+		{name: "row reopened after the read", open: gone, wantLeft: gone,
 			setup: func(_ *testing.T, _ *lambda.Deps, f *storetest.FakeDynamo, mem *storetest.Mem) {
-				memScan := f.ScanFn
-				f.ScanFn = func(ctx context.Context, in *dynamodb.ScanInput) (*dynamodb.ScanOutput, error) {
-					out, err := memScan(ctx, in)
+				memQuery := f.QueryFn
+				f.QueryFn = func(ctx context.Context, in *dynamodb.QueryInput) (*dynamodb.QueryOutput, error) {
+					out, err := memQuery(ctx, in)
+					if storetest.LiveValue(in) != types.LiveProblem {
+						return out, err
+					}
 					if row := mem.Get("control", types.PipelinePK("gone"), types.ProblemSK("2026-11-01", "SLA_BREACH")); row != nil {
 						row["firstSeen"] = &ddbtypes.AttributeValueMemberS{Value: "2026-11-30T10:05:00Z"}
 						mem.Put("control", row)

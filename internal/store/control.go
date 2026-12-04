@@ -22,7 +22,7 @@ import (
 	"github.com/dwsmith1983/interlock/pkg/validation"
 )
 
-// RejectedConfig is a CONFIG row ScanConfigs could not load.
+// RejectedConfig is a CONFIG row ListConfigs could not load.
 type RejectedConfig struct {
 	PK         string // the row's raw partition key
 	PipelineID string // empty when PK has no "PIPELINE#<id>" form
@@ -37,7 +37,7 @@ func configHash(s string) string {
 	return hex.EncodeToString(sum[:])[:16]
 }
 
-// ScanConfigs reads all CONFIG rows from the control table's live index,
+// ListConfigs reads all CONFIG rows from the control table's live index,
 // where each carries live = CONFIG; a row without it is never read. The
 // filter on SK keeps out any other row that sets live = CONFIG. The index is
 // eventually consistent, so a row written moments ago can be missing. A row
@@ -45,7 +45,7 @@ func configHash(s string) string {
 // not unmarshal, a config that fails validation) is returned as a rejection,
 // so one team's bad config never hides another's. Only a DynamoDB error
 // fails the read.
-func (s *Store) ScanConfigs(ctx context.Context) (map[string]*types.PipelineConfig, []RejectedConfig, error) {
+func (s *Store) ListConfigs(ctx context.Context) (map[string]*types.PipelineConfig, []RejectedConfig, error) {
 	configs := make(map[string]*types.PipelineConfig)
 	var rejected []RejectedConfig
 
@@ -603,12 +603,12 @@ func (s *Store) ReleaseTriggerLock(ctx context.Context, pipelineID, schedule, da
 	return nil
 }
 
-// ScanRunningTriggers returns the RUNNING TRIGGER# rows: those on the live
+// ListRunningTriggers returns the RUNNING TRIGGER# rows: those on the live
 // index with live = RUNNING. The status filter keeps out a row left on the
 // index with another status, at the cost of reading it. The index is
 // eventually consistent, so a row can be returned RUNNING after it finished;
 // read the row itself before acting on it.
-func (s *Store) ScanRunningTriggers(ctx context.Context) ([]types.ControlRecord, error) {
+func (s *Store) ListRunningTriggers(ctx context.Context) ([]types.ControlRecord, error) {
 	var records []types.ControlRecord
 
 	err := QueryAll(ctx, s.Client, func(startKey map[string]ddbtypes.AttributeValue) *dynamodb.QueryInput {

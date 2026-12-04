@@ -22,7 +22,7 @@ import (
 // A dry-run pipeline never takes a trigger lock, so a RUNNING row for one is
 // left from before it switched to dry-run and is closed too.
 func detectStaleTriggers(ctx context.Context, d *lambda.Deps) error {
-	triggers, err := d.Store.ScanRunningTriggers(ctx)
+	triggers, err := d.Store.ListRunningTriggers(ctx)
 	if err != nil {
 		return err
 	}

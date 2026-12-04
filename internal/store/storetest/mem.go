@@ -156,8 +156,8 @@ var (
 
 // condition evaluates attribute_exists(PK), attribute_not_exists(PK),
 // attribute_not_exists(<map>.<field>),
-// "<name> = :value", "<name> <> :value" and, on numbers,
-// "<name> < :value" clauses joined by AND, with
+// "<name> = :value", "<name> <> :value", "begins_with(SK, :prefix)" and, on
+// numbers, "<name> < :value" clauses joined by AND, with
 // groups of those joined by OR (AND binds tighter), against item (nil when
 // absent).
 func condition(op string, expr *string, item map[string]ddbtypes.AttributeValue,
@@ -201,7 +201,10 @@ func clauseHolds(clause string, item map[string]ddbtypes.AttributeValue,
 		}
 		return n
 	}
+	prefix := prefixRE.FindStringSubmatch(clause)
 	switch m := compareRE.FindStringSubmatch(clause); {
+	case len(prefix) == 2 && values[prefix[1]] != nil:
+		return item != nil && strings.HasPrefix(str(item["SK"]), str(values[prefix[1]])), true
 	case notNestedRE.MatchString(clause):
 		path := notNestedRE.FindStringSubmatch(clause)
 		parent, _ := item[resolve(path[1])].(*ddbtypes.AttributeValueMemberM)
@@ -425,8 +428,8 @@ func queryKeys(in *dynamodb.QueryInput) (func(map[string]ddbtypes.AttributeValue
 	}, nil
 }
 
-// scan supports no filter, "SK = :sk" (store.ScanConfigs) or
-// "begins_with(SK, :x)" clauses joined by OR (store.ScanProblems).
+// scan supports no filter, "SK = :sk" or "begins_with(SK, :x)" clauses
+// joined by OR. The store itself runs no Scan.
 func (m *Mem) scan(_ context.Context, in *dynamodb.ScanInput) (*dynamodb.ScanOutput, error) {
 	keep := func(string) bool { return true }
 	switch expr := deref(in.FilterExpression); expr {

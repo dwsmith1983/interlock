@@ -13,7 +13,7 @@ import (
 )
 
 // ConfigCache caches all pipeline configs with TTL-based refresh. It holds
-// only the configs ScanConfigs accepted whose calendars resolve, so every
+// only the configs ListConfigs accepted whose calendars resolve, so every
 // Lambda sees the same set, and keeps the rejected rows beside them.
 type ConfigCache struct {
 	store    *Store
@@ -108,7 +108,7 @@ func (c *ConfigCache) refresh(ctx context.Context) (map[string]*types.PipelineCo
 		} else if err != nil {
 			return nil, nil, err
 		}
-		configs, rejected, err := c.store.ScanConfigs(ctx)
+		configs, rejected, err := c.store.ListConfigs(ctx)
 		if err != nil {
 			return nil, nil, err
 		}

@@ -146,9 +146,9 @@ func TestMem_ScanAndDelete(t *testing.T) {
 	fake, mem := storetest.NewMem()
 	mem.Put("control", storetest.ConfigRow("PIPELINE#p", `{"pipeline":{"id":"p"},"schedule":{"trigger":{"key":"upstream","check":"exists","cutoff":"23:59","cutoffDayOffset":7}}}`))
 	mem.Put("control", map[string]ddbtypes.AttributeValue{"PK": s("PIPELINE#p"), "SK": s("TRIGGER#s#d")})
-	configs, _, err := storetest.NewStore(fake).ScanConfigs(context.Background())
+	configs, _, err := storetest.NewStore(fake).ListConfigs(context.Background())
 	if err != nil || len(configs) != 1 || configs["p"] == nil {
-		t.Fatalf("ScanConfigs = %v, %v, want only p", configs, err)
+		t.Fatalf("ListConfigs = %v, %v, want only p", configs, err)
 	}
 	if _, err := fake.DeleteItem(context.Background(), &dynamodb.DeleteItemInput{
 		TableName: aws.String("control"), Key: map[string]ddbtypes.AttributeValue{"PK": s("PIPELINE#p"), "SK": s("TRIGGER#s#d")},
@@ -374,5 +374,20 @@ func TestMem_QueryLiveIndexStatusFilter(t *testing.T) {
 		ExpressionAttributeValues: map[string]ddbtypes.AttributeValue{":live": s(types.LiveRunning), ":running": s(types.TriggerStatusRunning)}})
 	if err != nil || out.Count != 1 || out.ScannedCount != 2 || out.Items[0]["SK"].(*ddbtypes.AttributeValueMemberS).Value != "TRIGGER#s#1" {
 		t.Fatalf("Query = %+v, %v; want TRIGGER#s#1 only, 2 scanned", out, err)
+	}
+}
+
+// TestMem_QueryLiveIndexPrefixFilter: a "begins_with(SK, :p)" filter keeps
+// only the indexed rows whose SK starts with the prefix.
+func TestMem_QueryLiveIndexPrefixFilter(t *testing.T) {
+	fake, mem := storetest.NewMem()
+	for _, sk := range []string{"PROBLEM#1#X", "SENSOR#x"} {
+		mem.Put("control", map[string]ddbtypes.AttributeValue{"PK": s("PIPELINE#a"), "SK": s(sk), "live": s(types.LiveProblem)})
+	}
+	out, err := fake.Query(context.Background(), &dynamodb.QueryInput{TableName: aws.String("control"), IndexName: aws.String(types.LiveIndex),
+		KeyConditionExpression: aws.String("live = :live"), FilterExpression: aws.String("begins_with(SK, :p)"),
+		ExpressionAttributeValues: map[string]ddbtypes.AttributeValue{":live": s(types.LiveProblem), ":p": s("PROBLEM#")}})
+	if err != nil || out.Count != 1 || out.ScannedCount != 2 || out.Items[0]["SK"].(*ddbtypes.AttributeValueMemberS).Value != "PROBLEM#1#X" {
+		t.Fatalf("Query = %+v, %v; want PROBLEM#1#X only, 2 scanned", out, err)
 	}
 }

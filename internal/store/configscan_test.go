@@ -46,9 +46,9 @@ func shortSHA(s string) string {
 	return hex.EncodeToString(sum[:])[:16]
 }
 
-// TestScanConfigs_SkipsBadRows: one team's bad CONFIG row must not hide every
+// TestListConfigs_SkipsBadRows: one team's bad CONFIG row must not hide every
 // other pipeline. Each bad row comes back as one rejection, the rest load.
-func TestScanConfigs_SkipsBadRows(t *testing.T) {
+func TestListConfigs_SkipsBadRows(t *testing.T) {
 	bad := []struct {
 		name, pk, wantID, wantReason string
 		config                       ddbtypes.AttributeValue
@@ -72,9 +72,9 @@ func TestScanConfigs_SkipsBadRows(t *testing.T) {
 		mem.Put("control", configRow(b.pk, b.config))
 	}
 
-	configs, rejected, err := storetest.NewStore(fake).ScanConfigs(context.Background())
+	configs, rejected, err := storetest.NewStore(fake).ListConfigs(context.Background())
 	if err != nil {
-		t.Fatalf("ScanConfigs: %v", err)
+		t.Fatalf("ListConfigs: %v", err)
 	}
 	if len(configs) != 2 || configs["good-a"] == nil || configs["good-b"] == nil {
 		t.Fatalf("configs = %v, want good-a and good-b", configs)
@@ -98,10 +98,10 @@ func TestScanConfigs_SkipsBadRows(t *testing.T) {
 	}
 }
 
-// TestScanConfigs_ReadsLiveIndex: configs come from the live index, so a
+// TestListConfigs_ReadsLiveIndex: configs come from the live index, so a
 // CONFIG row without live = CONFIG is not loaded, not even as a rejection,
 // while a rejected row on the index is still reported.
-func TestScanConfigs_ReadsLiveIndex(t *testing.T) {
+func TestListConfigs_ReadsLiveIndex(t *testing.T) {
 	fake, mem := storetest.NewMem()
 	mem.Put("control", configRow(types.PipelinePK("indexed"), sAttr(validConfig("indexed"))))
 	mem.Put("control", configRow(types.PipelinePK("broken"), sAttr(`{`)))
@@ -117,9 +117,9 @@ func TestScanConfigs_ReadsLiveIndex(t *testing.T) {
 		return memQuery(ctx, in)
 	}
 
-	configs, rejected, err := storetest.NewStore(fake).ScanConfigs(context.Background())
+	configs, rejected, err := storetest.NewStore(fake).ListConfigs(context.Background())
 	if err != nil {
-		t.Fatalf("ScanConfigs: %v", err)
+		t.Fatalf("ListConfigs: %v", err)
 	}
 	if len(configs) != 1 || configs["indexed"] == nil {
 		t.Errorf("configs = %v, want indexed only", configs)
@@ -132,9 +132,9 @@ func TestScanConfigs_ReadsLiveIndex(t *testing.T) {
 	}
 }
 
-// TestScanConfigs_Pages: a result over several pages is read to the end, so
+// TestListConfigs_Pages: a result over several pages is read to the end, so
 // each page starts where the last one stopped.
-func TestScanConfigs_Pages(t *testing.T) {
+func TestListConfigs_Pages(t *testing.T) {
 	fake, mem := storetest.NewMem()
 	for _, id := range []string{"a", "b", "c"} {
 		mem.Put("control", configRow(types.PipelinePK(id), sAttr(validConfig(id))))
@@ -149,9 +149,9 @@ func TestScanConfigs_Pages(t *testing.T) {
 		return memQuery(ctx, in)
 	}
 
-	configs, _, err := storetest.NewStore(fake).ScanConfigs(context.Background())
+	configs, _, err := storetest.NewStore(fake).ListConfigs(context.Background())
 	if err != nil || len(configs) != 3 || pages != 3 {
-		t.Fatalf("ScanConfigs = %v, %v over %d pages, want a, b and c over 3", configs, err, pages)
+		t.Fatalf("ListConfigs = %v, %v over %d pages, want a, b and c over 3", configs, err, pages)
 	}
 }
 
@@ -192,12 +192,12 @@ func TestConfigCache_RejectsInvalidConfig(t *testing.T) {
 	}
 }
 
-// TestScanConfigs_RejectsWindowsLongerThanExecutionTimeout: with
+// TestListConfigs_RejectsWindowsLongerThanExecutionTimeout: with
 // SFN_TIMEOUT_SECONDS set, a row whose evaluation and poll windows and retry
 // delay do not fit the execution timeout is rejected and the pipeline beside it
 // loads. Unset, not a number or not positive, the timeout is unknown and the
 // row loads.
-func TestScanConfigs_RejectsWindowsLongerThanExecutionTimeout(t *testing.T) {
+func TestListConfigs_RejectsWindowsLongerThanExecutionTimeout(t *testing.T) {
 	long := strings.Replace(validConfig("long"), `"schedule":{`, `"schedule":{"evaluation":{"window":"6h"},`, 1)
 	const reason = "schedule.evaluation.window 6h0m0s plus job.jobPollWindowSeconds 3600 (default) plus the longest retry delay 1m0s exceeds the Step Functions execution timeout 4h0m0s (sfn_timeout_seconds)"
 	tests := []struct {
@@ -225,9 +225,9 @@ func TestScanConfigs_RejectsWindowsLongerThanExecutionTimeout(t *testing.T) {
 			mem.Put("control", configRow(types.PipelinePK("good"), sAttr(validConfig("good"))))
 			mem.Put("control", configRow(types.PipelinePK("long"), sAttr(long)))
 
-			configs, rejected, err := storetest.NewStore(fake).ScanConfigs(context.Background())
+			configs, rejected, err := storetest.NewStore(fake).ListConfigs(context.Background())
 			if err != nil {
-				t.Fatalf("ScanConfigs: %v", err)
+				t.Fatalf("ListConfigs: %v", err)
 			}
 			if configs["good"] == nil || (configs["long"] == nil) != (tt.wantRejected != nil) {
 				t.Errorf("configs = %v, want good, and long only when not rejected", configs)
@@ -275,9 +275,9 @@ func TestConfigCache_LogsRejectionsAndHoldsWithNoneAccepted(t *testing.T) {
 	}
 }
 
-// TestScanConfigs_CutsLongReason: a rejection reason is cut to 1 KB on a rune
+// TestListConfigs_CutsLongReason: a rejection reason is cut to 1 KB on a rune
 // boundary, so a huge config cannot make a huge log line or alert.
-func TestScanConfigs_CutsLongReason(t *testing.T) {
+func TestListConfigs_CutsLongReason(t *testing.T) {
 	cfg := types.PipelineConfig{
 		Pipeline: types.PipelineIdentity{ID: "long"},
 		Schedule: types.ScheduleConfig{Include: &types.InclusionConfig{Dates: []string{"x" + strings.Repeat("é", 600)}},
@@ -294,9 +294,9 @@ func TestScanConfigs_CutsLongReason(t *testing.T) {
 	fake, mem := storetest.NewMem()
 	mem.Put("control", configRow(types.PipelinePK("long"), sAttr(string(data))))
 
-	_, rejected, err := storetest.NewStore(fake).ScanConfigs(context.Background())
+	_, rejected, err := storetest.NewStore(fake).ListConfigs(context.Background())
 	if err != nil || len(rejected) != 1 {
-		t.Fatalf("ScanConfigs = %+v, %v, want one rejection", rejected, err)
+		t.Fatalf("ListConfigs = %+v, %v, want one rejection", rejected, err)
 	}
 	if want := full[:1023]; rejected[0].Reason != want {
 		t.Fatalf("reason = %d bytes %q..., want the first 1023 bytes (the rune boundary before 1024)", len(rejected[0].Reason), rejected[0].Reason[:40])

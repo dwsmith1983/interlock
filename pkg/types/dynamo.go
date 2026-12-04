@@ -18,12 +18,15 @@ const ConfigSK = "CONFIG"
 // LiveAttr is the control-table attribute that puts a row on the sparse
 // LiveIndex. A CONFIG row carries LiveConfig; one without it is not loaded
 // by the config cache. A TRIGGER# row carries LiveRunning while its status is
-// RUNNING and nothing otherwise, so the watchdog reads only running rows.
+// RUNNING and nothing otherwise, so the watchdog reads only running rows. A
+// PROBLEM# row carries LiveProblem until its problem clears and the row is
+// deleted.
 const (
 	LiveAttr    = "live"
 	LiveIndex   = "live"
 	LiveConfig  = "CONFIG"
 	LiveRunning = "RUNNING"
+	LiveProblem = "PROBLEM"
 )
 
 // MappingPK and MappingSK key the one mapping row, outside every pipeline's

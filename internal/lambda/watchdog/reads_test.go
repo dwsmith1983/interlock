@@ -36,9 +36,10 @@ func TestHandleWatchdog_Reads(t *testing.T) {
 		Scheduler: rec, EventBridge: rec, EventBusName: "bus", NowFunc: func() time.Time { return readsNow },
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	d.ConfigCache.Mapping = d.Mapping
-	const rows = 2382 // control rows, so every Scan reads this many
-	const configs = 3 // CONFIG rows, all on the live index
-	const running = 1 // RUNNING trigger rows, all on the live index
+	const rows = 2382  // control rows; a pass runs no Scan, so it never reads them all
+	const configs = 3  // CONFIG rows, all on the live index
+	const running = 1  // RUNNING trigger rows, all on the live index
+	const problems = 2 // PROBLEM# rows, all on the live index, one each for daily and relative
 	if n := len(mem.Items("control")); n != rows {
 		t.Fatalf("control rows = %d, want %d", n, rows)
 	}
@@ -48,14 +49,14 @@ func TestHandleWatchdog_Reads(t *testing.T) {
 		t.Fatalf("HandleWatchdog: %v", err)
 	}
 
-	scan, query, get := storetest.ReadKey{Op: "Scan", Table: "control"}, storetest.ReadKey{Op: "Query", Table: "control"}, storetest.ReadKey{Op: "GetItem", Table: "control"}
+	query, get := storetest.ReadKey{Op: "Query", Table: "control"}, storetest.ReadKey{Op: "GetItem", Table: "control"}
 	jobs := storetest.ReadKey{Op: "Query", Table: "joblog"}
 	sources := []struct {
 		key          storetest.ReadKey
 		calls, items int
 	}{
-		{query, 1, running},     // ScanRunningTriggers: live index Query
-		{query, 1, configs},     // ScanConfigs, first config load: live index Query
+		{query, 1, running},     // ListRunningTriggers: live index Query
+		{query, 1, configs},     // ListConfigs, first config load: live index Query
 		{get, 1, 1},             // mapping row, first config load
 		{query, 3, 844},         // reconciliation: GetAllSensors, 61 + 720 + 63 SENSOR# rows
 		{query, 781, 781},       // reconciliation: HasTriggerForDate per user sensor row, 30 + 720 + 31, Limit 1
@@ -71,8 +72,9 @@ func TestHandleWatchdog_Reads(t *testing.T) {
 		{get, 1, 1},             // post-run: postrun-check marker, 2026-11-29 (sensor deadline 23h ago)
 		{query, 1, 9},           // relative SLA: GetSensorsBetween, first arrivals 2026-11-22 to today
 		{get, 2, 2},             // relative SLA: GetTrigger and breach marker, today
-		{scan, 1, rows},         // reminders: ScanProblems
-		{query, 1, configs},     // reminders: ScanConfigs after Invalidate, live index Query
+		{query, 1, problems},    // reminders: ListOpenProblems, live index Query
+		{query, 2, 0},           // reminders: STOP_REMINDERS# Query per pipeline with a problem, none written
+		{query, 1, configs},     // reminders: ListConfigs after Invalidate, live index Query
 		{get, 1, 1},             // reminders: mapping row after Invalidate
 		{get, 2, 2},             // reminders: GetTrigger per problem
 	}

@@ -43,7 +43,7 @@ func (c remindCase) start(t *testing.T) (pass func(at string) ([]types.Interlock
 		must(t, d.Store.SetTriggerStatus(context.Background(), "p", "cron", "2026-11-30", types.TriggerStatusRunning))
 	}
 	row := sItem("PK", types.PipelinePK("p"), "SK", types.ProblemSK("2026-11-30", cmp.Or(c.eventType, "SCHEDULE_MISSED")),
-		"schedule", "cron", "firstSeen", "2026-11-30T08:00:00Z", "lastSent", "2026-11-30T08:00:00Z")
+		"schedule", "cron", "firstSeen", "2026-11-30T08:00:00Z", "lastSent", "2026-11-30T08:00:00Z", types.LiveAttr, types.LiveProblem)
 	row["count"] = &ddbtypes.AttributeValueMemberN{Value: "1"}
 	mem.Put("control", row)
 	fake := d.Store.Client.(*storetest.FakeDynamo)
@@ -91,7 +91,7 @@ func (c remindCase) start(t *testing.T) (pass func(at string) ([]types.Interlock
 
 // problemRows is each PROBLEM# row left, as "<type> <lastSent hh:mm:ss> <count>".
 func problemRows(t *testing.T, s *store.Store) (rows []string) {
-	problems, err := s.ScanProblems(context.Background())
+	problems, err := s.ListOpenProblems(context.Background())
 	must(t, err)
 	for _, p := range problems {
 		rows = append(rows, fmt.Sprintf("%s %s %d", p.Type, p.LastSent[11:19], p.Count))
@@ -257,7 +257,7 @@ func TestSendReminders_Breaker(t *testing.T) {
 				for _, e := range got {
 					sent = append(sent, fmt.Sprintf("%s | %s | %v", e.Summary, e.Message, e.Detail))
 				}
-				problems, err := s.ScanProblems(ctx)
+				problems, err := s.ListOpenProblems(ctx)
 				must(t, err)
 				stoppedAt := "gone"
 				if len(problems) == 1 {

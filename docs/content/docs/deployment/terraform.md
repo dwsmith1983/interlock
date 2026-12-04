@@ -281,7 +281,7 @@ All tables have TTL enabled on the `ttl` attribute, point-in-time recovery on, a
 | stream-router | `{env}-interlock-stream-router` | Processes DynamoDB stream events, starts Step Functions executions |
 | orchestrator | `{env}-interlock-orchestrator` | Evaluates validation rules, triggers jobs, polls job status |
 | sla-monitor | `{env}-interlock-sla-monitor` | Checks SLA deadlines, emits breach events |
-| watchdog | `{env}-interlock-watchdog` | Scans for missed schedules and stale triggers |
+| watchdog | `{env}-interlock-watchdog` | Checks for missed schedules and stale triggers |
 | event-sink | `{env}-interlock-event-sink` | Captures all EventBridge events to the events table |
 | alert-dispatcher | `{env}-interlock-alert-dispatcher` | Formats and delivers Slack notifications from the alert queue |
 
