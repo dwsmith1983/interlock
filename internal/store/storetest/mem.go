@@ -315,7 +315,8 @@ func (m *Mem) query(_ context.Context, in *dynamodb.QueryInput) (*dynamodb.Query
 		last := items[len(items)-1]
 		out.LastEvaluatedKey = map[string]ddbtypes.AttributeValue{"PK": last["PK"], "SK": last["SK"]}
 	}
-	out.Count = int32(len(items))
+	// No query filter, so every item read is returned.
+	out.Count, out.ScannedCount = int32(len(items)), int32(len(items))
 	if in.Select != ddbtypes.SelectCount {
 		out.Items = items
 	}
