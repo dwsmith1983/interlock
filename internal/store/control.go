@@ -348,11 +348,22 @@ func (s *Store) ListRunKeys(ctx context.Context, pipelineID, fromDate, toDate st
 // read is eventually consistent, so a row written moments ago can be missing
 // or show its previous status.
 func (s *Store) ListTriggers(ctx context.Context, pipelineID, schedule, fromDate, toDate string) ([]types.ControlRecord, error) {
+	return s.listTriggers(ctx, pipelineID, schedule, fromDate, toDate, false)
+}
+
+// ListTriggersConsistent is ListTriggers with a strongly consistent read, so
+// every row written before the call is returned as last written.
+func (s *Store) ListTriggersConsistent(ctx context.Context, pipelineID, schedule, fromDate, toDate string) ([]types.ControlRecord, error) {
+	return s.listTriggers(ctx, pipelineID, schedule, fromDate, toDate, true)
+}
+
+func (s *Store) listTriggers(ctx context.Context, pipelineID, schedule, fromDate, toDate string, consistent bool) ([]types.ControlRecord, error) {
 	var recs []types.ControlRecord
 	err := QueryAll(ctx, s.Client, func(startKey map[string]ddbtypes.AttributeValue) *dynamodb.QueryInput {
 		return &dynamodb.QueryInput{
 			TableName:              &s.ControlTable,
 			KeyConditionExpression: aws.String("PK = :pk AND SK BETWEEN :from AND :to"),
+			ConsistentRead:         aws.Bool(consistent),
 			ExpressionAttributeValues: map[string]ddbtypes.AttributeValue{
 				":pk":   &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK(pipelineID)},
 				":from": &ddbtypes.AttributeValueMemberS{Value: types.TriggerSK(schedule, fromDate)},

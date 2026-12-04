@@ -1,11 +1,15 @@
 package watchdog
 
 import (
+	"bytes"
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,6 +17,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	ddbtypes "github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 
+	"github.com/dwsmith1983/interlock/internal/store/storetest"
 	"github.com/dwsmith1983/interlock/pkg/types"
 	"github.com/dwsmith1983/interlock/pkg/validation"
 )
@@ -302,4 +307,77 @@ func TestDetectMissedInclusionSchedules(t *testing.T) {
 			t.Run(tt.name, func(t *testing.T) { run(t, tt) })
 		}
 	})
+}
+
+// TestDetectMissedSchedules_SeesStaleClose: in a full pass the stale check
+// closes today's run, RUNNING since 07:00 with its job not started, before
+// the start-by check reads the trigger rows, so the date gets SFN_TIMEOUT and
+// no SCHEDULE_MISSED.
+func TestDetectMissedSchedules_SeesStaleClose(t *testing.T) {
+	d, _, rec := slaDeps(t, "", "", func(c *types.PipelineConfig) { c.Schedule.Cron, c.SLA = "0 8 * * *", nil })
+	ctx, now := context.Background(), d.Now()
+	d.Store.Now = func() time.Time { return now.Add(-2 * time.Hour) }
+	if _, err := d.Store.AcquireTriggerLock(ctx, "p", "cron", slaTestDate, time.Hour); err != nil {
+		t.Fatalf("lock: %v", err)
+	}
+	d.Store.Now = func() time.Time { return now }
+
+	if err := HandleWatchdog(ctx, d); err != nil {
+		t.Fatalf("HandleWatchdog: %v", err)
+	}
+
+	if want := []string{string(types.EventSFNTimeout)}; !slices.Equal(rec.events, want) {
+		t.Fatalf("events = %v, want %v", rec.events, want)
+	}
+}
+
+// TestDetectMissedSchedules_Reread: before SCHEDULE_MISSED the trigger row is
+// read again by key. A job that started after the check's Query gets no
+// alert, and a failed read is logged and sends nothing.
+func TestDetectMissedSchedules_Reread(t *testing.T) {
+	sk := types.TriggerSK("cron", slaTestDate)
+	for _, tt := range []struct {
+		name    string
+		fail    bool
+		wantLog string
+	}{
+		{name: "started after the Query"},
+		{name: "read fails", fail: true, wantLog: `level=ERROR msg="trigger re-read failed in start-by check" pipelineId=p date=` + slaTestDate},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			d, mem, rec := slaDeps(t, "", "", func(c *types.PipelineConfig) { c.Schedule.Cron, c.SLA = "0 8 * * *", nil })
+			var logs bytes.Buffer
+			d.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+			fake := d.Store.Client.(*storetest.FakeDynamo)
+			query, get := fake.QueryFn, fake.GetItemFn
+			fake.QueryFn = func(ctx context.Context, in *dynamodb.QueryInput) (*dynamodb.QueryOutput, error) {
+				out, err := query(ctx, in)
+				if from, ok := in.ExpressionAttributeValues[":from"].(*ddbtypes.AttributeValueMemberS); ok && !tt.fail && strings.HasPrefix(from.Value, types.TriggerSK("cron", "")) {
+					mem.Put("control", sItem("PK", types.PipelinePK("p"), "SK", sk, "status", types.TriggerStatusRunning, "startedAt", "2026-03-10T08:50:00Z"))
+				}
+				return out, err
+			}
+			fake.GetItemFn = func(ctx context.Context, in *dynamodb.GetItemInput) (*dynamodb.GetItemOutput, error) {
+				if tt.fail && in.Key["SK"].(*ddbtypes.AttributeValueMemberS).Value == sk {
+					return nil, errors.New("get failed")
+				}
+				return get(ctx, in)
+			}
+
+			if err := detectMissedSchedules(context.Background(), d); err != nil {
+				t.Fatalf("detectMissedSchedules: %v", err)
+			}
+
+			if len(rec.events) != 0 || !strings.Contains(logs.String(), tt.wantLog) {
+				t.Fatalf("events = %v, want none and %q logged; logs: %s", rec.events, tt.wantLog, logs.String())
+			}
+		})
+	}
+}
+
+// TestDetectMissedSchedules_TriggerQueryFails: a failed trigger Query is
+// logged and ends the start-by check for that pipeline only.
+func TestDetectMissedSchedules_TriggerQueryFails(t *testing.T) {
+	triggerQueryFails(t, detectMissedSchedules, "trigger lookup failed in start-by check",
+		func(c *types.PipelineConfig) { c.Schedule.Cron, c.SLA = "0 8 * * *", nil })
 }

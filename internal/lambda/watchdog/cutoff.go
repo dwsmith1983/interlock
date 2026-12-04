@@ -3,8 +3,10 @@ package watchdog
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	lambda "github.com/dwsmith1983/interlock/internal/lambda"
+	"github.com/dwsmith1983/interlock/pkg/types"
 )
 
 // checkTriggerDeadlines closes each RUN# key whose schedule.trigger.cutoff
@@ -36,6 +38,7 @@ func checkTriggerDeadlines(ctx context.Context, d *lambda.Deps) error {
 		}
 
 		scheduleID := lambda.ResolveScheduleID(cfg)
+		var triggers map[string]*types.ControlRecord // read at the first key past its cutoff
 		for _, key := range keys {
 			if !lambda.IsValidExecutionDate(key) {
 				d.Logger.Warn("skipping malformed RUN# key", "pipelineId", id, "runKey", key)
@@ -44,12 +47,13 @@ func checkTriggerDeadlines(ctx context.Context, d *lambda.Deps) error {
 			if !lambda.CutoffPassed(cfg, key, now) {
 				continue
 			}
-			tr, err := d.Store.GetTrigger(ctx, id, scheduleID, key)
-			if err != nil {
-				d.Logger.Error("trigger lookup failed in cutoff check", "pipelineId", id, "date", key, "error", err)
-				continue
+			if triggers == nil {
+				if triggers, err = listTriggers(ctx, d, id, scheduleID, from, to); err != nil {
+					d.Logger.Error("trigger lookup failed in cutoff check", "pipelineId", id, "error", err)
+					break
+				}
 			}
-			if tr != nil {
+			if triggers[key] != nil {
 				continue
 			}
 			// An error is retried on the next pass.
@@ -59,4 +63,19 @@ func checkTriggerDeadlines(ctx context.Context, d *lambda.Deps) error {
 		}
 	}
 	return nil
+}
+
+// listTriggers reads the pipeline's trigger rows for scheduleID from fromDate
+// through toDate in one strongly consistent Query, keyed by run key. Each
+// check reads its own, because reconciliation starts runs between checks.
+func listTriggers(ctx context.Context, d *lambda.Deps, id, scheduleID, fromDate, toDate string) (map[string]*types.ControlRecord, error) {
+	recs, err := d.Store.ListTriggersConsistent(ctx, id, scheduleID, fromDate, toDate)
+	if err != nil {
+		return nil, err
+	}
+	byKey := make(map[string]*types.ControlRecord, len(recs))
+	for i := range recs {
+		byKey[strings.TrimPrefix(recs[i].SK, types.TriggerSK(scheduleID, ""))] = &recs[i]
+	}
+	return byKey, nil
 }
