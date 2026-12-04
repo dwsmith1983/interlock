@@ -82,3 +82,32 @@ func TestListTriggers(t *testing.T) {
 		})
 	}
 }
+
+// TestListTriggersConsistent pins the strongly consistent read of the same
+// TRIGGER# range, paged.
+func TestListTriggersConsistent(t *testing.T) {
+	fake, mem := storetest.NewMem()
+	for _, sk := range []string{types.TriggerSK("stream", "2026-03-09"), types.TriggerSK("stream", "2026-03-10T05"), types.TriggerSK("cron", "2026-03-10")} {
+		mem.Put("control", map[string]ddbtypes.AttributeValue{"PK": sAttr(types.PipelinePK("p")), "SK": sAttr(sk)})
+	}
+	query := fake.QueryFn
+	fake.QueryFn = func(ctx context.Context, in *dynamodb.QueryInput) (*dynamodb.QueryOutput, error) {
+		if !aws.ToBool(in.ConsistentRead) {
+			t.Error("ListTriggersConsistent asked for an eventually consistent read")
+		}
+		in.Limit = aws.Int32(1)
+		return query(ctx, in)
+	}
+
+	recs, err := storetest.NewStore(fake).ListTriggersConsistent(context.Background(), "p", "stream", "2026-03-09", "2026-03-10")
+	if err != nil {
+		t.Fatalf("ListTriggersConsistent: %v", err)
+	}
+	var got []string
+	for _, r := range recs {
+		got = append(got, r.SK)
+	}
+	if want := []string{types.TriggerSK("stream", "2026-03-09"), types.TriggerSK("stream", "2026-03-10T05")}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("ListTriggersConsistent = %v, want %v", got, want)
+	}
+}

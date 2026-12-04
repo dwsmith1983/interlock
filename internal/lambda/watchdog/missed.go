@@ -38,6 +38,8 @@ func detectMissedSchedules(ctx context.Context, d *lambda.Deps) error {
 		}
 
 		loc := lambda.ResolveTimezone(cfg.Schedule.Timezone)
+		scheduleID := lambda.ResolveScheduleID(cfg)
+		var triggers map[string]*types.ControlRecord // read at the first key past its start-by
 		for _, key := range keys {
 			if !lambda.IsValidExecutionDate(key) {
 				d.Logger.Warn("skipping malformed RUN# key", "pipelineId", id, "runKey", key)
@@ -54,23 +56,26 @@ func detectMissedSchedules(ctx context.Context, d *lambda.Deps) error {
 			if !ok || now.Before(startBy) {
 				continue
 			}
-			checkStartBy(ctx, d, id, cfg, key, startBy)
+			if triggers == nil {
+				if triggers, err = listTriggers(ctx, d, id, scheduleID, from, to); err != nil {
+					d.Logger.Error("trigger lookup failed in start-by check", "pipelineId", id, "error", err)
+					break
+				}
+			}
+			checkStartBy(ctx, d, id, cfg, key, startBy, triggers[key])
 		}
 	}
 	return nil
 }
 
 // checkStartBy publishes SCHEDULE_MISSED for one run key past its start-by
-// time, unless its job started, its run finished, or it was alerted already.
-func checkStartBy(ctx context.Context, d *lambda.Deps, id string, cfg *types.PipelineConfig, key string, startBy time.Time) {
+// time, unless its job started (tr is its trigger row from the check's Query,
+// nil when there is none), its run finished, or it was alerted already. The
+// row is read again by key before the alert, as a run can start after the
+// Query.
+func checkStartBy(ctx context.Context, d *lambda.Deps, id string, cfg *types.PipelineConfig, key string, startBy time.Time, tr *types.ControlRecord) {
 	scheduleID := lambda.ResolveScheduleID(cfg)
-	tr, err := d.Store.GetTrigger(ctx, id, scheduleID, key)
-	if err != nil {
-		d.Logger.Error("trigger lookup failed in start-by check", "pipelineId", id, "date", key, "error", err)
-		return
-	}
-	// FAILED_FINAL has sent its own final alert.
-	if tr != nil && (tr.StartedAt != "" || tr.Status == types.TriggerStatusCompleted || tr.Status == types.TriggerStatusFailedFinal) {
+	if startByMet(tr) {
 		return
 	}
 
@@ -79,6 +84,14 @@ func checkStartBy(ctx context.Context, d *lambda.Deps, id string, cfg *types.Pip
 		if err != nil {
 			d.Logger.Error("dedup marker lookup failed in start-by check", "pipelineId", id, "date", key, "error", err)
 		}
+		return
+	}
+	tr, err := d.Store.GetTrigger(ctx, id, scheduleID, key)
+	if err != nil {
+		d.Logger.Error("trigger re-read failed in start-by check", "pipelineId", id, "date", key, "error", err)
+		return
+	}
+	if startByMet(tr) {
 		return
 	}
 
@@ -93,6 +106,13 @@ func checkStartBy(ctx context.Context, d *lambda.Deps, id string, cfg *types.Pip
 		d.Logger.Warn("failed to write start-by dedup marker", "error", err, "pipeline", id, "date", key)
 	}
 	d.Logger.Info("detected missed start-by time", "pipelineId", id, "schedule", scheduleID, "date", key, "startBy", alertDetail["startBy"])
+}
+
+// startByMet reports whether a trigger row shows the job started or the run
+// finished, so the start-by check sends nothing. FAILED_FINAL has sent its
+// own final alert.
+func startByMet(tr *types.ControlRecord) bool {
+	return tr != nil && (tr.StartedAt != "" || tr.Status == types.TriggerStatusCompleted || tr.Status == types.TriggerStatusFailedFinal)
 }
 
 // detectMissedInclusionSchedules checks pipelines with inclusion calendar config.

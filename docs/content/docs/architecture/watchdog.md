@@ -102,10 +102,14 @@ For each pipeline with schedule.cron that is not a dry run:
     Start-by = the cron's first fire in the key's local day (or hour)
     No fire in that period, or now before start-by → skip
 
-    Read TRIGGER#cron#<key>
+    Find TRIGGER#cron#<key> among the pipeline's TRIGGER#cron# rows in the
+    same range, read with one consistent Query at the first key that gets here
+    (a failed Query is logged and skips the pipeline's remaining keys)
     startedAt set, or status COMPLETED or FAILED_FINAL → started (skip)
 
     Marker SENSOR#schedule-missed-check#<key> present → already alerted (skip)
+    Read TRIGGER#cron#<key> again by key; started as above → skip
+    (a failed read is logged and the key waits for the next pass)
     Publish SCHEDULE_MISSED; on success, write the marker
 ```
 

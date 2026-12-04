@@ -61,13 +61,13 @@ func TestHandleWatchdog_Reads(t *testing.T) {
 		{query, 3, 844},         // reconciliation: GetAllSensors, 61 + 720 + 63 SENSOR# rows
 		{query, 781, 781},       // reconciliation: HasTriggerForDate per user sensor row, 30 + 720 + 31, Limit 1
 		{query, 1, 9},           // start-by: ListRunKeys, daily, 2026-11-22 to today
-		{get, 9, 9},             // start-by: GetTrigger per key past 06:00, completed ones included
+		{query, 1, 8},           // start-by: ListTriggersConsistent, daily, 8 rows 2026-11-22 to 29 (none today)
 		{get, 1, 1},             // start-by: schedule-missed marker, today not started
 		{query, 1, 9},           // SLA: ListRunKeys, daily
 		{get, 1, 1},             // SLA: GetTrigger, today only (every other breach has passed)
 		{jobs, 1, 0},            // SLA: RunFinished reads job rows, no trigger row today
 		{query, 3, 9 + 202},     // cutoff: ListRunKeys for all three, 9 daily and 202 hourly keys from 2026-11-22, none for relative
-		{get, 8 + 201, 8 + 201}, // cutoff: GetTrigger per key past its cutoff: daily 22 to 29 (23:59), hourly 22T00 to 30T08 (:59 of the next hour)
+		{query, 1 + 1, 8 + 202}, // cutoff: ListTriggersConsistent, daily 22 to 29 and hourly 22T00 to 30T09; none for relative, which has no RUN# key
 		{query, 1, 8},           // post-run: ListTriggers, daily, 2026-11-22 to 29
 		{get, 1, 1},             // post-run: postrun-check marker, 2026-11-29 (sensor deadline 23h ago)
 		{query, 1, 9},           // relative SLA: GetSensorsBetween, first arrivals 2026-11-22 to today
