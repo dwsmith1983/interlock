@@ -15,6 +15,14 @@ func PipelinePK(pipelineID string) string { return "PIPELINE#" + pipelineID }
 // ConfigSK is the sort key for the pipeline configuration record.
 const ConfigSK = "CONFIG"
 
+// LiveAttr is the control-table attribute that puts a row on the sparse
+// LiveIndex. A CONFIG row carries LiveConfig.
+const (
+	LiveAttr   = "live"
+	LiveIndex  = "live"
+	LiveConfig = "CONFIG"
+)
+
 // MappingPK and MappingSK key the one mapping row, outside every pipeline's
 // PIPELINE# partition and outside the SK = CONFIG scan.
 const (

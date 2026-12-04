@@ -2,6 +2,7 @@ package storetest
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -10,8 +11,11 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	ddbtypes "github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
+
+	"github.com/dwsmith1983/interlock/pkg/types"
 )
 
 // Mem is an in-memory set of DynamoDB tables keyed by PK and SK. It
@@ -51,6 +55,20 @@ func (m *Mem) Items(table string) []map[string]ddbtypes.AttributeValue {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.sorted(table, func(map[string]ddbtypes.AttributeValue) bool { return true })
+}
+
+// ConfigRow builds the CONFIG row under pk carrying live = CONFIG. An empty
+// config leaves the config attribute out.
+func ConfigRow(pk, config string) map[string]ddbtypes.AttributeValue {
+	item := map[string]ddbtypes.AttributeValue{
+		"PK":           &ddbtypes.AttributeValueMemberS{Value: pk},
+		"SK":           &ddbtypes.AttributeValueMemberS{Value: types.ConfigSK},
+		types.LiveAttr: &ddbtypes.AttributeValueMemberS{Value: types.LiveConfig},
+	}
+	if config != "" {
+		item["config"] = &ddbtypes.AttributeValueMemberS{Value: config}
+	}
+	return item
 }
 
 func (m *Mem) table(name string) map[string]map[string]ddbtypes.AttributeValue {
@@ -134,22 +152,32 @@ func condition(op string, expr *string, item map[string]ddbtypes.AttributeValue,
 	if expr == nil {
 		return nil
 	}
-	holds := false
-	for _, group := range strings.Split(*expr, " OR ") {
+	ok, err := holds(op, "ConditionExpression", *expr, item, names, values)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return &ddbtypes.ConditionalCheckFailedException{Message: expr}
+	}
+	return nil
+}
+
+// holds evaluates expr, in the forms condition describes, against item.
+func holds(op, field, expr string, item map[string]ddbtypes.AttributeValue,
+	names map[string]string, values map[string]ddbtypes.AttributeValue) (bool, error) {
+	result := false
+	for _, group := range strings.Split(expr, " OR ") {
 		all := true
 		for _, clause := range strings.Split(group, " AND ") {
 			ok, known := clauseHolds(clause, item, names, values)
 			if !known {
-				return unsupported(op, "ConditionExpression", expr)
+				return false, unsupported(op, field, &expr)
 			}
 			all = all && ok
 		}
-		holds = holds || all
+		result = result || all
 	}
-	if !holds {
-		return &ddbtypes.ConditionalCheckFailedException{Message: expr}
-	}
-	return nil
+	return result, nil
 }
 
 func clauseHolds(clause string, item map[string]ddbtypes.AttributeValue,
@@ -213,6 +241,8 @@ var (
 	updateRE = regexp.MustCompile(`^(?:SET ([^=]+ = :\w+(?:, [^=]+ = :\w+)*))?(?: ?REMOVE ([#\w]+(?:, [#\w]+)*))?$`)
 	prefixRE = regexp.MustCompile(`^begins_with\(SK, (:\w+)\)$`)
 	queryRE  = regexp.MustCompile(`^PK = (:\w+)(?: AND begins_with\(SK, (:\w+)\)| AND SK BETWEEN (:\w+) AND (:\w+))?$`)
+	liveRE   = regexp.MustCompile(`^` + types.LiveAttr + ` = (:\w+)$`)
+	nameRE   = regexp.MustCompile(`[#:]?\w+`) // names, placeholders and keywords in an expression
 )
 
 // updateItem supports "[SET a = :x[, b = :y]] [REMOVE c[, d]]", creating the
@@ -275,30 +305,31 @@ func (m *Mem) updateItem(_ context.Context, in *dynamodb.UpdateItemInput) (*dyna
 }
 
 // query supports "PK = :pk [AND begins_with(SK, :prefix) | AND SK BETWEEN
-// :from AND :to]" with ScanIndexForward, Limit, ExclusiveStartKey and Select
-// COUNT.
+// :from AND :to]" on the table and "live = :v" on the live index, with
+// ScanIndexForward, Limit, ExclusiveStartKey and Select COUNT. An index
+// Query also takes a FilterExpression in the forms condition supports, except
+// one naming the index key, which DynamoDB refuses. As in DynamoDB, Limit and
+// ScannedCount count the items before the filter.
 func (m *Mem) query(_ context.Context, in *dynamodb.QueryInput) (*dynamodb.QueryOutput, error) {
-	match := queryRE.FindStringSubmatch(deref(in.KeyConditionExpression))
-	if match == nil {
-		return nil, unsupported("Query", "KeyConditionExpression", in.KeyConditionExpression)
+	keep, err := queryKeys(in)
+	if err != nil {
+		return nil, err
 	}
 	if in.FilterExpression != nil {
-		return nil, unsupported("Query", "FilterExpression", in.FilterExpression)
-	}
-	pk, prefix := str(in.ExpressionAttributeValues[match[1]]), ""
-	if match[2] != "" {
-		prefix = str(in.ExpressionAttributeValues[match[2]])
-	}
-	inRange := func(string) bool { return true }
-	if match[3] != "" {
-		from, to := str(in.ExpressionAttributeValues[match[3]]), str(in.ExpressionAttributeValues[match[4]])
-		inRange = func(sk string) bool { return from <= sk && sk <= to }
+		if in.IndexName == nil {
+			return nil, unsupported("Query", "FilterExpression", in.FilterExpression)
+		}
+		for _, name := range nameRE.FindAllString(*in.FilterExpression, -1) {
+			if name == types.LiveAttr || in.ExpressionAttributeNames[name] == types.LiveAttr {
+				return nil, errors.New("storetest.Mem Query: ValidationException: Filter Expression can only contain non-primary key attributes: Primary key attribute: live")
+			}
+		}
+		if _, err := holds("Query", "FilterExpression", *in.FilterExpression, nil, in.ExpressionAttributeNames, in.ExpressionAttributeValues); err != nil {
+			return nil, err
+		}
 	}
 	m.mu.Lock()
-	items := m.sorted(*in.TableName, func(it map[string]ddbtypes.AttributeValue) bool {
-		sk := str(it["SK"])
-		return str(it["PK"]) == pk && strings.HasPrefix(sk, prefix) && inRange(sk)
-	})
+	items := m.sorted(*in.TableName, keep)
 	m.mu.Unlock()
 	backward := in.ScanIndexForward != nil && !*in.ScanIndexForward
 	if backward {
@@ -314,13 +345,71 @@ func (m *Mem) query(_ context.Context, in *dynamodb.QueryInput) (*dynamodb.Query
 		items = items[:*in.Limit]
 		last := items[len(items)-1]
 		out.LastEvaluatedKey = map[string]ddbtypes.AttributeValue{"PK": last["PK"], "SK": last["SK"]}
+		if in.IndexName != nil {
+			out.LastEvaluatedKey[types.LiveAttr] = last[types.LiveAttr]
+		}
 	}
-	// No query filter, so every item read is returned.
-	out.Count, out.ScannedCount = int32(len(items)), int32(len(items))
+	out.ScannedCount = int32(len(items))
+	if in.FilterExpression != nil {
+		items = slices.DeleteFunc(items, func(it map[string]ddbtypes.AttributeValue) bool {
+			ok, _ := holds("Query", "FilterExpression", *in.FilterExpression, it, in.ExpressionAttributeNames, in.ExpressionAttributeValues)
+			return !ok
+		})
+	}
+	out.Count = int32(len(items))
 	if in.Select != ddbtypes.SelectCount {
 		out.Items = items
 	}
 	return out, nil
+}
+
+// queryKeys returns the test for the items in's key condition matches. A
+// live key condition needs IndexName live, a non-empty string value and, as
+// on any global secondary index, no ConsistentRead. It matches the rows whose
+// live attribute is that string.
+func queryKeys(in *dynamodb.QueryInput) (func(map[string]ddbtypes.AttributeValue) bool, error) {
+	values := in.ExpressionAttributeValues
+	if live := liveRE.FindStringSubmatch(deref(in.KeyConditionExpression)); live != nil {
+		switch {
+		case deref(in.IndexName) != types.LiveIndex:
+			return nil, fmt.Errorf("storetest.Mem Query: %q needs IndexName %q", deref(in.KeyConditionExpression), types.LiveIndex)
+		case aws.ToBool(in.ConsistentRead):
+			return nil, errors.New("storetest.Mem Query: ValidationException: Consistent reads are not supported on global secondary indexes")
+		}
+		want, ok := values[live[1]].(*ddbtypes.AttributeValueMemberS)
+		switch {
+		case values[live[1]] == nil:
+			return nil, fmt.Errorf("storetest.Mem Query: ValidationException: An expression attribute value used in expression is not defined; attribute value: %s", live[1])
+		case !ok:
+			return nil, errors.New("storetest.Mem Query: ValidationException: One or more parameter values were invalid: Condition parameter type does not match schema type")
+		case want.Value == "":
+			return nil, errors.New("storetest.Mem Query: ValidationException: One or more parameter values are not valid. The AttributeValue for a key attribute cannot contain an empty string value. Key: live")
+		}
+		return func(it map[string]ddbtypes.AttributeValue) bool {
+			got, ok := it[types.LiveAttr].(*ddbtypes.AttributeValueMemberS)
+			return ok && got.Value == want.Value
+		}, nil
+	}
+	if in.IndexName != nil {
+		return nil, unsupported("Query", "IndexName", in.IndexName)
+	}
+	match := queryRE.FindStringSubmatch(deref(in.KeyConditionExpression))
+	if match == nil {
+		return nil, unsupported("Query", "KeyConditionExpression", in.KeyConditionExpression)
+	}
+	pk, prefix := str(values[match[1]]), ""
+	if match[2] != "" {
+		prefix = str(values[match[2]])
+	}
+	inRange := func(string) bool { return true }
+	if match[3] != "" {
+		from, to := str(values[match[3]]), str(values[match[4]])
+		inRange = func(sk string) bool { return from <= sk && sk <= to }
+	}
+	return func(it map[string]ddbtypes.AttributeValue) bool {
+		sk := str(it["SK"])
+		return str(it["PK"]) == pk && strings.HasPrefix(sk, prefix) && inRange(sk)
+	}, nil
 }
 
 // scan supports no filter, "SK = :sk" (store.ScanConfigs) or
