@@ -144,7 +144,7 @@ func TestMem_QueryBetween(t *testing.T) {
 
 func TestMem_ScanAndDelete(t *testing.T) {
 	fake, mem := storetest.NewMem()
-	mem.Put("control", map[string]ddbtypes.AttributeValue{"PK": s("PIPELINE#p"), "SK": s(types.ConfigSK), "config": s(`{"pipeline":{"id":"p"},"schedule":{"trigger":{"key":"upstream","check":"exists","cutoff":"23:59","cutoffDayOffset":7}}}`)})
+	mem.Put("control", storetest.ConfigRow("PIPELINE#p", `{"pipeline":{"id":"p"},"schedule":{"trigger":{"key":"upstream","check":"exists","cutoff":"23:59","cutoffDayOffset":7}}}`))
 	mem.Put("control", map[string]ddbtypes.AttributeValue{"PK": s("PIPELINE#p"), "SK": s("TRIGGER#s#d")})
 	configs, _, err := storetest.NewStore(fake).ScanConfigs(context.Background())
 	if err != nil || len(configs) != 1 || configs["p"] == nil {
@@ -268,5 +268,95 @@ func TestMem_ConditionNumberLess(t *testing.T) {
 		if got := err == nil; got != tc.want || (err != nil && !errors.As(err, &ccfe)) {
 			t.Errorf("ttl %q now %s: err = %v, want written %v (else a conditional check failure)", tc.ttl, tc.now, err, tc.want)
 		}
+	}
+}
+
+// TestMem_QueryLiveIndex: a Query on the live index matches the live
+// attribute, needs IndexName and a string value, rejects ConsistentRead and
+// a filter on the index key, applies the filter after Limit (ScannedCount
+// counts before it) and pages with a LastEvaluatedKey holding PK, SK and
+// live. A table Query takes no filter.
+func TestMem_QueryLiveIndex(t *testing.T) {
+	fake, mem := storetest.NewMem()
+	for _, pk := range []string{"PIPELINE#a", "PIPELINE#b", "PIPELINE#c"} {
+		mem.Put("control", storetest.ConfigRow(pk, "{}"))
+	}
+	mem.Put("control", map[string]ddbtypes.AttributeValue{"PK": s("PIPELINE#b"), "SK": s("SENSOR#x"), "live": s(types.LiveConfig)})
+	mem.Put("control", map[string]ddbtypes.AttributeValue{"PK": s("PIPELINE#d"), "SK": s(types.ConfigSK)}) // no live
+	ctx := context.Background()
+	in := func() *dynamodb.QueryInput {
+		return &dynamodb.QueryInput{TableName: aws.String("control"), IndexName: aws.String(types.LiveIndex),
+			KeyConditionExpression: aws.String("live = :live"), FilterExpression: aws.String("SK = :sk"),
+			ExpressionAttributeValues: map[string]ddbtypes.AttributeValue{":live": s(types.LiveConfig), ":sk": s(types.ConfigSK)}}
+	}
+	pks := func(out *dynamodb.QueryOutput) string {
+		var got []string
+		for _, it := range out.Items {
+			got = append(got, it["PK"].(*ddbtypes.AttributeValueMemberS).Value)
+		}
+		return strings.Join(got, ",")
+	}
+
+	query := func(q *dynamodb.QueryInput) *dynamodb.QueryOutput {
+		out, err := fake.Query(ctx, q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	all := query(in())
+	if pks(all) != "PIPELINE#a,PIPELINE#b,PIPELINE#c" || all.Count != 3 || all.ScannedCount != 4 {
+		t.Fatalf("index query = %s count %d scanned %d; want a,b,c, 3 and 4", pks(all), all.Count, all.ScannedCount)
+	}
+
+	paged := in()
+	paged.Limit = aws.Int32(2)
+	first := query(paged)
+	if pks(first) != "PIPELINE#a,PIPELINE#b" || first.ScannedCount != 2 {
+		t.Fatalf("first page = %s scanned %d; want a,b and 2", pks(first), first.ScannedCount)
+	}
+	if k := first.LastEvaluatedKey; len(k) != 3 || k["PK"] == nil || k["SK"] == nil || k["live"] == nil {
+		t.Fatalf("LastEvaluatedKey = %v, want PK, SK and live", k)
+	}
+	paged.ExclusiveStartKey = first.LastEvaluatedKey
+	second := query(paged)
+	if pks(second) != "PIPELINE#c" || second.ScannedCount != 2 || second.LastEvaluatedKey != nil {
+		t.Fatalf("second page = %s scanned %d last %v; want c (SENSOR#x filtered out), 2 and no last key",
+			pks(second), second.ScannedCount, second.LastEvaluatedKey)
+	}
+
+	noIndex := in()
+	noIndex.IndexName = nil
+	if _, err := fake.Query(ctx, noIndex); err == nil {
+		t.Error("live key condition without IndexName succeeded, want an error")
+	}
+	consistent := in()
+	consistent.ConsistentRead = aws.Bool(true)
+	if _, err := fake.Query(ctx, consistent); err == nil || !strings.Contains(err.Error(), "ValidationException") {
+		t.Errorf("ConsistentRead on the index: err = %v, want a ValidationException", err)
+	}
+	for name, value := range map[string]ddbtypes.AttributeValue{"missing": nil, "number": &ddbtypes.AttributeValueMemberN{Value: "1"}} {
+		badValue := in()
+		badValue.ExpressionAttributeValues = map[string]ddbtypes.AttributeValue{":sk": s(types.ConfigSK)}
+		if value != nil {
+			badValue.ExpressionAttributeValues[":live"] = value
+		}
+		if _, err := fake.Query(ctx, badValue); err == nil || !strings.Contains(err.Error(), "ValidationException") {
+			t.Errorf("%s :live value: err = %v, want a ValidationException", name, err)
+		}
+	}
+	for filter, names := range map[string]map[string]string{"live = :live": nil, "#l = :live": {"#l": "live"}} {
+		onKey := in()
+		onKey.FilterExpression, onKey.ExpressionAttributeNames = aws.String(filter), names
+		onKey.ExpressionAttributeValues = map[string]ddbtypes.AttributeValue{":live": s(types.LiveConfig)}
+		if _, err := fake.Query(ctx, onKey); err == nil || !strings.Contains(err.Error(), "ValidationException") {
+			t.Errorf("filter %q on the index key: err = %v, want a ValidationException", filter, err)
+		}
+	}
+	table := &dynamodb.QueryInput{TableName: aws.String("control"), KeyConditionExpression: aws.String("PK = :pk"), FilterExpression: aws.String("SK = :sk"),
+		ExpressionAttributeValues: map[string]ddbtypes.AttributeValue{":pk": s("PIPELINE#a"), ":sk": s(types.ConfigSK)}}
+	if _, err := fake.Query(ctx, table); err == nil || !strings.Contains(err.Error(), "unsupported FilterExpression") {
+		t.Errorf("filter on a table Query: err = %v, want unsupported", err)
 	}
 }
