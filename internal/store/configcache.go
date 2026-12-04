@@ -56,7 +56,7 @@ func (c *ConfigCache) GetAll(ctx context.Context) (map[string]*types.PipelineCon
 	return configs, err
 }
 
-// Rejected returns a copy of the CONFIG rows the last scan rejected,
+// Rejected returns a copy of the CONFIG rows the last load rejected,
 // refreshing if stale.
 func (c *ConfigCache) Rejected(ctx context.Context) ([]RejectedConfig, error) {
 	_, rejected, err := c.load(ctx)
@@ -75,7 +75,7 @@ func (c *ConfigCache) load(ctx context.Context) (map[string]*types.PipelineConfi
 }
 
 // fresh reports whether the last load is within the TTL; c.mu must be held.
-// It does not look at the contents, so a scan that accepted nothing is
+// It does not look at the contents, so a load that accepted nothing is
 // cached like any other.
 func (c *ConfigCache) fresh() bool { return c.store.now().Sub(c.loadedAt) < c.ttl }
 
@@ -155,7 +155,7 @@ func calendarRanges(names []string, m *types.Mapping, unreadable string) (skip [
 	return skip, ""
 }
 
-// logRejected warns once for each row the last scan rejected; c.mu must be held.
+// logRejected warns once for each row the last load rejected; c.mu must be held.
 func (c *ConfigCache) logRejected(ctx context.Context) {
 	logger := c.Logger
 	if logger == nil {

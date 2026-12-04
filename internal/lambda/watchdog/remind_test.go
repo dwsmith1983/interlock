@@ -37,7 +37,7 @@ func (c remindCase) start(t *testing.T) (pass func(at string) ([]types.Interlock
 	putMapping(mem, cmp.Or(c.mapping, fmt.Sprintf(`{"pipelines":{"p":{"criticality":%q}},"levels":{%s}}`, c.level, levels)))
 	putConfig(t, mem, "p", nil)
 	if c.rejected {
-		mem.Put("control", sItem("PK", types.PipelinePK("p"), "SK", types.ConfigSK, "config", `{"pipeline":{"id":"p"}}`))
+		mem.Put("control", storetest.ConfigRow(types.PipelinePK("p"), `{"pipeline":{"id":"p"}}`))
 	}
 	if c.running {
 		must(t, d.Store.SetTriggerStatus(context.Background(), "p", "cron", "2026-11-30", types.TriggerStatusRunning))

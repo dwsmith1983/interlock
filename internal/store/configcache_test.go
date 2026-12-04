@@ -26,6 +26,7 @@ func seedConfig(mock *mockDDB, cfg types.PipelineConfig) {
 		"PK":     &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK(cfg.Pipeline.ID)},
 		"SK":     &ddbtypes.AttributeValueMemberS{Value: types.ConfigSK},
 		"config": &ddbtypes.AttributeValueMemberS{Value: string(data)},
+		"live":   &ddbtypes.AttributeValueMemberS{Value: types.LiveConfig},
 	})
 }
 
@@ -81,8 +82,8 @@ func TestScanConfigs_DynamoError(t *testing.T) {
 	mock := newMockDDB()
 	s := newTestStore(mock)
 
-	injected := errors.New("scan throttled")
-	mock.errFn = errOnOp("Scan", injected)
+	injected := errors.New("query throttled")
+	mock.errFn = errOnOp("Query", injected)
 
 	_, _, err := s.ScanConfigs(context.Background())
 	if err == nil {
@@ -91,7 +92,7 @@ func TestScanConfigs_DynamoError(t *testing.T) {
 	if !errors.Is(err, injected) {
 		t.Errorf("expected wrapped injected error, got: %v", err)
 	}
-	if !strings.Contains(err.Error(), "scan configs") {
+	if !strings.Contains(err.Error(), "query configs") {
 		t.Errorf("expected context in error message, got: %v", err)
 	}
 }
@@ -340,7 +341,7 @@ func TestConfigCache_ScanError(t *testing.T) {
 	s := newTestStore(mock)
 
 	injected := errors.New("dynamo unavailable")
-	mock.errFn = errOnOp("Scan", injected)
+	mock.errFn = errOnOp("Query", injected)
 
 	cache := NewConfigCache(s, 5*time.Minute)
 

@@ -279,7 +279,7 @@ func TestRelativeSLAQueryError(t *testing.T) {
 	var logs bytes.Buffer
 	d.Logger = slog.New(slog.NewTextHandler(&logs, nil))
 	ctx, pk := context.Background(), types.PipelinePK("q")
-	mem.Put("control", sItem("PK", pk, "SK", types.ConfigSK, "config",
+	mem.Put("control", storetest.ConfigRow(pk,
 		`{"pipeline":{"id":"q"},"schedule":{"trigger":{"key":"upstream","check":"exists","cutoff":"23:59"}},"sla":{"maxDuration":"1h"}}`))
 	mem.Put("control", sItem("PK", pk, "SK", types.TriggerSK("stream", slaTestDate), "status", types.TriggerStatusRunning))
 	for _, id := range []string{"p", "q"} {
@@ -291,7 +291,7 @@ func TestRelativeSLAQueryError(t *testing.T) {
 	fake := d.Store.Client.(*storetest.FakeDynamo)
 	failed, query := "", fake.QueryFn
 	fake.QueryFn = func(ctx context.Context, in *dynamodb.QueryInput) (*dynamodb.QueryOutput, error) {
-		if aws.ToString(in.TableName) == "control" && failed == "" {
+		if aws.ToString(in.TableName) == "control" && in.IndexName == nil && failed == "" {
 			failed = strings.TrimPrefix(in.ExpressionAttributeValues[":pk"].(*ddbtypes.AttributeValueMemberS).Value, types.PipelinePK(""))
 			return nil, errors.New("throttled")
 		}

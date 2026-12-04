@@ -953,9 +953,11 @@ func TestScenarioSLAWarningDuringRetry(t *testing.T) {
 // type (command), and one whose schedule.timezone is not a zone name
 // (America/NewYork) are reported the same way and never launch, though their
 // sensors are ready. The bad ID is not a pipeline ID, so its reports carry no
-// pipeline and name the ID only in the message.
+// pipeline and name the ID only in the message. A CONFIG row written without
+// live = CONFIG is reported once, by the stream-router on its write.
 func TestScenarioBadConfigIsolated(t *testing.T) {
 	const id, bad, badID, badType, badZone = "bad-config-neighbour", "bad-config", "bad.config-id", "bad-config-type", "bad-config-zone"
+	const noLive = "bad-config-no-live" // off the live index: the stream-router reports its write once
 	typeCfg := scenarioConfig(badType)
 	typeCfg.Job = types.JobConfig{Type: "command", Config: map[string]interface{}{"command": "true"}}
 	zoneCfg := scenarioConfig(badZone)
@@ -973,12 +975,15 @@ func TestScenarioBadConfigIsolated(t *testing.T) {
 	for pipeline, config := range badConfigs {
 		sum := sha256.Sum256([]byte(config))
 		pk := &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK(pipeline)}
-		putItem(t, map[string]ddbtypes.AttributeValue{"PK": pk, "SK": &ddbtypes.AttributeValueMemberS{Value: types.ConfigSK},
-			"config": &ddbtypes.AttributeValueMemberS{Value: config}})
+		putItem(t, configItem(pipeline, config))
 		for _, sk := range []string{types.ConfigSK, "CONFIG_INVALID#" + hex.EncodeToString(sum[:])[:16]} {
 			keys = append(keys, map[string]ddbtypes.AttributeValue{"PK": pk, "SK": &ddbtypes.AttributeValueMemberS{Value: sk}})
 		}
 	}
+	unindexed := configItem(noLive, `{"pipeline":{"id":"`+noLive+`"}}`)
+	delete(unindexed, types.LiveAttr)
+	putItem(t, unindexed)
+	keys = append(keys, map[string]ddbtypes.AttributeValue{"PK": unindexed["PK"], "SK": unindexed["SK"]})
 	t.Cleanup(func() { // the configs and their markers; later watchdog passes would report them again
 		ctx, cancel := callCtx()
 		defer cancel()
@@ -1014,6 +1019,8 @@ func TestScenarioBadConfigIsolated(t *testing.T) {
 		waitAlerts(t, b, alert{b, "", invalid}, alert{b, "", invalid})
 	}
 	waitIDReports(t, badID, 2)
+	waitEvents(t, noLive, "", map[string]int{invalid: 1}) // no watchdog pass reports it
+	waitAlerts(t, noLive, alert{noLive, "", invalid})
 	waitAlerts(t, unnamedConfig(badID), alert{unnamedConfig(badID), "", invalid}, alert{unnamedConfig(badID), "", invalid})
 	if evs := events(t, badID); len(evs) != 0 {
 		t.Errorf("%s events = %+v, want none under the bad ID", badID, evs)
@@ -1067,11 +1074,7 @@ func TestScenarioInfraFailure(t *testing.T) {
 		}
 		return exec != ""
 	})
-	putItem(t, map[string]ddbtypes.AttributeValue{
-		"PK":     &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK(id)},
-		"SK":     &ddbtypes.AttributeValueMemberS{Value: types.ConfigSK},
-		"config": &ddbtypes.AttributeValueMemberS{Value: "{"},
-	})
+	putItem(t, configItem(id, "{"))
 
 	infra := string(types.EventInfraFailure)
 	waitEvents(t, id, date, map[string]int{string(types.EventJobTriggered): 1, infra: 1})

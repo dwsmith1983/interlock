@@ -12,6 +12,7 @@ import (
 
 	lambda "github.com/dwsmith1983/interlock/internal/lambda"
 	"github.com/dwsmith1983/interlock/pkg/types"
+	"github.com/dwsmith1983/interlock/pkg/validation"
 )
 
 const (
@@ -93,6 +94,9 @@ func handleRecord(ctx context.Context, d *lambda.Deps, record events.DynamoDBEve
 	case isCachedRow(sk):
 		d.Logger.Info("config or mapping changed, invalidating caches", "pk", pk, "sk", sk)
 		d.ConfigCache.Invalidate() // invalidates ConfigCache.Mapping too
+		if sk == types.ConfigSK && !hasLiveConfig(record.Change.NewImage) {
+			return reportUnindexedConfig(ctx, d, pk)
+		}
 		return nil
 	case strings.HasPrefix(sk, "JOB#"):
 		return handleJobLogEvent(ctx, d, pk, sk, record)
@@ -106,3 +110,34 @@ func handleRecord(ctx context.Context, d *lambda.Deps, record events.DynamoDBEve
 // isCachedRow reports whether sk is a row the config cache holds: a CONFIG
 // row or the mapping row its calendars resolve against.
 func isCachedRow(sk string) bool { return sk == types.ConfigSK || sk == types.MappingSK }
+
+// unindexedReason is the CONFIG_INVALID reason for a CONFIG row off the live index.
+const unindexedReason = "CONFIG row has no live = CONFIG attribute, so Interlock does not trigger or watch the pipeline"
+
+// reportUnindexedConfig warns and publishes CONFIG_INVALID, once per write,
+// for a CONFIG row without live = CONFIG: no config cache reads it, so the
+// watchdog never reports it. The event names the pipeline only for a
+// PIPELINE#<valid id> key; the message always names the key's ID. A failed
+// publish fails the record, so the stream delivers it again, up to the
+// stream's retry limit.
+func reportUnindexedConfig(ctx context.Context, d *lambda.Deps, pk string) error {
+	id, hasPrefix := strings.CutPrefix(pk, "PIPELINE#")
+	d.Logger.Warn("CONFIG row has no live = CONFIG, Interlock does not trigger or watch the pipeline", "pipelineId", id)
+	pipeline := ""
+	if hasPrefix && validation.IsPipelineID(id) {
+		pipeline = id
+	}
+	if err := lambda.PublishEvent(ctx, d, string(types.EventConfigInvalid), pipeline, "", "",
+		fmt.Sprintf("config for %s rejected, pipeline not running: %s", id, unindexedReason),
+		map[string]interface{}{"reason": unindexedReason}); err != nil {
+		return fmt.Errorf("publish %s for %q: %w", types.EventConfigInvalid, id, err)
+	}
+	return nil
+}
+
+// hasLiveConfig reports whether a CONFIG row's new image carries the string
+// live = CONFIG that puts it on the live index, where the config cache reads.
+func hasLiveConfig(image map[string]events.DynamoDBAttributeValue) bool {
+	v, ok := image[types.LiveAttr]
+	return ok && v.DataType() == events.DataTypeString && v.String() == types.LiveConfig
+}

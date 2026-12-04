@@ -1,11 +1,13 @@
 package stream
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -145,24 +147,21 @@ func configScanItem(t *testing.T) map[string]ddbtypes.AttributeValue {
 	if err != nil {
 		t.Fatalf("marshal config: %v", err)
 	}
-	return map[string]ddbtypes.AttributeValue{
-		"PK":     &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK("p")},
-		"SK":     &ddbtypes.AttributeValueMemberS{Value: types.ConfigSK},
-		"config": &ddbtypes.AttributeValueMemberS{Value: string(data)},
-	}
+	return storetest.ConfigRow(types.PipelinePK("p"), string(data))
 }
 
-// newNoWriteFake serves the CONFIG row on Scan and, on GetItem, a COMPLETED
+// newNoWriteFake serves the CONFIG row on the live index Query and, on GetItem, a COMPLETED
 // TRIGGER row inside its post-run watch window at testNow (so a SENSOR#
 // record reaches the post-run verdict path), and fails the test if the
 // router issues any write.
 func newNoWriteFake(t *testing.T) *storetest.FakeDynamo {
 	t.Helper()
 	return &storetest.FakeDynamo{
-		ScanFn: func(context.Context, *dynamodb.ScanInput) (*dynamodb.ScanOutput, error) {
-			return &dynamodb.ScanOutput{
-				Items: []map[string]ddbtypes.AttributeValue{configScanItem(t)},
-			}, nil
+		QueryFn: func(_ context.Context, in *dynamodb.QueryInput) (*dynamodb.QueryOutput, error) {
+			if in.IndexName == nil {
+				return &dynamodb.QueryOutput{}, nil
+			}
+			return &dynamodb.QueryOutput{Items: []map[string]ddbtypes.AttributeValue{configScanItem(t)}}, nil
 		},
 		GetItemFn: func(_ context.Context, in *dynamodb.GetItemInput) (*dynamodb.GetItemOutput, error) {
 			if skAttr, ok := in.Key["SK"].(*ddbtypes.AttributeValueMemberS); ok && strings.HasPrefix(skAttr.Value, "TRIGGER#") {
@@ -364,11 +363,9 @@ func TestHandleRecord_ConfigChangesInvalidateCache(t *testing.T) {
 			t.Run(r.name+" "+eventName, func(t *testing.T) {
 				scans, mappingReads := 0, 0
 				fake := &storetest.FakeDynamo{
-					ScanFn: func(context.Context, *dynamodb.ScanInput) (*dynamodb.ScanOutput, error) {
+					QueryFn: func(context.Context, *dynamodb.QueryInput) (*dynamodb.QueryOutput, error) {
 						scans++
-						return &dynamodb.ScanOutput{
-							Items: []map[string]ddbtypes.AttributeValue{configScanItem(t)},
-						}, nil
+						return &dynamodb.QueryOutput{Items: []map[string]ddbtypes.AttributeValue{configScanItem(t)}}, nil
 					},
 					GetItemFn: func(context.Context, *dynamodb.GetItemInput) (*dynamodb.GetItemOutput, error) {
 						mappingReads++
@@ -424,6 +421,61 @@ func TestHandleRecord_ConfigChangesInvalidateCache(t *testing.T) {
 	}
 }
 
+// TestHandleRecord_WarnsOnConfigWithoutLive: a CONFIG row written without
+// live = CONFIG is off the live index, so no config cache loads it; the
+// router warns and publishes CONFIG_INVALID, naming the pipeline (in the
+// message only when the key is not a pipeline ID). A mapping row, an indexed
+// CONFIG row and a delete do neither. A failed publish fails the record.
+func TestHandleRecord_WarnsOnConfigWithoutLive(t *testing.T) {
+	const reason = "CONFIG row has no live = CONFIG attribute, so Interlock does not trigger or watch the pipeline"
+	invalid := func(pipeline, id string) []publishedEvent {
+		return []publishedEvent{{Type: string(types.EventConfigInvalid), PipelineID: pipeline, Detail: map[string]interface{}{"reason": reason},
+			Message: "config for " + id + " rejected, pipeline not running: " + reason}}
+	}
+	for _, tc := range []struct {
+		name, event, id, sk string
+		image               map[string]events.DynamoDBAttributeValue
+		want                []publishedEvent
+	}{
+		{"insert without live", "INSERT", "p", types.ConfigSK, map[string]events.DynamoDBAttributeValue{}, invalid("p", "p")},
+		{"modify with another live", "MODIFY", "p", types.ConfigSK, map[string]events.DynamoDBAttributeValue{"live": events.NewStringAttribute("RUNNING")}, invalid("p", "p")},
+		{"key not a pipeline ID", "INSERT", "bad.id", types.ConfigSK, map[string]events.DynamoDBAttributeValue{}, invalid("", "bad.id")},
+		{"indexed", "INSERT", "p", types.ConfigSK, map[string]events.DynamoDBAttributeValue{"live": events.NewStringAttribute(types.LiveConfig)}, nil},
+		{"delete", "REMOVE", "p", types.ConfigSK, nil, nil},
+		{"mapping", "MODIFY", "p", types.MappingSK, map[string]events.DynamoDBAttributeValue{}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logs, eb := &bytes.Buffer{}, &recordingEventBridge{}
+			s := storetest.NewStore(&storetest.FakeDynamo{})
+			d := &lambda.Deps{Store: s, ConfigCache: store.NewConfigCache(s, 5*time.Minute), EventBridge: eb, EventBusName: "bus",
+				Logger: slog.New(slog.NewTextHandler(logs, nil)), NowFunc: testNow}
+			record := events.DynamoDBEventRecord{EventName: tc.event, Change: events.DynamoDBStreamRecord{SequenceNumber: "1",
+				Keys:     map[string]events.DynamoDBAttributeValue{"PK": events.NewStringAttribute(types.PipelinePK(tc.id)), "SK": events.NewStringAttribute(tc.sk)},
+				NewImage: tc.image}}
+
+			if err := handleRecord(context.Background(), d, record); err != nil {
+				t.Fatalf("handleRecord: %v", err)
+			}
+			warning := `level=WARN msg="CONFIG row has no live = CONFIG, Interlock does not trigger or watch the pipeline" pipelineId=` + tc.id
+			if got := strings.Contains(logs.String(), warning); got != (tc.want != nil) {
+				t.Errorf("warned = %v, want %v; logs:\n%s", got, tc.want != nil, logs)
+			}
+			if !reflect.DeepEqual(eb.events, tc.want) {
+				t.Errorf("published %+v, want %+v", eb.events, tc.want)
+			}
+		})
+	}
+
+	eb := &recordingEventBridge{fail: 1}
+	s := storetest.NewStore(&storetest.FakeDynamo{})
+	d := &lambda.Deps{Store: s, ConfigCache: store.NewConfigCache(s, 5*time.Minute), EventBridge: eb, EventBusName: "bus", Logger: discardLogger(), NowFunc: testNow}
+	record := events.DynamoDBEventRecord{EventName: "INSERT", Change: events.DynamoDBStreamRecord{SequenceNumber: "1",
+		Keys: map[string]events.DynamoDBAttributeValue{"PK": events.NewStringAttribute(types.PipelinePK("p")), "SK": events.NewStringAttribute(types.ConfigSK)}}}
+	if err := handleRecord(context.Background(), d, record); err == nil || !strings.Contains(err.Error(), "put events failed") {
+		t.Errorf("handleRecord with a failed publish = %v, want the publish error", err)
+	}
+}
+
 // TestHandleRecord_SensorBesideBadConfig: another team's bad CONFIG row,
 // malformed or failing validation, must not stop a good pipeline's trigger.
 func TestHandleRecord_SensorBesideBadConfig(t *testing.T) {
@@ -437,11 +489,7 @@ func TestHandleRecord_SensorBesideBadConfig(t *testing.T) {
 				Schedule: types.ScheduleConfig{Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}},
 				Job:      types.JobConfig{Type: types.TriggerHTTP, Config: httpJobConfig},
 			})
-			mem.Put("control", map[string]ddbtypes.AttributeValue{
-				"PK":     &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK("q")},
-				"SK":     &ddbtypes.AttributeValueMemberS{Value: types.ConfigSK},
-				"config": &ddbtypes.AttributeValueMemberS{Value: sibling},
-			})
+			mem.Put("control", storetest.ConfigRow(types.PipelinePK("q"), sibling))
 			record := events.DynamoDBEventRecord{
 				EventName: "INSERT",
 				Change: events.DynamoDBStreamRecord{

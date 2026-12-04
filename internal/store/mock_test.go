@@ -8,6 +8,8 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	ddbtypes "github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
+
+	"github.com/dwsmith1983/interlock/pkg/types"
 )
 
 // mockDDB is an in-memory DynamoDB mock that supports GetItem, PutItem,
@@ -195,6 +197,9 @@ func (m *mockDDB) Query(_ context.Context, input *dynamodb.QueryInput, _ ...func
 	if err := m.checkErr("Query"); err != nil {
 		return nil, err
 	}
+	if input.IndexName != nil {
+		return m.queryLive(input), nil
+	}
 
 	// Extract :pk and the SK prefix from ExpressionAttributeValues.
 	// The prefix variable name is parsed from the KeyConditionExpression
@@ -269,6 +274,22 @@ func (m *mockDDB) Query(_ context.Context, input *dynamodb.QueryInput, _ ...func
 	}
 
 	return &dynamodb.QueryOutput{Items: items, Count: int32(len(items))}, nil
+}
+
+// queryLive serves the config Query on the live index: rows whose live
+// attribute is :live and whose SK is :sk.
+func (m *mockDDB) queryLive(input *dynamodb.QueryInput) *dynamodb.QueryOutput {
+	want := func(item map[string]ddbtypes.AttributeValue, attr, ref string) bool {
+		v, ok := item[attr].(*ddbtypes.AttributeValueMemberS)
+		return ok && v.Value == input.ExpressionAttributeValues[ref].(*ddbtypes.AttributeValueMemberS).Value
+	}
+	var items []map[string]ddbtypes.AttributeValue
+	for _, item := range m.items {
+		if want(item, types.LiveAttr, ":live") && want(item, "SK", ":sk") {
+			items = append(items, copyItem(item))
+		}
+	}
+	return &dynamodb.QueryOutput{Items: items, Count: int32(len(items))}
 }
 
 func (m *mockDDB) Scan(_ context.Context, input *dynamodb.ScanInput, _ ...func(*dynamodb.Options)) (*dynamodb.ScanOutput, error) {

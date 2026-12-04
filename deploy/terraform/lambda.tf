@@ -671,7 +671,7 @@ resource "aws_lambda_event_source_mapping" "joblog_stream" {
   function_response_types        = ["ReportBatchItemFailures"]
 
   # Only writes. Unlike the control table, the joblog table holds no CONFIG
-  # rows (store.ScanConfigs scans the control table only), so there is no
+  # rows (store.ScanConfigs reads the control table only), so there is no
   # CONFIG-delete escape hatch to add here. This filter also stops the 30-day
   # JOB# TTL expiries from invoking the function.
   filter_criteria {

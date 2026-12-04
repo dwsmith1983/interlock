@@ -185,11 +185,7 @@ func contractConfigItem(t *testing.T, cfg types.PipelineConfig) map[string]ddbty
 	t.Helper()
 	data, err := json.Marshal(cfg)
 	require.NoError(t, err)
-	return map[string]ddbtypes.AttributeValue{
-		"PK":     &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK("gold-orders")},
-		"SK":     &ddbtypes.AttributeValueMemberS{Value: types.ConfigSK},
-		"config": &ddbtypes.AttributeValueMemberS{Value: string(data)},
-	}
+	return storetest.ConfigRow(types.PipelinePK("gold-orders"), string(data))
 }
 
 type contractExecutor struct{ meta map[string]interface{} }

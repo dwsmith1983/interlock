@@ -36,21 +36,27 @@ func configHash(s string) string {
 	return hex.EncodeToString(sum[:])[:16]
 }
 
-// ScanConfigs reads all CONFIG rows from the control table. A row that does
-// not load (bad PK, missing or non-string config, JSON that does not
-// unmarshal, a config that fails validation) is returned as a rejection, so
-// one team's bad config never hides another's. Only a DynamoDB error fails
-// the scan.
+// ScanConfigs reads all CONFIG rows from the control table's live index,
+// where each carries live = CONFIG; a row without it is never read. The
+// filter on SK keeps out any other row that sets live = CONFIG. The index is
+// eventually consistent, so a row written moments ago can be missing. A row
+// that does not load (bad PK, missing or non-string config, JSON that does
+// not unmarshal, a config that fails validation) is returned as a rejection,
+// so one team's bad config never hides another's. Only a DynamoDB error
+// fails the read.
 func (s *Store) ScanConfigs(ctx context.Context) (map[string]*types.PipelineConfig, []RejectedConfig, error) {
 	configs := make(map[string]*types.PipelineConfig)
 	var rejected []RejectedConfig
 
-	err := ScanAll(ctx, s.Client, func(startKey map[string]ddbtypes.AttributeValue) *dynamodb.ScanInput {
-		return &dynamodb.ScanInput{
-			TableName:        &s.ControlTable,
-			FilterExpression: aws.String("SK = :sk"),
+	err := QueryAll(ctx, s.Client, func(startKey map[string]ddbtypes.AttributeValue) *dynamodb.QueryInput {
+		return &dynamodb.QueryInput{
+			TableName:              &s.ControlTable,
+			IndexName:              aws.String(types.LiveIndex),
+			KeyConditionExpression: aws.String(types.LiveAttr + " = :live"),
+			FilterExpression:       aws.String("SK = :sk"),
 			ExpressionAttributeValues: map[string]ddbtypes.AttributeValue{
-				":sk": &ddbtypes.AttributeValueMemberS{Value: types.ConfigSK},
+				":live": &ddbtypes.AttributeValueMemberS{Value: types.LiveConfig},
+				":sk":   &ddbtypes.AttributeValueMemberS{Value: types.ConfigSK},
 			},
 			ExclusiveStartKey: startKey,
 		}
@@ -66,7 +72,7 @@ func (s *Store) ScanConfigs(ctx context.Context) (map[string]*types.PipelineConf
 		return nil
 	})
 	if err != nil {
-		return nil, nil, fmt.Errorf("scan configs: %w", err)
+		return nil, nil, fmt.Errorf("query configs: %w", err)
 	}
 	return configs, rejected, nil
 }

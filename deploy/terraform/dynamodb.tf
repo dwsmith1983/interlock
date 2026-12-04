@@ -16,9 +16,21 @@ resource "aws_dynamodb_table" "control" {
     type = "S"
   }
 
+  attribute {
+    name = "live"
+    type = "S"
+  }
+
   server_side_encryption {
     enabled     = true
     kms_key_arn = var.kms_key_arn != "" ? var.kms_key_arn : null
+  }
+
+  # Sparse: holds only rows with a live attribute, such as CONFIG rows.
+  global_secondary_index {
+    name            = "live"
+    hash_key        = "live"
+    projection_type = "ALL"
   }
 
   ttl {

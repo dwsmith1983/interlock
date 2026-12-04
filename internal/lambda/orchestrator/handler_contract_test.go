@@ -34,11 +34,7 @@ func configItem(t *testing.T, cfg types.PipelineConfig) map[string]ddbtypes.Attr
 	if err != nil {
 		t.Fatalf("marshal config: %v", err)
 	}
-	return map[string]ddbtypes.AttributeValue{
-		"PK":     &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK("p")},
-		"SK":     &ddbtypes.AttributeValueMemberS{Value: types.ConfigSK},
-		"config": &ddbtypes.AttributeValueMemberS{Value: string(data)},
-	}
+	return storetest.ConfigRow(types.PipelinePK("p"), string(data))
 }
 
 // strAttr returns item[name] as a string, "" when the attribute is absent. An

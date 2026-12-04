@@ -19,8 +19,8 @@ import (
 )
 
 type publishedEvent struct {
-	Type, Message string
-	Detail        map[string]interface{}
+	Type, Message, PipelineID string
+	Detail                    map[string]interface{}
 }
 
 // recordingEventBridge is a lambda.EventBridgeAPI double that keeps each
@@ -41,7 +41,7 @@ func (r *recordingEventBridge) PutEvents(_ context.Context, in *eventbridge.PutE
 		if err := json.Unmarshal([]byte(*e.Detail), &evt); err != nil {
 			return nil, err
 		}
-		r.events = append(r.events, publishedEvent{Type: *e.DetailType, Message: evt.Message, Detail: evt.Detail})
+		r.events = append(r.events, publishedEvent{Type: *e.DetailType, Message: evt.Message, PipelineID: evt.PipelineID, Detail: evt.Detail})
 	}
 	return &eventbridge.PutEventsOutput{}, nil
 }
@@ -55,11 +55,7 @@ func jobWorld(t *testing.T, cfg types.PipelineConfig) (*lambda.Deps, *storetest.
 		t.Fatal(err)
 	}
 	fake, mem := storetest.NewMem()
-	mem.Put("control", map[string]ddbtypes.AttributeValue{
-		"PK":     &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK(cfg.Pipeline.ID)},
-		"SK":     &ddbtypes.AttributeValueMemberS{Value: types.ConfigSK},
-		"config": &ddbtypes.AttributeValueMemberS{Value: string(data)},
-	})
+	mem.Put("control", storetest.ConfigRow(types.PipelinePK(cfg.Pipeline.ID), string(data)))
 	rerunCountQuery(fake, mem)
 	s := storetest.NewStore(fake)
 	sfnFake, eb := &countingSFN{}, &recordingEventBridge{}
