@@ -11,15 +11,20 @@ import (
 	"github.com/dwsmith1983/interlock/pkg/validation"
 )
 
-// detectStaleTriggers scans for TRIGGER# rows with status=RUNNING and
+// detectStaleTriggers reads the RUNNING TRIGGER# rows from the live index and
 // publishes an SFN_TIMEOUT event for any past their staleAt, then sets them
 // FAILED_FINAL. A row whose publish fails stays RUNNING for the next pass.
+// The index copy can lag the row, so each stale row is read again first: one
+// that has since finished, gone or been given a fresh staleAt is left alone.
+// The write applies only while the row is RUNNING with the staleAt that read
+// saw, so a run that changes between the read and the write keeps its row,
+// although its SFN_TIMEOUT is already published.
 // A dry-run pipeline never takes a trigger lock, so a RUNNING row for one is
 // left from before it switched to dry-run and is closed too.
 func detectStaleTriggers(ctx context.Context, d *lambda.Deps) error {
 	triggers, err := d.Store.ScanRunningTriggers(ctx)
 	if err != nil {
-		return fmt.Errorf("scan running triggers: %w", err)
+		return err
 	}
 
 	now := d.Now()
@@ -34,10 +39,19 @@ func detectStaleTriggers(ctx context.Context, d *lambda.Deps) error {
 			continue
 		}
 
+		cur, err := d.Store.GetTrigger(ctx, pipelineID, schedule, date)
+		if err != nil {
+			d.Logger.Error("failed to read stale trigger", "pipelineId", pipelineID, "schedule", schedule, "date", date, "error", err)
+			continue
+		}
+		if cur == nil || cur.Status != types.TriggerStatusRunning || !isStaleTrigger(*cur, now) {
+			continue
+		}
+
 		alertDetail := map[string]interface{}{
 			"source":     "watchdog",
 			"actionHint": "step function passed its stale deadline: check SFN execution history",
-			"staleAt":    time.Unix(tr.StaleAt, 0).UTC().Format(time.RFC3339),
+			"staleAt":    time.Unix(cur.StaleAt, 0).UTC().Format(time.RFC3339),
 		}
 		if err := lambda.PublishEvent(ctx, d, string(types.EventSFNTimeout), pipelineID, schedule, date,
 			fmt.Sprintf("step function timed out for %s/%s/%s", pipelineID, schedule, date), alertDetail); err != nil {
@@ -45,9 +59,15 @@ func detectStaleTriggers(ctx context.Context, d *lambda.Deps) error {
 			continue // still RUNNING with its staleAt, so the next pass retries
 		}
 
-		if err := d.Store.SetTriggerStatus(ctx, pipelineID, schedule, date, types.TriggerStatusFailedFinal); err != nil {
+		written, err := d.Store.FailStaleTrigger(ctx, pipelineID, schedule, date, cur.StaleAt)
+		if err != nil {
 			d.Logger.Error("failed to set trigger status to FAILED_FINAL",
 				"pipelineId", pipelineID, "schedule", schedule, "date", date, "error", err)
+			continue
+		}
+		if !written {
+			d.Logger.Info("stale trigger changed before it was closed, left as it is",
+				"pipelineId", pipelineID, "schedule", schedule, "date", date)
 			continue
 		}
 

@@ -33,26 +33,29 @@ This is a classic STAMP gap: the control structure assumes the controlled proces
 
 ## Stale Trigger Detection
 
-The watchdog scans the control table for `TRIGGER#` records with `RUNNING` status and checks whether their stale deadline (`staleAt`) has passed.
+The watchdog queries the control table's [live index](../aws/#live-index) for `TRIGGER#` records with `RUNNING` status and checks whether their stale deadline (`staleAt`) has passed.
 
 ### Algorithm
 
 ```
-Scan all TRIGGER# records with status=RUNNING
+Query the live index for live = RUNNING, filtered to status = RUNNING
 
 For each trigger:
   If staleAt > 0 and now > staleAt → stale
   Otherwise → not stale (skip)
 
   Parse pipeline ID, schedule, date from PK/SK
+  Read the row by key; skip it unless it is still RUNNING and stale
   Publish SFN_TIMEOUT event to EventBridge
   If the publish failed → skip (still RUNNING, retried next pass)
-  Set trigger status to FAILED_FINAL
+  Set FAILED_FINAL only if still RUNNING with the staleAt read
 ```
 
 ### Stale Threshold
 
 A running trigger row carries its stale deadline as `staleAt`: `sfn_timeout_seconds` plus 30 minutes (4h30m by default) from the run's latest attempt, since each retry refreshes it. The row has no `ttl`, so DynamoDB never deletes it: a run's row is closed by its own execution, and one its execution left `RUNNING` only by the watchdog. An execution that fails in Evaluate, ValidationExhausted or CheckJob closes the row itself through `RecordInfraFailure` (`INFRA_FAILURE`, then `FAILED_FINAL`), so this check is the backstop, for example for an execution that timed out or was stopped, one that ended on `States.Runtime` or `States.DataLimitExceeded` (which a `States.ALL` Catch does not catch), a `RecordInfraFailure`, `CompleteTrigger` or `TriggerRetryExhausted` that failed through its retries, or a released evaluation whose lock delete kept failing. Triggers past their `staleAt` are considered timed-out Step Function executions. The watchdog transitions them to `FAILED_FINAL` status. It does not retry the job: retries start only from a run's CompleteTrigger, and a stale trigger has no run left to start one. With the watchdog stopped, a dead run stays `RUNNING`.
+
+The index can lag the table, so the copy the watchdog reads can show `RUNNING` for a run that has just completed, been released or had its `staleAt` refreshed by a retry. Reading the row by key (a consistent read) before the publish leaves those alone; a failed read leaves the row for the next pass. The status write applies only while the row is still `RUNNING` with the `staleAt` that read returned. A run that changes between the read and the write (completed, released, reset by a rerun or refreshed) can still get `SFN_TIMEOUT`, but its row is not touched, and a released row is not recreated.
 
 The status is set only after `SFN_TIMEOUT` is published. A failed publish leaves the row `RUNNING` with its `staleAt`, so the next pass sends the alert and closes the row. If the status write fails after a successful publish, the next pass sends `SFN_TIMEOUT` again. While a failed publish keeps a stale run `RUNNING`, a `RERUN_REQUEST` for that date is still refused as in progress, and the date is closed once a later pass publishes.
 

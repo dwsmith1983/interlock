@@ -1113,7 +1113,7 @@ func TestRerunRequest_UndoFails(t *testing.T) {
 	fake := d.Store.Client.(*storetest.FakeDynamo)
 	update := fake.UpdateItemFn
 	fake.UpdateItemFn = func(ctx context.Context, in *dynamodb.UpdateItemInput) (*dynamodb.UpdateItemOutput, error) {
-		if strings.HasPrefix(strAttr(in.Key["SK"]), "TRIGGER#") && in.ExpressionAttributeValues[":s"] != nil {
+		if strings.HasPrefix(strAttr(in.Key["SK"]), "TRIGGER#") && in.ExpressionAttributeValues[":s"] != nil && in.ConditionExpression == nil { // SetTriggerStatus
 			return nil, errors.New("restore failed")
 		}
 		return update(ctx, in)

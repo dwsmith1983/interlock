@@ -71,6 +71,16 @@ func ConfigRow(pk, config string) map[string]ddbtypes.AttributeValue {
 	return item
 }
 
+// LiveValue is the :live value an index Query reads (types.LiveConfig for the
+// config load, types.LiveRunning for the running triggers), or "" for a table
+// Query.
+func LiveValue(in *dynamodb.QueryInput) string {
+	if v, ok := in.ExpressionAttributeValues[":live"].(*ddbtypes.AttributeValueMemberS); ok && in.IndexName != nil {
+		return v.Value
+	}
+	return ""
+}
+
 func (m *Mem) table(name string) map[string]map[string]ddbtypes.AttributeValue {
 	t, ok := m.tables[name]
 	if !ok {
@@ -109,6 +119,9 @@ func num(v ddbtypes.AttributeValue) string {
 	}
 	return ""
 }
+
+// scalar is an attribute's type and value, so "=" tells N 1 from S "1".
+func scalar(v ddbtypes.AttributeValue) string { return fmt.Sprintf("%T%s%s", v, str(v), num(v)) }
 
 func key(item map[string]ddbtypes.AttributeValue) string {
 	return str(item["PK"]) + "\x00" + str(item["SK"])
@@ -204,7 +217,7 @@ func clauseHolds(clause string, item map[string]ddbtypes.AttributeValue,
 			b, errB := strconv.ParseFloat(num(values[m[3]]), 64)
 			return errA == nil && errB == nil && a < b, true
 		}
-		equal := item != nil && str(item[name]) == str(values[m[3]])
+		equal := item != nil && scalar(item[name]) == scalar(values[m[3]])
 		// An absent item satisfies neither comparison.
 		return equal == (m[2] == "=") && item != nil, true
 	}

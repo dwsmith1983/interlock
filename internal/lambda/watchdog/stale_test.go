@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"slices"
@@ -41,38 +42,18 @@ func (c *countingSFN) StartExecution(_ context.Context, in *sfn.StartExecutionIn
 	return &sfn.StartExecutionOutput{}, nil
 }
 
-// runningTriggerScan serves the Scan of store.ScanRunningTriggers from mem:
-// the control rows whose SK begins with the :prefix value and whose status
-// is the :running value. Any other Scan goes to fake's Scan as before.
-func runningTriggerScan(fake *storetest.FakeDynamo, mem *storetest.Mem) {
-	next := fake.ScanFn
-	fake.ScanFn = func(ctx context.Context, in *dynamodb.ScanInput) (*dynamodb.ScanOutput, error) {
-		if aws.ToString(in.FilterExpression) != "begins_with(SK, :prefix) AND #status = :running" {
-			return next(ctx, in)
-		}
-		value := func(v ddbtypes.AttributeValue) string {
-			s, _ := v.(*ddbtypes.AttributeValueMemberS)
-			if s == nil {
-				return ""
-			}
-			return s.Value
-		}
-		prefix, running := value(in.ExpressionAttributeValues[":prefix"]), value(in.ExpressionAttributeValues[":running"])
-		out := &dynamodb.ScanOutput{}
-		for _, item := range mem.Items(aws.ToString(in.TableName)) {
-			if strings.HasPrefix(value(item["SK"]), prefix) && value(item[in.ExpressionAttributeNames["#status"]]) == running {
-				out.Items = append(out.Items, item)
-			}
-		}
-		out.Count = int32(len(out.Items))
-		return out, nil
-	}
+// runningRow is a RUNNING trigger row on the live index, as
+// store.AcquireTriggerLock writes it, with staleAt (epoch seconds).
+func runningRow(pk, sk, staleAt string) map[string]ddbtypes.AttributeValue {
+	row := sItem("PK", pk, "SK", sk, "status", types.TriggerStatusRunning, types.LiveAttr, types.LiveRunning)
+	row["staleAt"] = &ddbtypes.AttributeValueMemberN{Value: staleAt}
+	return row
 }
 
 // TestDetectStaleTriggers: a RUNNING trigger row whose staleAt is before now
 // gets one SFN_TIMEOUT and turns FAILED_FINAL without staleAt or ttl, also
-// when its pipeline is now dry-run. A row with only a ttl is never stale. The
-// clock is 09:00
+// when its pipeline is now dry-run. A row with only a ttl is never stale, and
+// a COMPLETED row left on the live index is not acted on. The clock is 09:00
 // on slaTestDate (1773133200) and each row is on TriggerSK("stream",
 // slaTestDate) of pipeline p unless a case says otherwise.
 func TestDetectStaleTriggers(t *testing.T) {
@@ -105,10 +86,9 @@ func TestDetectStaleTriggers(t *testing.T) {
 				tweaks = append(tweaks, tt.tweak)
 			}
 			d, mem, rec := slaDeps(t, "", "", tweaks...)
-			runningTriggerScan(d.Store.Client.(*storetest.FakeDynamo), mem)
 			d.NowFunc = func() time.Time { return time.Unix(now, 0).UTC() }
 			pk, sk, status := cmp.Or(tt.pk, types.PipelinePK("p")), cmp.Or(tt.sk, types.TriggerSK("stream", slaTestDate)), cmp.Or(tt.status, types.TriggerStatusRunning)
-			row := sItem("PK", pk, "SK", sk, "status", status)
+			row := sItem("PK", pk, "SK", sk, "status", status, types.LiveAttr, types.LiveRunning)
 			if tt.staleAt != "" {
 				row["staleAt"] = &ddbtypes.AttributeValueMemberN{Value: tt.staleAt}
 			}
@@ -136,8 +116,9 @@ func TestDetectStaleTriggers(t *testing.T) {
 				t.Fatalf("events %v with %+v, want one SFN_TIMEOUT for %s, %q with %v", rec.events, rec.details, slaTestDate, wantMsg, want)
 			}
 			_, hasStaleAt := got["staleAt"]
-			if _, hasTTL := got["ttl"]; got["status"].(*ddbtypes.AttributeValueMemberS).Value != types.TriggerStatusFailedFinal || hasStaleAt || hasTTL {
-				t.Errorf("trigger row = %v, want FAILED_FINAL without staleAt or ttl", got)
+			_, hasLive := got[types.LiveAttr]
+			if _, hasTTL := got["ttl"]; got["status"].(*ddbtypes.AttributeValueMemberS).Value != types.TriggerStatusFailedFinal || hasStaleAt || hasTTL || hasLive {
+				t.Errorf("trigger row = %v, want FAILED_FINAL without staleAt, ttl or live", got)
 			}
 		})
 	}
@@ -147,11 +128,9 @@ func TestDetectStaleTriggers(t *testing.T) {
 // stale row RUNNING with its staleAt, so the next pass alerts and closes it.
 func TestDetectStaleTriggers_PublishFailureRetries(t *testing.T) {
 	d, mem, rec := slaDeps(t, "", "")
-	runningTriggerScan(d.Store.Client.(*storetest.FakeDynamo), mem)
 	d.NowFunc = func() time.Time { return time.Unix(1773133200, 0).UTC() }
 	pk, sk := types.PipelinePK("p"), types.TriggerSK("stream", slaTestDate)
-	row := sItem("PK", pk, "SK", sk, "status", types.TriggerStatusRunning)
-	row["staleAt"] = &ddbtypes.AttributeValueMemberN{Value: "1773129600"}
+	row := runningRow(pk, sk, "1773129600")
 	mem.Put("control", row)
 	rec.failEvents = 1
 
@@ -170,6 +149,93 @@ func TestDetectStaleTriggers_PublishFailureRetries(t *testing.T) {
 	if !slices.Equal(rec.events, []string{string(types.EventSFNTimeout)}) ||
 		got["status"].(*ddbtypes.AttributeValueMemberS).Value != types.TriggerStatusFailedFinal || hasStaleAt {
 		t.Fatalf("pass 2: events %v, row %v; want one SFN_TIMEOUT and FAILED_FINAL without staleAt", rec.events, got)
+	}
+}
+
+// TestDetectStaleTriggers_RunChanged: a stale row that completed, was
+// released or had its staleAt refreshed after the index read is left as the
+// change left it, with no SFN_TIMEOUT. After the consistent re-read the
+// SFN_TIMEOUT is already out, but the conditional write still leaves the row
+// alone and does not recreate a released one.
+func TestDetectStaleTriggers_RunChanged(t *testing.T) {
+	pk, sk := types.PipelinePK("p"), types.TriggerSK("stream", slaTestDate)
+	changes := map[string]func(context.Context, *lambda.Deps) error{
+		"completed": func(ctx context.Context, d *lambda.Deps) error {
+			return d.Store.MarkTriggerCompleted(ctx, "p", "stream", slaTestDate, d.Now())
+		},
+		"released": func(ctx context.Context, d *lambda.Deps) error {
+			return d.Store.ReleaseTriggerLock(ctx, "p", "stream", slaTestDate)
+		},
+		"staleAt refreshed": func(ctx context.Context, d *lambda.Deps) error {
+			_, err := d.Store.RefreshRunningTriggerLock(ctx, "p", "stream", slaTestDate, time.Hour)
+			return err
+		},
+	}
+	for name, change := range changes {
+		for _, afterReread := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, after the re-read %v", name, afterReread), func(t *testing.T) {
+				d, mem, rec := slaDeps(t, "", "")
+				d.NowFunc = func() time.Time { return time.Unix(1773133200, 0).UTC() }
+				mem.Put("control", runningRow(pk, sk, "1773129600"))
+				fake := d.Store.Client.(*storetest.FakeDynamo)
+				var after map[string]ddbtypes.AttributeValue
+				memQuery, memGet := fake.QueryFn, fake.GetItemFn
+				fake.QueryFn = func(ctx context.Context, in *dynamodb.QueryInput) (*dynamodb.QueryOutput, error) {
+					out, err := memQuery(ctx, in)
+					if storetest.LiveValue(in) == types.LiveRunning && !afterReread {
+						must(t, change(ctx, d))
+						after = mem.Get("control", pk, sk)
+					}
+					return out, err
+				}
+				fake.GetItemFn = func(ctx context.Context, in *dynamodb.GetItemInput) (*dynamodb.GetItemOutput, error) {
+					out, err := memGet(ctx, in)
+					if skOf(in.Key) == sk && afterReread {
+						must(t, change(ctx, d))
+						after = mem.Get("control", pk, sk)
+					}
+					return out, err
+				}
+
+				if err := detectStaleTriggers(context.Background(), d); err != nil {
+					t.Fatalf("detectStaleTriggers: %v", err)
+				}
+				var want []string
+				if afterReread {
+					want = []string{string(types.EventSFNTimeout)}
+				}
+				if got := mem.Get("control", pk, sk); !slices.Equal(rec.events, want) || !maps.Equal(got, after) {
+					t.Errorf("events %v, row %v; want %v and the row as the change left it, %v", rec.events, got, want, after)
+				}
+			})
+		}
+	}
+}
+
+// TestDetectStaleTriggers_RereadFails: a failed consistent read of a stale
+// row publishes nothing and leaves the row for the next pass, which closes it.
+func TestDetectStaleTriggers_RereadFails(t *testing.T) {
+	d, mem, rec := slaDeps(t, "", "")
+	d.NowFunc = func() time.Time { return time.Unix(1773133200, 0).UTC() }
+	pk, sk := types.PipelinePK("p"), types.TriggerSK("stream", slaTestDate)
+	row := runningRow(pk, sk, "1773129600")
+	mem.Put("control", row)
+	fake := d.Store.Client.(*storetest.FakeDynamo)
+	memGet, failed := fake.GetItemFn, false
+	fake.GetItemFn = func(ctx context.Context, in *dynamodb.GetItemInput) (*dynamodb.GetItemOutput, error) {
+		if skOf(in.Key) == sk && !failed {
+			failed = true
+			return nil, errThrottled
+		}
+		return memGet(ctx, in)
+	}
+
+	if err := detectStaleTriggers(context.Background(), d); err != nil || len(rec.events) != 0 || !maps.Equal(mem.Get("control", pk, sk), row) {
+		t.Fatalf("pass 1: err %v, events %v, row %v; want nil, none and the row unchanged", err, rec.events, mem.Get("control", pk, sk))
+	}
+	if err := detectStaleTriggers(context.Background(), d); err != nil || !slices.Equal(rec.events, []string{string(types.EventSFNTimeout)}) ||
+		mem.Get("control", pk, sk)["status"].(*ddbtypes.AttributeValueMemberS).Value != types.TriggerStatusFailedFinal {
+		t.Fatalf("pass 2: err %v, events %v, row %v; want nil, one SFN_TIMEOUT and FAILED_FINAL", err, rec.events, mem.Get("control", pk, sk))
 	}
 }
 

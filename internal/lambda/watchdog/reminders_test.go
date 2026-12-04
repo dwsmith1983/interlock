@@ -147,7 +147,7 @@ func failScan(match func(*dynamodb.ScanInput) bool) func(*testing.T, *lambda.Dep
 func failConfigRead(_ *testing.T, _ *lambda.Deps, f *storetest.FakeDynamo, _ *storetest.Mem) {
 	memQuery := f.QueryFn
 	f.QueryFn = func(ctx context.Context, in *dynamodb.QueryInput) (*dynamodb.QueryOutput, error) {
-		if in.IndexName != nil {
+		if storetest.LiveValue(in) == types.LiveConfig {
 			return nil, errThrottled
 		}
 		return memQuery(ctx, in)
