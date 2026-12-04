@@ -276,16 +276,16 @@ func (m *mockDDB) Query(_ context.Context, input *dynamodb.QueryInput, _ ...func
 	return &dynamodb.QueryOutput{Items: items, Count: int32(len(items))}, nil
 }
 
-// queryLive serves the config Query on the live index: rows whose live
-// attribute is :live and whose SK is :sk.
+// queryLive serves a Query on the live index: rows whose live attribute is
+// the :live value (CONFIG for the config load, RUNNING for the running
+// triggers) and that pass its filter.
 func (m *mockDDB) queryLive(input *dynamodb.QueryInput) *dynamodb.QueryOutput {
-	want := func(item map[string]ddbtypes.AttributeValue, attr, ref string) bool {
-		v, ok := item[attr].(*ddbtypes.AttributeValueMemberS)
-		return ok && v.Value == input.ExpressionAttributeValues[ref].(*ddbtypes.AttributeValueMemberS).Value
-	}
+	want := input.ExpressionAttributeValues[":live"].(*ddbtypes.AttributeValueMemberS).Value
+	filter := &dynamodb.ScanInput{FilterExpression: input.FilterExpression,
+		ExpressionAttributeNames: input.ExpressionAttributeNames, ExpressionAttributeValues: input.ExpressionAttributeValues}
 	var items []map[string]ddbtypes.AttributeValue
 	for _, item := range m.items {
-		if want(item, types.LiveAttr, ":live") && want(item, "SK", ":sk") {
+		if v, ok := item[types.LiveAttr].(*ddbtypes.AttributeValueMemberS); ok && v.Value == want && m.matchesFilter(filter, item) {
 			items = append(items, copyItem(item))
 		}
 	}

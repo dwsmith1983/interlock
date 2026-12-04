@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -570,14 +571,11 @@ func (s *Store) GetDryRunMarker(ctx context.Context, pipelineID, schedule, date 
 // already held. The row carries no ttl, so DynamoDB never deletes it; its
 // staleAt (now plus staleAfter) tells the watchdog when the run is dead.
 func (s *Store) AcquireTriggerLock(ctx context.Context, pipelineID, schedule, date string, staleAfter time.Duration) (bool, error) {
+	item := newTriggerItem(pipelineID, schedule, date, types.TriggerStatusRunning)
+	item["staleAt"] = &ddbtypes.AttributeValueMemberN{Value: fmt.Sprintf("%d", s.now().Add(staleAfter).Unix())}
 	_, err := s.Client.PutItem(ctx, &dynamodb.PutItemInput{
-		TableName: &s.ControlTable,
-		Item: map[string]ddbtypes.AttributeValue{
-			"PK":      &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK(pipelineID)},
-			"SK":      &ddbtypes.AttributeValueMemberS{Value: types.TriggerSK(schedule, date)},
-			"status":  &ddbtypes.AttributeValueMemberS{Value: types.TriggerStatusRunning},
-			"staleAt": &ddbtypes.AttributeValueMemberN{Value: fmt.Sprintf("%d", s.now().Add(staleAfter).Unix())},
-		},
+		TableName:           &s.ControlTable,
+		Item:                item,
 		ConditionExpression: aws.String("attribute_not_exists(PK)"),
 	})
 	if err != nil {
@@ -605,19 +603,23 @@ func (s *Store) ReleaseTriggerLock(ctx context.Context, pipelineID, schedule, da
 	return nil
 }
 
-// ScanRunningTriggers returns all TRIGGER# rows with status=RUNNING.
+// ScanRunningTriggers returns the RUNNING TRIGGER# rows: those on the live
+// index with live = RUNNING. The status filter keeps out a row left on the
+// index with another status, at the cost of reading it. The index is
+// eventually consistent, so a row can be returned RUNNING after it finished;
+// read the row itself before acting on it.
 func (s *Store) ScanRunningTriggers(ctx context.Context) ([]types.ControlRecord, error) {
 	var records []types.ControlRecord
 
-	err := ScanAll(ctx, s.Client, func(startKey map[string]ddbtypes.AttributeValue) *dynamodb.ScanInput {
-		return &dynamodb.ScanInput{
-			TableName:        &s.ControlTable,
-			FilterExpression: aws.String("begins_with(SK, :prefix) AND #status = :running"),
-			ExpressionAttributeNames: map[string]string{
-				"#status": "status",
-			},
+	err := QueryAll(ctx, s.Client, func(startKey map[string]ddbtypes.AttributeValue) *dynamodb.QueryInput {
+		return &dynamodb.QueryInput{
+			TableName:                &s.ControlTable,
+			IndexName:                aws.String(types.LiveIndex),
+			KeyConditionExpression:   aws.String(types.LiveAttr + " = :live"),
+			FilterExpression:         aws.String("#status = :running"),
+			ExpressionAttributeNames: map[string]string{"#status": "status"},
 			ExpressionAttributeValues: map[string]ddbtypes.AttributeValue{
-				":prefix":  &ddbtypes.AttributeValueMemberS{Value: "TRIGGER#"},
+				":live":    &ddbtypes.AttributeValueMemberS{Value: types.LiveRunning},
 				":running": &ddbtypes.AttributeValueMemberS{Value: types.TriggerStatusRunning},
 			},
 			ExclusiveStartKey: startKey,
@@ -633,7 +635,7 @@ func (s *Store) ScanRunningTriggers(ctx context.Context) ([]types.ControlRecord,
 		return nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("scan running triggers: %w", err)
+		return nil, fmt.Errorf("query running triggers: %w", err)
 	}
 	return records, nil
 }
@@ -691,6 +693,10 @@ func (s *Store) HasTriggerForDate(ctx context.Context, pipelineID, schedule, dat
 // is missing or already RUNNING, so a rerun never starts beside a run in
 // progress.
 func (s *Store) ResetTriggerLock(ctx context.Context, pipelineID, schedule, date string, staleAfter time.Duration) (bool, error) {
+	values := map[string]ddbtypes.AttributeValue{
+		":running": &ddbtypes.AttributeValueMemberS{Value: types.TriggerStatusRunning},
+		":staleAt": &ddbtypes.AttributeValueMemberN{Value: fmt.Sprintf("%d", s.now().Add(staleAfter).Unix())},
+	}
 	_, err := s.Client.UpdateItem(ctx, &dynamodb.UpdateItemInput{
 		TableName: &s.ControlTable,
 		Key: map[string]ddbtypes.AttributeValue{
@@ -698,15 +704,12 @@ func (s *Store) ResetTriggerLock(ctx context.Context, pipelineID, schedule, date
 			"SK": &ddbtypes.AttributeValueMemberS{Value: types.TriggerSK(schedule, date)},
 		},
 		ConditionExpression: aws.String("attribute_exists(PK) AND #status <> :running"),
-		UpdateExpression:    aws.String("SET #status = :running, staleAt = :staleAt REMOVE #ttl"),
+		UpdateExpression:    aws.String(statusUpdate(types.TriggerStatusRunning, []string{"staleAt = :staleAt"}, []string{"#ttl"}, values)),
 		ExpressionAttributeNames: map[string]string{
 			"#status": "status",
 			"#ttl":    "ttl",
 		},
-		ExpressionAttributeValues: map[string]ddbtypes.AttributeValue{
-			":running": &ddbtypes.AttributeValueMemberS{Value: types.TriggerStatusRunning},
-			":staleAt": &ddbtypes.AttributeValueMemberN{Value: fmt.Sprintf("%d", s.now().Add(staleAfter).Unix())},
-		},
+		ExpressionAttributeValues: values,
 	})
 	if err != nil {
 		var ccfe *ddbtypes.ConditionalCheckFailedException
@@ -777,20 +780,19 @@ func (s *Store) MarkTriggerStarted(ctx context.Context, pipelineID, schedule, da
 
 // MarkTriggerCompleted sets the trigger row to COMPLETED with completedAt = at
 // (RFC3339 UTC; a later completion overwrites it) and removes its staleAt and
-// any ttl. Like SetTriggerStatus it creates the row when absent.
+// any ttl, taking the row off the live index. Like SetTriggerStatus it
+// creates the row when absent.
 func (s *Store) MarkTriggerCompleted(ctx context.Context, pipelineID, schedule, date string, at time.Time) error {
+	values := map[string]ddbtypes.AttributeValue{":t": &ddbtypes.AttributeValueMemberS{Value: at.UTC().Format(time.RFC3339)}}
 	_, err := s.Client.UpdateItem(ctx, &dynamodb.UpdateItemInput{
 		TableName: &s.ControlTable,
 		Key: map[string]ddbtypes.AttributeValue{
 			"PK": &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK(pipelineID)},
 			"SK": &ddbtypes.AttributeValueMemberS{Value: types.TriggerSK(schedule, date)},
 		},
-		UpdateExpression:         aws.String("SET #status = :s, completedAt = :t REMOVE #ttl, staleAt"),
-		ExpressionAttributeNames: map[string]string{"#status": "status", "#ttl": "ttl"},
-		ExpressionAttributeValues: map[string]ddbtypes.AttributeValue{
-			":s": &ddbtypes.AttributeValueMemberS{Value: types.TriggerStatusCompleted},
-			":t": &ddbtypes.AttributeValueMemberS{Value: at.UTC().Format(time.RFC3339)},
-		},
+		UpdateExpression:          aws.String(statusUpdate(types.TriggerStatusCompleted, []string{"completedAt = :t"}, []string{"#ttl", "staleAt"}, values)),
+		ExpressionAttributeNames:  map[string]string{"#status": "status", "#ttl": "ttl"},
+		ExpressionAttributeValues: values,
 	})
 	if err != nil {
 		return fmt.Errorf("mark trigger completed %q/%s/%s: %w", pipelineID, schedule, date, err)
@@ -799,22 +801,20 @@ func (s *Store) MarkTriggerCompleted(ctx context.Context, pipelineID, schedule, 
 }
 
 // FailTriggerUnlessCompleted sets the trigger row to FAILED_FINAL (removing
-// its staleAt and any ttl, creating it when absent) unless it is COMPLETED. It
-// returns false, and writes nothing, for a COMPLETED row.
+// its staleAt, any ttl and live, creating it when absent) unless it is
+// COMPLETED. It returns false, and writes nothing, for a COMPLETED row.
 func (s *Store) FailTriggerUnlessCompleted(ctx context.Context, pipelineID, schedule, date string) (bool, error) {
+	values := map[string]ddbtypes.AttributeValue{":completed": &ddbtypes.AttributeValueMemberS{Value: types.TriggerStatusCompleted}}
 	_, err := s.Client.UpdateItem(ctx, &dynamodb.UpdateItemInput{
 		TableName: &s.ControlTable,
 		Key: map[string]ddbtypes.AttributeValue{
 			"PK": &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK(pipelineID)},
 			"SK": &ddbtypes.AttributeValueMemberS{Value: types.TriggerSK(schedule, date)},
 		},
-		ConditionExpression:      aws.String("attribute_not_exists(PK) OR #status <> :completed"),
-		UpdateExpression:         aws.String("SET #status = :s REMOVE #ttl, staleAt"),
-		ExpressionAttributeNames: map[string]string{"#status": "status", "#ttl": "ttl"},
-		ExpressionAttributeValues: map[string]ddbtypes.AttributeValue{
-			":s":         &ddbtypes.AttributeValueMemberS{Value: types.TriggerStatusFailedFinal},
-			":completed": &ddbtypes.AttributeValueMemberS{Value: types.TriggerStatusCompleted},
-		},
+		ConditionExpression:       aws.String("attribute_not_exists(PK) OR #status <> :completed"),
+		UpdateExpression:          aws.String(statusUpdate(types.TriggerStatusFailedFinal, nil, []string{"#ttl", "staleAt"}, values)),
+		ExpressionAttributeNames:  map[string]string{"#status": "status", "#ttl": "ttl"},
+		ExpressionAttributeValues: values,
 	})
 	if err != nil {
 		var ccfe *ddbtypes.ConditionalCheckFailedException
@@ -826,20 +826,52 @@ func (s *Store) FailTriggerUnlessCompleted(ctx context.Context, pipelineID, sche
 	return true, nil
 }
 
+// FailStaleTrigger closes a dead run: it sets the trigger row to FAILED_FINAL,
+// removing its staleAt, any ttl and live, only while the row is RUNNING with
+// staleAt seen. It returns false, and writes nothing, when the row is gone,
+// has another status or another staleAt (a retry refreshed it).
+func (s *Store) FailStaleTrigger(ctx context.Context, pipelineID, schedule, date string, seen int64) (bool, error) {
+	values := map[string]ddbtypes.AttributeValue{
+		":running": &ddbtypes.AttributeValueMemberS{Value: types.TriggerStatusRunning},
+		":seen":    &ddbtypes.AttributeValueMemberN{Value: strconv.FormatInt(seen, 10)},
+	}
+	_, err := s.Client.UpdateItem(ctx, &dynamodb.UpdateItemInput{
+		TableName: &s.ControlTable,
+		Key: map[string]ddbtypes.AttributeValue{
+			"PK": &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK(pipelineID)},
+			"SK": &ddbtypes.AttributeValueMemberS{Value: types.TriggerSK(schedule, date)},
+		},
+		ConditionExpression:       aws.String("#status = :running AND staleAt = :seen"),
+		UpdateExpression:          aws.String(statusUpdate(types.TriggerStatusFailedFinal, nil, []string{"#ttl", "staleAt"}, values)),
+		ExpressionAttributeNames:  map[string]string{"#status": "status", "#ttl": "ttl"},
+		ExpressionAttributeValues: values,
+	})
+	if err != nil {
+		var ccfe *ddbtypes.ConditionalCheckFailedException
+		if errors.As(err, &ccfe) {
+			return false, nil
+		}
+		return false, fmt.Errorf("fail stale trigger %q/%s/%s: %w", pipelineID, schedule, date, err)
+	}
+	return true, nil
+}
+
 // SetTriggerStatus updates the status attribute of a trigger row, creating it
-// when absent. COMPLETED and FAILED_FINAL also remove its staleAt and any ttl;
-// any other status leaves every other attribute as it was.
+// when absent, and its live attribute to match (statusUpdate). COMPLETED and
+// FAILED_FINAL also remove its staleAt and any ttl; any other status leaves
+// every other attribute as it was.
 func (s *Store) SetTriggerStatus(ctx context.Context, pipelineID, schedule, date, status string) error {
-	expr := "SET #status = :s"
 	names := map[string]string{
 		"#status": "status",
 	}
+	values := map[string]ddbtypes.AttributeValue{}
 
 	// A finished run is no longer stale. Removing a ttl left by an older
 	// writer keeps DynamoDB from deleting the row, after which the watchdog
 	// reconcile loop would start the date again.
+	var remove []string
 	if status == types.TriggerStatusCompleted || status == types.TriggerStatusFailedFinal {
-		expr = "SET #status = :s REMOVE #ttl, staleAt"
+		remove = []string{"#ttl", "staleAt"}
 		names["#ttl"] = "ttl"
 	}
 
@@ -849,11 +881,9 @@ func (s *Store) SetTriggerStatus(ctx context.Context, pipelineID, schedule, date
 			"PK": &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK(pipelineID)},
 			"SK": &ddbtypes.AttributeValueMemberS{Value: types.TriggerSK(schedule, date)},
 		},
-		UpdateExpression:         aws.String(expr),
-		ExpressionAttributeNames: names,
-		ExpressionAttributeValues: map[string]ddbtypes.AttributeValue{
-			":s": &ddbtypes.AttributeValueMemberS{Value: status},
-		},
+		UpdateExpression:          aws.String(statusUpdate(status, nil, remove, values)),
+		ExpressionAttributeNames:  names,
+		ExpressionAttributeValues: values,
 	})
 	if err != nil {
 		return fmt.Errorf("set trigger status %q/%s/%s: %w", pipelineID, schedule, date, err)
@@ -866,12 +896,8 @@ func (s *Store) SetTriggerStatus(ctx context.Context, pipelineID, schedule, date
 // was created, false if a row already existed (TOCTOU-safe via conditional put).
 func (s *Store) CreateTriggerIfAbsent(ctx context.Context, pipelineID, schedule, date, status string) (bool, error) {
 	_, err := s.Client.PutItem(ctx, &dynamodb.PutItemInput{
-		TableName: &s.ControlTable,
-		Item: map[string]ddbtypes.AttributeValue{
-			"PK":     &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK(pipelineID)},
-			"SK":     &ddbtypes.AttributeValueMemberS{Value: types.TriggerSK(schedule, date)},
-			"status": &ddbtypes.AttributeValueMemberS{Value: status},
-		},
+		TableName:           &s.ControlTable,
+		Item:                newTriggerItem(pipelineID, schedule, date, status),
 		ConditionExpression: aws.String("attribute_not_exists(PK)"),
 	})
 	if err != nil {
@@ -882,4 +908,40 @@ func (s *Store) CreateTriggerIfAbsent(ctx context.Context, pipelineID, schedule,
 		return false, fmt.Errorf("create trigger if absent %q/%s/%s: %w", pipelineID, schedule, date, err)
 	}
 	return true, nil
+}
+
+// newTriggerItem is a new trigger row with status, on the live index when
+// the status is RUNNING.
+func newTriggerItem(pipelineID, schedule, date, status string) map[string]ddbtypes.AttributeValue {
+	item := map[string]ddbtypes.AttributeValue{
+		"PK":     &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK(pipelineID)},
+		"SK":     &ddbtypes.AttributeValueMemberS{Value: types.TriggerSK(schedule, date)},
+		"status": &ddbtypes.AttributeValueMemberS{Value: status},
+	}
+	if status == types.TriggerStatusRunning {
+		item[types.LiveAttr] = &ddbtypes.AttributeValueMemberS{Value: types.LiveRunning}
+	}
+	return item
+}
+
+// statusUpdate is the UpdateExpression that sets a trigger row's status
+// (#status) to status, with set and remove as the writer's other clauses.
+// It decides the row's live attribute from the status: RUNNING sets
+// live = RUNNING, putting the row on the live index where the watchdog finds
+// running rows; any other status removes live. It adds :s, and :live for
+// RUNNING, to values.
+func statusUpdate(status string, set, remove []string, values map[string]ddbtypes.AttributeValue) string {
+	values[":s"] = &ddbtypes.AttributeValueMemberS{Value: status}
+	set = append([]string{"#status = :s"}, set...)
+	if status == types.TriggerStatusRunning {
+		values[":live"] = &ddbtypes.AttributeValueMemberS{Value: types.LiveRunning}
+		set = append(set, types.LiveAttr+" = :live")
+	} else {
+		remove = append(slices.Clone(remove), types.LiveAttr)
+	}
+	expr := "SET " + strings.Join(set, ", ")
+	if len(remove) > 0 {
+		expr += " REMOVE " + strings.Join(remove, ", ")
+	}
+	return expr
 }

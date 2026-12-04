@@ -158,7 +158,7 @@ func newNoWriteFake(t *testing.T) *storetest.FakeDynamo {
 	t.Helper()
 	return &storetest.FakeDynamo{
 		QueryFn: func(_ context.Context, in *dynamodb.QueryInput) (*dynamodb.QueryOutput, error) {
-			if in.IndexName == nil {
+			if storetest.LiveValue(in) != types.LiveConfig {
 				return &dynamodb.QueryOutput{}, nil
 			}
 			return &dynamodb.QueryOutput{Items: []map[string]ddbtypes.AttributeValue{configScanItem(t)}}, nil

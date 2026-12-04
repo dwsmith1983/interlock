@@ -360,3 +360,19 @@ func TestMem_QueryLiveIndex(t *testing.T) {
 		t.Errorf("filter on a table Query: err = %v, want unsupported", err)
 	}
 }
+
+// TestMem_QueryLiveIndexStatusFilter: the running-trigger Query's
+// "#status = :running" filter keeps only the indexed rows with that status.
+func TestMem_QueryLiveIndexStatusFilter(t *testing.T) {
+	fake, mem := storetest.NewMem()
+	for sk, status := range map[string]string{"TRIGGER#s#1": types.TriggerStatusRunning, "TRIGGER#s#2": types.TriggerStatusCompleted} {
+		mem.Put("control", map[string]ddbtypes.AttributeValue{"PK": s("PIPELINE#a"), "SK": s(sk), "status": s(status), "live": s(types.LiveRunning)})
+	}
+	out, err := fake.Query(context.Background(), &dynamodb.QueryInput{TableName: aws.String("control"), IndexName: aws.String(types.LiveIndex),
+		KeyConditionExpression: aws.String("live = :live"), FilterExpression: aws.String("#status = :running"),
+		ExpressionAttributeNames:  map[string]string{"#status": "status"},
+		ExpressionAttributeValues: map[string]ddbtypes.AttributeValue{":live": s(types.LiveRunning), ":running": s(types.TriggerStatusRunning)}})
+	if err != nil || out.Count != 1 || out.ScannedCount != 2 || out.Items[0]["SK"].(*ddbtypes.AttributeValueMemberS).Value != "TRIGGER#s#1" {
+		t.Fatalf("Query = %+v, %v; want TRIGGER#s#1 only, 2 scanned", out, err)
+	}
+}

@@ -38,10 +38,10 @@ func TestHandleWatchdog_Reads(t *testing.T) {
 	d.ConfigCache.Mapping = d.Mapping
 	const rows = 2382 // control rows, so every Scan reads this many
 	const configs = 3 // CONFIG rows, all on the live index
+	const running = 1 // RUNNING trigger rows, all on the live index
 	if n := len(mem.Items("control")); n != rows {
 		t.Fatalf("control rows = %d, want %d", n, rows)
 	}
-	runningTriggerScan(fake, mem) // Mem has no status filter
 	reads := storetest.CountReads(fake, mem)
 
 	if err := HandleWatchdog(context.Background(), d); err != nil {
@@ -54,7 +54,7 @@ func TestHandleWatchdog_Reads(t *testing.T) {
 		key          storetest.ReadKey
 		calls, items int
 	}{
-		{scan, 1, rows},         // ScanRunningTriggers
+		{query, 1, running},     // ScanRunningTriggers: live index Query
 		{query, 1, configs},     // ScanConfigs, first config load: live index Query
 		{get, 1, 1},             // mapping row, first config load
 		{query, 3, 844},         // reconciliation: GetAllSensors, 61 + 720 + 63 SENSOR# rows
@@ -138,9 +138,10 @@ func readsFixture(t *testing.T, s *store.Store, mem *storetest.Mem) {
 
 	putSensor(t, mem, "daily", "schedule-missed-check#2026-11-30", map[string]interface{}{"alerted": "true"})
 	putSensor(t, mem, "relative", "relative-sla-breach-check#2026-11-30", map[string]interface{}{"alerted": "true"})
-	putRow(t, mem, types.ControlRecord{PK: types.PipelinePK("relative"), SK: types.TriggerSK("stream", "2026-11-30"), Status: types.TriggerStatusRunning,
-		StartedAt: "2026-11-30T07:05:00Z", StaleAt: readsNow.Add(2 * time.Hour).Unix()})
 	ctx := context.Background()
+	_, err := s.AcquireTriggerLock(ctx, "relative", "stream", "2026-11-30", 2*time.Hour)
+	must(t, err)
+	must(t, s.MarkTriggerStarted(ctx, "relative", "stream", "2026-11-30", time.Date(2026, 11, 30, 7, 5, 0, 0, time.UTC)))
 	must(t, s.OpenProblem(ctx, store.Problem{PipelineID: "daily", Schedule: "cron", Date: "2026-11-30", Type: string(types.EventScheduleMissed)}))
 	must(t, s.OpenProblem(ctx, store.Problem{PipelineID: "relative", Schedule: "stream", Date: "2026-11-30", Type: string(types.EventRelativeSLABreach)}))
 }

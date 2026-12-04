@@ -203,7 +203,7 @@ func TestPostRunSensor_ArrivalMarkerWriteFails(t *testing.T) {
 			}
 			var controlQueries int
 			fake.QueryFn = func(ctx context.Context, in *dynamodb.QueryInput) (*dynamodb.QueryOutput, error) {
-				if *in.TableName == "control" && in.IndexName == nil { // sensor reads, not the config load
+				if *in.TableName == "control" && storetest.LiveValue(in) != types.LiveConfig { // sensor reads, not the config load
 					controlQueries++
 				}
 				return query(ctx, in)

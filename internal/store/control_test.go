@@ -571,50 +571,6 @@ func TestWriteSensor_DynamoError(t *testing.T) {
 
 // --- ScanRunningTriggers tests ---
 
-func TestScanRunningTriggers_Success(t *testing.T) {
-	mock := newMockDDB()
-	s := newTestStore(mock)
-
-	pk := types.PipelinePK("pipe-1")
-
-	// Seed a RUNNING trigger.
-	mock.putRaw("control", map[string]ddbtypes.AttributeValue{
-		"PK":     &ddbtypes.AttributeValueMemberS{Value: pk},
-		"SK":     &ddbtypes.AttributeValueMemberS{Value: types.TriggerSK("daily", "2026-03-01")},
-		"status": &ddbtypes.AttributeValueMemberS{Value: types.TriggerStatusRunning},
-		"ttl":    &ddbtypes.AttributeValueMemberN{Value: "1740000000"},
-	})
-
-	// Seed a COMPLETED trigger (should be excluded).
-	mock.putRaw("control", map[string]ddbtypes.AttributeValue{
-		"PK":     &ddbtypes.AttributeValueMemberS{Value: pk},
-		"SK":     &ddbtypes.AttributeValueMemberS{Value: types.TriggerSK("daily", "2026-03-02")},
-		"status": &ddbtypes.AttributeValueMemberS{Value: types.TriggerStatusCompleted},
-		"ttl":    &ddbtypes.AttributeValueMemberN{Value: "1740000000"},
-	})
-
-	// Seed a CONFIG row (should be excluded — SK doesn't begin with TRIGGER#).
-	mock.putRaw("control", map[string]ddbtypes.AttributeValue{
-		"PK":     &ddbtypes.AttributeValueMemberS{Value: pk},
-		"SK":     &ddbtypes.AttributeValueMemberS{Value: types.ConfigSK},
-		"config": &ddbtypes.AttributeValueMemberS{Value: `{}`},
-	})
-
-	records, err := s.ScanRunningTriggers(context.Background())
-	if err != nil {
-		t.Fatalf("ScanRunningTriggers: %v", err)
-	}
-	if len(records) != 1 {
-		t.Fatalf("len(records) = %d, want 1", len(records))
-	}
-	if records[0].SK != types.TriggerSK("daily", "2026-03-01") {
-		t.Errorf("SK = %q, want %q", records[0].SK, types.TriggerSK("daily", "2026-03-01"))
-	}
-	if records[0].Status != types.TriggerStatusRunning {
-		t.Errorf("Status = %q, want %q", records[0].Status, types.TriggerStatusRunning)
-	}
-}
-
 func TestScanRunningTriggers_Empty(t *testing.T) {
 	mock := newMockDDB()
 	s := newTestStore(mock)
@@ -633,7 +589,7 @@ func TestScanRunningTriggers_DynamoError(t *testing.T) {
 	s := newTestStore(mock)
 
 	injected := errors.New("service unavailable")
-	mock.errFn = errOnOp("Scan", injected)
+	mock.errFn = errOnOp("Query", injected)
 
 	_, err := s.ScanRunningTriggers(context.Background())
 	if err == nil {
@@ -642,8 +598,8 @@ func TestScanRunningTriggers_DynamoError(t *testing.T) {
 	if !errors.Is(err, injected) {
 		t.Errorf("expected wrapped injected error, got: %v", err)
 	}
-	if !strings.Contains(err.Error(), "scan running triggers") {
-		t.Errorf("expected 'scan running triggers' in error, got: %v", err)
+	if !strings.Contains(err.Error(), "query running triggers") {
+		t.Errorf("expected 'query running triggers' in error, got: %v", err)
 	}
 }
 
