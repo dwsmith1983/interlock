@@ -66,7 +66,7 @@ func TestPublishEvent_OpensProblem(t *testing.T) {
 			var logs bytes.Buffer
 			rowAtPublish := false
 			eb := &testEventBridge{err: tt.publishErr, onPut: func() {
-				ps, err := s.ScanProblems(context.Background())
+				ps, err := s.ListOpenProblems(context.Background())
 				rowAtPublish = err == nil && len(ps) == 1
 			}}
 			d := &Deps{Store: s, EventBridge: eb, EventBusName: "bus", Logger: slog.New(slog.NewTextHandler(&logs, nil))}
@@ -83,7 +83,7 @@ func TestPublishEvent_OpensProblem(t *testing.T) {
 				want = []store.Problem{{PipelineID: tt.pipeline, Schedule: "cron", Date: tt.date, Type: tt.eventType,
 					FirstSeen: "2026-11-30T08:00:00Z", LastSent: "2026-11-30T08:00:00Z", CompletedAt: tt.wantCompletedAt, Count: 1}}
 			}
-			if got, err := s.ScanProblems(context.Background()); err != nil || !reflect.DeepEqual(got, want) || rowAtPublish != tt.wantRow {
+			if got, err := s.ListOpenProblems(context.Background()); err != nil || !reflect.DeepEqual(got, want) || rowAtPublish != tt.wantRow {
 				t.Errorf("rows = %+v, %v (written before publish = %v), want %+v", got, err, rowAtPublish, want)
 			}
 			if tt.putFails && (!strings.Contains(logs.String(), "level=WARN") || !strings.Contains(logs.String(), "put throttled")) {

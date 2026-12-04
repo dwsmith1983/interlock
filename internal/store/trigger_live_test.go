@@ -83,7 +83,7 @@ func TestTriggerWriters_Live(t *testing.T) {
 			if tt.wantOn {
 				want = types.LiveRunning
 			}
-			got, err := s.ScanRunningTriggers(ctx)
+			got, err := s.ListRunningTriggers(ctx)
 			if live := liveOf(mem); live != want || err != nil || (len(got) == 1) != tt.wantOn {
 				t.Errorf("live = %q, running rows %v (err %v); want live %q, on the index %v", live, got, err, want, tt.wantOn)
 			}
@@ -106,16 +106,16 @@ func TestTriggerLive_ResetThenUndo(t *testing.T) {
 	if err := s.SetTriggerStatus(ctx, "p", "s", liveDate, types.TriggerStatusCompleted); err != nil || liveOf(mem) != "" {
 		t.Fatalf("undo = %v, live %q; want nil and no live", err, liveOf(mem))
 	}
-	if got, err := s.ScanRunningTriggers(ctx); err != nil || len(got) != 0 {
+	if got, err := s.ListRunningTriggers(ctx); err != nil || len(got) != 0 {
 		t.Errorf("running rows = %v, %v; want none", got, err)
 	}
 }
 
-// TestScanRunningTriggers_ReadsLiveIndex: the running rows come from one
+// TestListRunningTriggers_ReadsLiveIndex: the running rows come from one
 // eventually consistent Query of the live index, read to the last page. A
 // row left on the index with another status is filtered out, and a RUNNING
 // row without live is not on the index, so it is not read.
-func TestScanRunningTriggers_ReadsLiveIndex(t *testing.T) {
+func TestListRunningTriggers_ReadsLiveIndex(t *testing.T) {
 	fake, mem := storetest.NewMem()
 	for _, date := range []string{"2026-03-01", "2026-03-02", "2026-03-03"} {
 		putTrigger(mem, date, types.TriggerStatusRunning, types.LiveRunning)
@@ -134,9 +134,9 @@ func TestScanRunningTriggers_ReadsLiveIndex(t *testing.T) {
 		return memQuery(ctx, in)
 	}
 
-	got, err := storetest.NewStore(fake).ScanRunningTriggers(context.Background())
+	got, err := storetest.NewStore(fake).ListRunningTriggers(context.Background())
 	if err != nil {
-		t.Fatalf("ScanRunningTriggers: %v", err)
+		t.Fatalf("ListRunningTriggers: %v", err)
 	}
 	var dates []string
 	for _, r := range got {

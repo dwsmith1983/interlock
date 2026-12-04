@@ -54,10 +54,6 @@ func TestHandleWatchdog_ReportsInvalidConfig(t *testing.T) {
 	d, mem, rec := slaDeps(t, "", "")
 	clock := d.Now()
 	d.NowFunc = func() time.Time { return clock }
-	fake := d.Store.Client.(*storetest.FakeDynamo)
-	fake.ScanFn = func(context.Context, *dynamodb.ScanInput) (*dynamodb.ScanOutput, error) {
-		return &dynamodb.ScanOutput{}, nil // the problem scan: none
-	}
 	putQ := func(config string) {
 		mem.Put("control", storetest.ConfigRow(types.PipelinePK("q"), config))
 		d.ConfigCache.Invalidate()

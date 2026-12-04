@@ -236,7 +236,7 @@ resource "aws_lambda_function" "sla_monitor" {
 }
 
 # -----------------------------------------------------------------------------
-# 4. watchdog — scans for missed schedules, invoked by EventBridge schedule
+# 4. watchdog: checks for missed schedules, invoked by EventBridge schedule
 # -----------------------------------------------------------------------------
 
 resource "aws_lambda_function" "watchdog" {
@@ -308,11 +308,12 @@ resource "aws_iam_role_policy" "dynamodb_rw" {
 data "aws_iam_policy_document" "dynamodb_watchdog" {
   statement {
     sid = "ReadControlJoblog"
+    # No Scan: the watchdog finds configs, running triggers and open problems
+    # through the control table's live index.
     actions = [
       "dynamodb:GetItem",
       "dynamodb:BatchGetItem",
       "dynamodb:Query",
-      "dynamodb:Scan",
       "dynamodb:ConditionCheckItem",
       "dynamodb:DescribeTable",
     ]
@@ -671,7 +672,7 @@ resource "aws_lambda_event_source_mapping" "joblog_stream" {
   function_response_types        = ["ReportBatchItemFailures"]
 
   # Only writes. Unlike the control table, the joblog table holds no CONFIG
-  # rows (store.ScanConfigs reads the control table only), so there is no
+  # rows (store.ListConfigs reads the control table only), so there is no
   # CONFIG-delete escape hatch to add here. This filter also stops the 30-day
   # JOB# TTL expiries from invoking the function.
   filter_criteria {

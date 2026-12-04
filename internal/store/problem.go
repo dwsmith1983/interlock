@@ -37,7 +37,8 @@ type Problem struct {
 type ReminderStop struct{ By, Why string }
 
 // problemRow is a PROBLEM# row in the control table. It has no ttl: the row
-// stays until its problem clears.
+// stays until its problem clears. Live is types.LiveProblem, which puts the
+// row on the live index; the updates below leave it in place.
 type problemRow struct {
 	PK          string `dynamodbav:"PK"`
 	SK          string `dynamodbav:"SK"`
@@ -47,6 +48,7 @@ type problemRow struct {
 	Count       int    `dynamodbav:"count"`
 	CompletedAt string `dynamodbav:"completedAt,omitempty"`
 	StoppedAt   string `dynamodbav:"stoppedAt,omitempty"`
+	Live        string `dynamodbav:"live"`
 }
 
 // OpenProblem writes p's row unless one exists, which is kept as it is. A row
@@ -57,7 +59,7 @@ func (s *Store) OpenProblem(ctx context.Context, p Problem) error {
 	now := s.now().UTC().Format(time.RFC3339)
 	item, err := attributevalue.MarshalMap(problemRow{
 		PK: types.PipelinePK(p.PipelineID), SK: types.ProblemSK(p.Date, p.Type), Schedule: p.Schedule,
-		FirstSeen: now, LastSent: now, Count: 1, CompletedAt: p.CompletedAt,
+		FirstSeen: now, LastSent: now, Count: 1, CompletedAt: p.CompletedAt, Live: types.LiveProblem,
 	})
 	if err != nil {
 		return fmt.Errorf("marshal problem %q/%s/%s: %w", p.PipelineID, p.Date, p.Type, err)
@@ -75,29 +77,28 @@ func (s *Store) OpenProblem(ctx context.Context, p Problem) error {
 	return nil
 }
 
-// ScanProblems returns every PROBLEM# row in the control table, each with
-// the STOP_REMINDERS# row of the same pipeline, date and type, if any. A
-// breaker row with no problem is left out. by and why are read only as
-// strings, so a hand-written row of another shape still matches.
-func (s *Store) ScanProblems(ctx context.Context) ([]Problem, error) {
+// ListOpenProblems returns every PROBLEM# row on the live index, each with the
+// STOP_REMINDERS# row of the same pipeline, date and type, if any. The breaker
+// rows, written by hand and not on the index, are read with one consistent
+// Query per pipeline that has a problem. A breaker row with no problem is
+// left out. by and why are read only as strings, so a hand-written row of
+// another shape still matches.
+func (s *Store) ListOpenProblems(ctx context.Context) ([]Problem, error) {
 	var problems []Problem
-	stops := map[string]ReminderStop{}
-	err := ScanAll(ctx, s.Client, func(startKey map[string]ddbtypes.AttributeValue) *dynamodb.ScanInput {
-		return &dynamodb.ScanInput{
-			TableName:        &s.ControlTable,
-			FilterExpression: aws.String("begins_with(SK, :p) OR begins_with(SK, :s)"),
+	err := QueryAll(ctx, s.Client, func(startKey map[string]ddbtypes.AttributeValue) *dynamodb.QueryInput {
+		return &dynamodb.QueryInput{
+			TableName:              &s.ControlTable,
+			IndexName:              aws.String(types.LiveIndex),
+			KeyConditionExpression: aws.String(types.LiveAttr + " = :live"),
+			FilterExpression:       aws.String("begins_with(SK, :problemPrefix)"),
 			ExpressionAttributeValues: map[string]ddbtypes.AttributeValue{
-				":p": &ddbtypes.AttributeValueMemberS{Value: problemPrefix},
-				":s": &ddbtypes.AttributeValueMemberS{Value: stopPrefix},
+				":live":          &ddbtypes.AttributeValueMemberS{Value: types.LiveProblem},
+				":problemPrefix": &ddbtypes.AttributeValueMemberS{Value: problemPrefix},
 			},
 			ExclusiveStartKey: startKey,
 		}
 	}, func(items []map[string]ddbtypes.AttributeValue) error {
 		for _, item := range items {
-			if sk := attrString(item, "SK"); strings.HasPrefix(sk, stopPrefix) {
-				stops[attrString(item, "PK")+"#"+strings.TrimPrefix(sk, stopPrefix)] = ReminderStop{By: attrString(item, "by"), Why: attrString(item, "why")}
-				continue
-			}
 			var row problemRow
 			if err := attributevalue.UnmarshalMap(item, &row); err != nil {
 				return fmt.Errorf("unmarshal problem row: %w", err)
@@ -111,14 +112,47 @@ func (s *Store) ScanProblems(ctx context.Context) ([]Problem, error) {
 		return nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("scan problems: %w", err)
+		return nil, fmt.Errorf("query problems: %w", err)
 	}
+	stops := map[string]map[string]ReminderStop{} // pipeline, then "<date>#<type>"
 	for i, p := range problems {
-		if stop, ok := stops[types.PipelinePK(p.PipelineID)+"#"+p.Date+"#"+p.Type]; ok {
+		if _, read := stops[p.PipelineID]; !read {
+			if stops[p.PipelineID], err = s.reminderStops(ctx, p.PipelineID); err != nil {
+				return nil, err
+			}
+		}
+		if stop, ok := stops[p.PipelineID][p.Date+"#"+p.Type]; ok {
 			problems[i].Stop = &stop
 		}
 	}
 	return problems, nil
+}
+
+// reminderStops reads a pipeline's STOP_REMINDERS# rows with a consistent
+// Query, keyed by "<date>#<type>".
+func (s *Store) reminderStops(ctx context.Context, pipelineID string) (map[string]ReminderStop, error) {
+	stops := map[string]ReminderStop{}
+	err := QueryAll(ctx, s.Client, func(startKey map[string]ddbtypes.AttributeValue) *dynamodb.QueryInput {
+		return &dynamodb.QueryInput{
+			TableName:              &s.ControlTable,
+			KeyConditionExpression: aws.String("PK = :pk AND begins_with(SK, :prefix)"),
+			ExpressionAttributeValues: map[string]ddbtypes.AttributeValue{
+				":pk":     &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK(pipelineID)},
+				":prefix": &ddbtypes.AttributeValueMemberS{Value: stopPrefix},
+			},
+			ConsistentRead:    aws.Bool(true),
+			ExclusiveStartKey: startKey,
+		}
+	}, func(items []map[string]ddbtypes.AttributeValue) error {
+		for _, item := range items {
+			stops[strings.TrimPrefix(attrString(item, "SK"), stopPrefix)] = ReminderStop{By: attrString(item, "by"), Why: attrString(item, "why")}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("query reminder stops %q: %w", pipelineID, err)
+	}
+	return stops, nil
 }
 
 // attrString is item's string attribute name, or "" when it is absent or not

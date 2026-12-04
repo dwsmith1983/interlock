@@ -19,10 +19,10 @@ import (
 // with rows reloads the configs and the mapping, so one current load backs
 // every decision. A rejected config keeps its pipeline's rows, which still
 // remind; a mapping that does not decode reads as nil, so every level reminds
-// on every pass. A failed scan, config or mapping load, delete or publish is
-// returned.
+// on every pass. A failed problem read, config or mapping load, delete or
+// publish is returned.
 func sendReminders(ctx context.Context, d *lambda.Deps) error {
-	problems, err := d.Store.ScanProblems(ctx)
+	problems, err := d.Store.ListOpenProblems(ctx)
 	if err != nil {
 		return err
 	}

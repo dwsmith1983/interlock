@@ -30,7 +30,7 @@ func seedConfig(mock *mockDDB, cfg types.PipelineConfig) {
 	})
 }
 
-func TestScanConfigs_MultipleConfigs(t *testing.T) {
+func TestListConfigs_MultipleConfigs(t *testing.T) {
 	mock := newMockDDB()
 	s := newTestStore(mock)
 
@@ -50,9 +50,9 @@ func TestScanConfigs_MultipleConfigs(t *testing.T) {
 		}},
 	})
 
-	configs, _, err := s.ScanConfigs(context.Background())
+	configs, _, err := s.ListConfigs(context.Background())
 	if err != nil {
-		t.Fatalf("ScanConfigs: %v", err)
+		t.Fatalf("ListConfigs: %v", err)
 	}
 	if len(configs) != 2 {
 		t.Fatalf("len(configs) = %d, want 2", len(configs))
@@ -65,27 +65,27 @@ func TestScanConfigs_MultipleConfigs(t *testing.T) {
 	}
 }
 
-func TestScanConfigs_Empty(t *testing.T) {
+func TestListConfigs_Empty(t *testing.T) {
 	mock := newMockDDB()
 	s := newTestStore(mock)
 
-	configs, _, err := s.ScanConfigs(context.Background())
+	configs, _, err := s.ListConfigs(context.Background())
 	if err != nil {
-		t.Fatalf("ScanConfigs: %v", err)
+		t.Fatalf("ListConfigs: %v", err)
 	}
 	if len(configs) != 0 {
 		t.Fatalf("len(configs) = %d, want 0", len(configs))
 	}
 }
 
-func TestScanConfigs_DynamoError(t *testing.T) {
+func TestListConfigs_DynamoError(t *testing.T) {
 	mock := newMockDDB()
 	s := newTestStore(mock)
 
 	injected := errors.New("query throttled")
 	mock.errFn = errOnOp("Query", injected)
 
-	_, _, err := s.ScanConfigs(context.Background())
+	_, _, err := s.ListConfigs(context.Background())
 	if err == nil {
 		t.Fatal("expected error, got nil")
 	}

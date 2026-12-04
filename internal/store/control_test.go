@@ -569,29 +569,29 @@ func TestWriteSensor_DynamoError(t *testing.T) {
 	}
 }
 
-// --- ScanRunningTriggers tests ---
+// --- ListRunningTriggers tests ---
 
-func TestScanRunningTriggers_Empty(t *testing.T) {
+func TestListRunningTriggers_Empty(t *testing.T) {
 	mock := newMockDDB()
 	s := newTestStore(mock)
 
-	records, err := s.ScanRunningTriggers(context.Background())
+	records, err := s.ListRunningTriggers(context.Background())
 	if err != nil {
-		t.Fatalf("ScanRunningTriggers: %v", err)
+		t.Fatalf("ListRunningTriggers: %v", err)
 	}
 	if len(records) != 0 {
 		t.Errorf("len(records) = %d, want 0", len(records))
 	}
 }
 
-func TestScanRunningTriggers_DynamoError(t *testing.T) {
+func TestListRunningTriggers_DynamoError(t *testing.T) {
 	mock := newMockDDB()
 	s := newTestStore(mock)
 
 	injected := errors.New("service unavailable")
 	mock.errFn = errOnOp("Query", injected)
 
-	_, err := s.ScanRunningTriggers(context.Background())
+	_, err := s.ListRunningTriggers(context.Background())
 	if err == nil {
 		t.Fatal("expected error, got nil")
 	}
