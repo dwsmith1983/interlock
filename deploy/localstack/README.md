@@ -43,7 +43,7 @@ make -f deploy/localstack/Makefile localstack-down
 | Kind | Names |
 |---|---|
 | Lambda | `local-interlock-{stream-router,orchestrator,sla-monitor,watchdog,event-sink,alert-dispatcher}` |
-| DynamoDB | `local-interlock-{control,joblog,events,rerun}` (streams on control + joblog) |
+| DynamoDB | `local-interlock-{control,joblog,events,rerun}` (streams on control + joblog; index `live` on control) |
 | EventBridge bus | `local-interlock-events` |
 | EventBridge rule | `local-interlock-events-to-sink` → event-sink Lambda |
 | EventBridge rule | `local-interlock-events-to-alerts` → SQS alerts queue |
@@ -51,6 +51,10 @@ make -f deploy/localstack/Makefile localstack-down
 | Step Functions | `local-interlock-pipeline` (from `deploy/statemachine.asl.json`) |
 | Event source maps | control stream → stream-router, joblog stream → stream-router, SQS → alert-dispatcher |
 | IAM | `lambda-role`, `sfn-role` (dummy LocalStack roles) |
+
+`deploy.py` leaves an existing table as it is, so a control table created
+before the `live` index lacks it: run `localstack-teardown` (or
+`localstack-down`) once and deploy again.
 
 All Lambdas receive `AWS_ENDPOINT_URL=http://localstack:4566` so the Go SDK
 inside them calls LocalStack instead of real AWS. LocalStack starts the Lambda

@@ -190,7 +190,7 @@ func postRunDeps(t *testing.T, pipelines, dates []string) (*lambda.Deps, *storet
 		if err != nil {
 			t.Fatal(err)
 		}
-		mem.Put("control", sItem("PK", types.PipelinePK(id), "SK", types.ConfigSK, "config", string(data)))
+		mem.Put("control", storetest.ConfigRow(types.PipelinePK(id), string(data)))
 		for _, date := range dates {
 			mem.Put("control", sItem("PK", types.PipelinePK(id), "SK", types.TriggerSK("stream", date),
 				"status", types.TriggerStatusCompleted, "completedAt", "2026-03-10T12:00:00Z"))

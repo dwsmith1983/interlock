@@ -200,6 +200,22 @@ class StreamMappingTest(unittest.TestCase):
         ])
 
 
+class TableSpecTest(unittest.TestCase):
+    def test_control_table_has_the_live_index(self) -> None:
+        spec = deploy._table_spec(deploy.TABLE_CONTROL)
+        self.assertIn({"AttributeName": "live", "AttributeType": "S"}, spec["AttributeDefinitions"])
+        self.assertEqual(spec["GlobalSecondaryIndexes"], [{
+            "IndexName": "live",
+            "KeySchema": [{"AttributeName": "live", "KeyType": "HASH"}],
+            "Projection": {"ProjectionType": "ALL"},
+        }])
+        self.assertEqual(spec["StreamSpecification"], {"StreamEnabled": True, "StreamViewType": "NEW_IMAGE"})
+
+    def test_other_tables_have_no_live_index(self) -> None:
+        for name in (deploy.TABLE_JOBLOG, deploy.TABLE_RERUN):
+            self.assertNotIn("GlobalSecondaryIndexes", deploy._table_spec(name))
+
+
 class AlertQueueTest(unittest.TestCase):
     def _ensure(self, client: mock.MagicMock) -> None:
         with mock.patch.object(deploy, "_client", return_value=client), \

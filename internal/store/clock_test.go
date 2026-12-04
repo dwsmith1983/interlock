@@ -229,15 +229,10 @@ func TestConfigCache_UsesStoreClock(t *testing.T) {
 
 	var scans atomic.Int32
 	fake := &storetest.FakeDynamo{
-		ScanFn: func(_ context.Context, _ *dynamodb.ScanInput) (*dynamodb.ScanOutput, error) {
+		QueryFn: func(_ context.Context, _ *dynamodb.QueryInput) (*dynamodb.QueryOutput, error) {
 			scans.Add(1)
-			return &dynamodb.ScanOutput{
-				Items: []map[string]ddbtypes.AttributeValue{{
-					"PK":     &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK("pipe-1")},
-					"SK":     &ddbtypes.AttributeValueMemberS{Value: types.ConfigSK},
-					"config": &ddbtypes.AttributeValueMemberS{Value: `{"pipeline":{"id":"pipe-1"},"schedule":{"trigger":{"key":"upstream","check":"exists","cutoff":"23:59","cutoffDayOffset":7}}}`},
-				}},
-			}, nil
+			return &dynamodb.QueryOutput{Items: []map[string]ddbtypes.AttributeValue{storetest.ConfigRow(types.PipelinePK("pipe-1"),
+				`{"pipeline":{"id":"pipe-1"},"schedule":{"trigger":{"key":"upstream","check":"exists","cutoff":"23:59","cutoffDayOffset":7}}}`)}}, nil
 		},
 	}
 	s := storetest.NewStore(fake)

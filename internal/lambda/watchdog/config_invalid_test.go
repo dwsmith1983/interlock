@@ -55,15 +55,11 @@ func TestHandleWatchdog_ReportsInvalidConfig(t *testing.T) {
 	clock := d.Now()
 	d.NowFunc = func() time.Time { return clock }
 	fake := d.Store.Client.(*storetest.FakeDynamo)
-	memScan := fake.ScanFn
-	fake.ScanFn = func(ctx context.Context, in *dynamodb.ScanInput) (*dynamodb.ScanOutput, error) {
-		if in.FilterExpression != nil && *in.FilterExpression != "SK = :sk" {
-			return &dynamodb.ScanOutput{}, nil // the running-trigger scan: none
-		}
-		return memScan(ctx, in)
+	fake.ScanFn = func(context.Context, *dynamodb.ScanInput) (*dynamodb.ScanOutput, error) {
+		return &dynamodb.ScanOutput{}, nil // the running-trigger and problem scans: none
 	}
 	putQ := func(config string) {
-		mem.Put("control", sItem("PK", types.PipelinePK("q"), "SK", types.ConfigSK, "config", config))
+		mem.Put("control", storetest.ConfigRow(types.PipelinePK("q"), config))
 		d.ConfigCache.Invalidate()
 	}
 	const wantReason = "unmarshal config: json: cannot unmarshal string into Go struct field JobConfig.job.maxRetries of type int"
@@ -108,8 +104,8 @@ func TestHandleWatchdog_ReportsInvalidConfig(t *testing.T) {
 // and reports no hash.
 func TestReportInvalidConfigs_UnparsedRows(t *testing.T) {
 	d, mem, rec := slaDeps(t, "", "")
-	mem.Put("control", sItem("PK", "ORPHAN", "SK", types.ConfigSK, "config", "{}"))
-	mem.Put("control", sItem("PK", types.PipelinePK("noconf"), "SK", types.ConfigSK))
+	mem.Put("control", storetest.ConfigRow("ORPHAN", "{}"))
+	mem.Put("control", storetest.ConfigRow(types.PipelinePK("noconf"), ""))
 
 	got := runReports(t, d, rec)
 	if len(got) != 2 {
@@ -134,8 +130,8 @@ func TestReportInvalidConfigs_UnparsedRows(t *testing.T) {
 func TestReportInvalidConfigs_InvalidIDHasNoPipeline(t *testing.T) {
 	d, mem, rec := slaDeps(t, "", "")
 	d.Mapping = store.NewMappingCache(d.Store, time.Minute)
-	mem.Put("control", sItem("PK", types.PipelinePK(`bad"id`), "SK", types.ConfigSK, "config", "{"))
-	mem.Put("control", sItem("PK", types.PipelinePK("good-id"), "SK", types.ConfigSK, "config", "{"))
+	mem.Put("control", storetest.ConfigRow(types.PipelinePK(`bad"id`), "{"))
+	mem.Put("control", storetest.ConfigRow(types.PipelinePK("good-id"), "{"))
 
 	got := runReports(t, d, rec)
 	if len(got) != 2 {
@@ -156,7 +152,7 @@ func TestReportInvalidConfigs_InvalidIDHasNoPipeline(t *testing.T) {
 func TestReportInvalidConfigs_CapsReportsPerPass(t *testing.T) {
 	d, mem, rec := slaDeps(t, "", "")
 	for i := range 21 {
-		mem.Put("control", sItem("PK", types.PipelinePK(fmt.Sprintf("bad-%02d", i)), "SK", types.ConfigSK, "config", "{"))
+		mem.Put("control", storetest.ConfigRow(types.PipelinePK(fmt.Sprintf("bad-%02d", i)), "{"))
 	}
 	for i, want := range []int{20, 1, 0} {
 		if got := runReports(t, d, rec); len(got) != want {
@@ -169,8 +165,8 @@ func TestReportInvalidConfigs_CapsReportsPerPass(t *testing.T) {
 // a failed publish removes the marker, so the next pass reports again.
 func TestReportInvalidConfigs_Errors(t *testing.T) {
 	d, mem, rec := slaDeps(t, "", "")
-	mem.Put("control", sItem("PK", types.PipelinePK("a"), "SK", types.ConfigSK, "config", "{"))
-	mem.Put("control", sItem("PK", types.PipelinePK("b"), "SK", types.ConfigSK, "config", "{"))
+	mem.Put("control", storetest.ConfigRow(types.PipelinePK("a"), "{"))
+	mem.Put("control", storetest.ConfigRow(types.PipelinePK("b"), "{"))
 	fake := d.Store.Client.(*storetest.FakeDynamo)
 	memPut, failA := fake.PutItemFn, true
 	fake.PutItemFn = func(ctx context.Context, in *dynamodb.PutItemInput) (*dynamodb.PutItemOutput, error) {

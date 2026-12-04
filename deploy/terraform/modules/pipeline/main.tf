@@ -73,6 +73,7 @@ resource "aws_dynamodb_table_item" "config" {
   item = jsonencode({
     PK     = { S = "PIPELINE#${local.pipeline_id}" }
     SK     = { S = "CONFIG" }
+    live   = { S = "CONFIG" }
     config = { S = jsonencode(yamldecode(local.pipeline_yaml)) }
   })
 

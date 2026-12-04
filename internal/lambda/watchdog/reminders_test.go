@@ -144,6 +144,16 @@ func failScan(match func(*dynamodb.ScanInput) bool) func(*testing.T, *lambda.Dep
 	}
 }
 
+func failConfigRead(_ *testing.T, _ *lambda.Deps, f *storetest.FakeDynamo, _ *storetest.Mem) {
+	memQuery := f.QueryFn
+	f.QueryFn = func(ctx context.Context, in *dynamodb.QueryInput) (*dynamodb.QueryOutput, error) {
+		if in.IndexName != nil {
+			return nil, errThrottled
+		}
+		return memQuery(ctx, in)
+	}
+}
+
 func failMappingRead(_ *testing.T, _ *lambda.Deps, f *storetest.FakeDynamo, _ *storetest.Mem) {
 	memGet := f.GetItemFn
 	f.GetItemFn = func(ctx context.Context, in *dynamodb.GetItemInput) (*dynamodb.GetItemOutput, error) {
@@ -171,8 +181,7 @@ func passCases() []passCase {
 			wantLeft: []string{"orders-daily", "orders-weekly"}},
 		{name: "problem scan fails", open: gone, wantErr: errThrottled, wantLeft: gone,
 			setup: failScan(func(in *dynamodb.ScanInput) bool { return in.ExpressionAttributeValues[":p"] != nil })},
-		{name: "config scan fails", open: gone, wantErr: errThrottled, wantLeft: gone,
-			setup: failScan(func(in *dynamodb.ScanInput) bool { return in.ExpressionAttributeValues[":sk"] != nil })},
+		{name: "config read fails", open: gone, wantErr: errThrottled, wantLeft: gone, setup: failConfigRead},
 		{name: "mapping read fails", open: gone, wantErr: errThrottled, wantLeft: gone, setup: failMappingRead},
 		{name: "failed delete, the next row still cleared", open: []string{"gone-a", "gone-b"}, wantErr: errThrottled,
 			wantLeft: []string{"gone-a"}, setup: func(_ *testing.T, _ *lambda.Deps, f *storetest.FakeDynamo, _ *storetest.Mem) {
@@ -283,7 +292,7 @@ func reminderDeps(t *testing.T) (*lambda.Deps, *slaRecorder, *storetest.Mem) {
 	putConfig(t, mem, "orders-dry", func(c *types.PipelineConfig) {
 		c.DryRun, c.Job = true, types.JobConfig{Type: types.TriggerHTTP, Config: map[string]interface{}{"url": "http://jobs.test/run"}}
 	})
-	mem.Put("control", sItem("PK", types.PipelinePK("orders-broken"), "SK", types.ConfigSK, "config", `{"pipeline":{"id":"orders-broken"}}`))
+	mem.Put("control", storetest.ConfigRow(types.PipelinePK("orders-broken"), `{"pipeline":{"id":"orders-broken"}}`))
 	s := storetest.NewStore(fake)
 	now := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
 	s.Now = func() time.Time { return now }
@@ -305,7 +314,7 @@ func putConfig(t *testing.T, mem *storetest.Mem, id string, edit func(*types.Pip
 	}
 	data, err := json.Marshal(cfg)
 	must(t, err)
-	mem.Put("control", sItem("PK", types.PipelinePK(id), "SK", types.ConfigSK, "config", string(data)))
+	mem.Put("control", storetest.ConfigRow(types.PipelinePK(id), string(data)))
 }
 
 func putMapping(mem *storetest.Mem, mapping string) {

@@ -267,7 +267,7 @@ The module creates 4 tables, all using on-demand billing:
 
 | Table | Name Pattern | Purpose |
 |---|---|---|
-| Control | `{env}-interlock-control` | Pipeline configs, sensor data, locks, evaluation state |
+| Control | `{env}-interlock-control` | Pipeline configs, sensor data, locks, evaluation state (index `live`: the `CONFIG` rows) |
 | Job Log | `{env}-interlock-joblog` | Job execution history and run status |
 | Rerun | `{env}-interlock-rerun` | Rerun requests and tracking |
 | Events | `{env}-interlock-events` | Centralized event log for dashboards and audit (GSI1: eventType → timestamp) |
@@ -289,7 +289,7 @@ All Lambdas run on `provided.al2023` (custom runtime) with `arm64` architecture.
 
 ### Pipeline Config Loader
 
-The module reads the `*.yaml` and `*.yml` files directly in `pipelines_path` (not subdirectories) and writes each as a CONFIG row in the control table: the config, converted to JSON, in the `config` attribute, keyed by `PIPELINE#<file name without extension>` / `CONFIG`. The file name must equal `pipeline.id`, or `terraform plan` fails.
+The module reads the `*.yaml` and `*.yml` files directly in `pipelines_path` (not subdirectories) and writes each as a CONFIG row in the control table: the config, converted to JSON, in the `config` attribute, with `live = CONFIG` so the Lambdas find it on the control table's `live` index (the config cache does not load a `CONFIG` row written without it, so its pipeline is not triggered or watched, and the stream-router reports the row as `CONFIG_INVALID`), keyed by `PIPELINE#<file name without extension>` / `CONFIG`. The file name must equal `pipeline.id`, or `terraform plan` fails.
 
 It also reads `mapping_file`, checks it against the pipeline files and writes it as the mapping row (`INTERLOCK#MAPPING` / `MAPPING`). Any problem fails the plan with one line per problem; see [Mapping File](../../configuration/mapping/#checks) for the checks.
 

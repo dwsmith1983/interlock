@@ -130,8 +130,7 @@ func newNameDeps(t *testing.T, id, date string, now time.Time) (*lambda.Deps, *s
 	cfg, err := json.Marshal(nameConfig(id))
 	require.NoError(t, err)
 	pk := &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK(id)}
-	mem.Put("control", map[string]ddbtypes.AttributeValue{"PK": pk,
-		"SK": &ddbtypes.AttributeValueMemberS{Value: types.ConfigSK}, "config": &ddbtypes.AttributeValueMemberS{Value: string(cfg)}})
+	mem.Put("control", storetest.ConfigRow(pk.Value, string(cfg)))
 	mem.Put("control", map[string]ddbtypes.AttributeValue{"PK": pk,
 		"SK":     &ddbtypes.AttributeValueMemberS{Value: types.TriggerSK("stream", date)},
 		"status": &ddbtypes.AttributeValueMemberS{Value: types.TriggerStatusFailedFinal}})

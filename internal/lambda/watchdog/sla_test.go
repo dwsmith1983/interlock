@@ -111,7 +111,7 @@ func slaDeps(t *testing.T, trigger, jobRow string, tweak ...func(*types.Pipeline
 	}
 	fake, mem := storetest.NewMem()
 	pk := types.PipelinePK("p")
-	mem.Put("control", sItem("PK", pk, "SK", types.ConfigSK, "config", string(data)))
+	mem.Put("control", storetest.ConfigRow(pk, string(data)))
 	mem.Put("control", sItem("PK", pk, "SK", types.RunSK(slaTestDate)))
 	if trigger != "" {
 		mem.Put("control", sItem("PK", pk, "SK", types.TriggerSK("stream", slaTestDate), "status", trigger))

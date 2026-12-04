@@ -37,6 +37,7 @@ func TestHandleWatchdog_Reads(t *testing.T) {
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	d.ConfigCache.Mapping = d.Mapping
 	const rows = 2382 // control rows, so every Scan reads this many
+	const configs = 3 // CONFIG rows, all on the live index
 	if n := len(mem.Items("control")); n != rows {
 		t.Fatalf("control rows = %d, want %d", n, rows)
 	}
@@ -54,7 +55,7 @@ func TestHandleWatchdog_Reads(t *testing.T) {
 		calls, items int
 	}{
 		{scan, 1, rows},         // ScanRunningTriggers
-		{scan, 1, rows},         // ScanConfigs, first config load
+		{query, 1, configs},     // ScanConfigs, first config load: live index Query
 		{get, 1, 1},             // mapping row, first config load
 		{query, 3, 844},         // reconciliation: GetAllSensors, 61 + 720 + 63 SENSOR# rows
 		{query, 781, 781},       // reconciliation: HasTriggerForDate per user sensor row, 30 + 720 + 31, Limit 1
@@ -71,7 +72,7 @@ func TestHandleWatchdog_Reads(t *testing.T) {
 		{query, 1, 9},           // relative SLA: GetSensorsBetween, first arrivals 2026-11-22 to today
 		{get, 2, 2},             // relative SLA: GetTrigger and breach marker, today
 		{scan, 1, rows},         // reminders: ScanProblems
-		{scan, 1, rows},         // reminders: ScanConfigs after Invalidate
+		{query, 1, configs},     // reminders: ScanConfigs after Invalidate, live index Query
 		{get, 1, 1},             // reminders: mapping row after Invalidate
 		{get, 2, 2},             // reminders: GetTrigger per problem
 	}
@@ -148,7 +149,7 @@ func putReadsConfig(t *testing.T, mem *storetest.Mem, cfg types.PipelineConfig) 
 	t.Helper()
 	data, err := json.Marshal(cfg)
 	must(t, err)
-	putRow(t, mem, types.ControlRecord{PK: types.PipelinePK(cfg.Pipeline.ID), SK: types.ConfigSK, Config: string(data)})
+	mem.Put("control", storetest.ConfigRow(types.PipelinePK(cfg.Pipeline.ID), string(data)))
 }
 
 // putCompleted writes a COMPLETED trigger row started at startedAt and

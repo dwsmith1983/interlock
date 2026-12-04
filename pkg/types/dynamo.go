@@ -16,7 +16,8 @@ func PipelinePK(pipelineID string) string { return "PIPELINE#" + pipelineID }
 const ConfigSK = "CONFIG"
 
 // LiveAttr is the control-table attribute that puts a row on the sparse
-// LiveIndex. A CONFIG row carries LiveConfig.
+// LiveIndex. A CONFIG row carries LiveConfig; one without it is not loaded
+// by the config cache.
 const (
 	LiveAttr   = "live"
 	LiveIndex  = "live"
@@ -24,7 +25,7 @@ const (
 )
 
 // MappingPK and MappingSK key the one mapping row, outside every pipeline's
-// PIPELINE# partition and outside the SK = CONFIG scan.
+// PIPELINE# partition and off the live index.
 const (
 	MappingPK = "INTERLOCK#MAPPING"
 	MappingSK = "MAPPING"

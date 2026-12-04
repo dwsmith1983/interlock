@@ -56,7 +56,7 @@ module "sales_orders_daily" {
 }
 ```
 
-The module writes the file as the row `PK=PIPELINE#<id>`, `SK=CONFIG`, taking the ID from the file name, and returns that ID as its `pipeline_id` output. It uses `modules/pipeline-checks` beside it, so point `source` at a full Interlock checkout or a git source of the repository rather than a copy of the one directory.
+The module writes the file as the row `PK=PIPELINE#<id>`, `SK=CONFIG`, `live=CONFIG`, taking the ID from the file name, and returns that ID as its `pipeline_id` output. A `CONFIG` row written any other way needs `live=CONFIG` as well: Interlock reads configs from the control table's `live` index, so the config cache does not load a row without it. Its pipeline is not triggered or watched, and each write of one publishes `CONFIG_INVALID` (see [Live Index](../../architecture/aws/#live-index)). It uses `modules/pipeline-checks` beside it, so point `source` at a full Interlock checkout or a git source of the repository rather than a copy of the one directory.
 
 At plan time the module reads the mapping row (`PK=INTERLOCK#MAPPING`, `SK=MAPPING`) and fails with the central plan's messages when:
 

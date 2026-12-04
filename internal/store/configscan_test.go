@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"os"
 	"slices"
@@ -14,6 +15,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	ddbtypes "github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 
 	"github.com/dwsmith1983/interlock/internal/store"
@@ -26,7 +29,7 @@ func sAttr(v string) ddbtypes.AttributeValue { return &ddbtypes.AttributeValueMe
 
 // configRow is a CONFIG row with the given PK and config attribute (none when nil).
 func configRow(pk string, config ddbtypes.AttributeValue) map[string]ddbtypes.AttributeValue {
-	item := map[string]ddbtypes.AttributeValue{"PK": sAttr(pk), "SK": sAttr(types.ConfigSK)}
+	item := storetest.ConfigRow(pk, "")
 	if config != nil {
 		item["config"] = config
 	}
@@ -92,6 +95,63 @@ func TestScanConfigs_SkipsBadRows(t *testing.T) {
 		if r.PipelineID != b.wantID || !strings.Contains(r.Reason, b.wantReason) || r.Hash != wantHash {
 			t.Errorf("%s: rejection = %+v, want id %q, reason containing %q, hash %q", b.name, r, b.wantID, b.wantReason, wantHash)
 		}
+	}
+}
+
+// TestScanConfigs_ReadsLiveIndex: configs come from the live index, so a
+// CONFIG row without live = CONFIG is not loaded, not even as a rejection,
+// while a rejected row on the index is still reported.
+func TestScanConfigs_ReadsLiveIndex(t *testing.T) {
+	fake, mem := storetest.NewMem()
+	mem.Put("control", configRow(types.PipelinePK("indexed"), sAttr(validConfig("indexed"))))
+	mem.Put("control", configRow(types.PipelinePK("broken"), sAttr(`{`)))
+	noLive, otherLive := configRow(types.PipelinePK("no-live"), sAttr(validConfig("no-live"))), configRow(types.PipelinePK("other-live"), sAttr(validConfig("other-live")))
+	delete(noLive, types.LiveAttr)
+	otherLive[types.LiveAttr] = sAttr("RUNNING")
+	mem.Put("control", noLive)
+	mem.Put("control", otherLive)
+	var queries []dynamodb.QueryInput
+	memQuery := fake.QueryFn
+	fake.QueryFn = func(ctx context.Context, in *dynamodb.QueryInput) (*dynamodb.QueryOutput, error) {
+		queries = append(queries, *in)
+		return memQuery(ctx, in)
+	}
+
+	configs, rejected, err := storetest.NewStore(fake).ScanConfigs(context.Background())
+	if err != nil {
+		t.Fatalf("ScanConfigs: %v", err)
+	}
+	if len(configs) != 1 || configs["indexed"] == nil {
+		t.Errorf("configs = %v, want indexed only", configs)
+	}
+	if len(rejected) != 1 || rejected[0].PipelineID != "broken" {
+		t.Errorf("rejected = %+v, want broken only", rejected)
+	}
+	if len(queries) != 1 || aws.ToString(queries[0].IndexName) != types.LiveIndex || aws.ToBool(queries[0].ConsistentRead) {
+		t.Errorf("queries = %+v, want one eventually consistent Query on the live index", queries)
+	}
+}
+
+// TestScanConfigs_Pages: a result over several pages is read to the end, so
+// each page starts where the last one stopped.
+func TestScanConfigs_Pages(t *testing.T) {
+	fake, mem := storetest.NewMem()
+	for _, id := range []string{"a", "b", "c"} {
+		mem.Put("control", configRow(types.PipelinePK(id), sAttr(validConfig(id))))
+	}
+	pages, memQuery := 0, fake.QueryFn
+	fake.QueryFn = func(ctx context.Context, in *dynamodb.QueryInput) (*dynamodb.QueryOutput, error) {
+		pages++
+		if pages > 3 { // a page that restarts at the first row never ends
+			return nil, fmt.Errorf("page %d of 3 rows", pages)
+		}
+		in.Limit = aws.Int32(1)
+		return memQuery(ctx, in)
+	}
+
+	configs, _, err := storetest.NewStore(fake).ScanConfigs(context.Background())
+	if err != nil || len(configs) != 3 || pages != 3 {
+		t.Fatalf("ScanConfigs = %v, %v over %d pages, want a, b and c over 3", configs, err, pages)
 	}
 }
 

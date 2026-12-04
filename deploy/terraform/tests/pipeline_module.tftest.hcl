@@ -21,9 +21,10 @@ run "valid_team_config_writes_the_row" {
     condition = (
       aws_dynamodb_table_item.config.table_name == "test-interlock-control" &&
       jsondecode(aws_dynamodb_table_item.config.item).PK.S == "PIPELINE#sales-orders-daily" &&
-      jsondecode(aws_dynamodb_table_item.config.item).SK.S == "CONFIG"
+      jsondecode(aws_dynamodb_table_item.config.item).SK.S == "CONFIG" &&
+      jsondecode(aws_dynamodb_table_item.config.item).live.S == "CONFIG"
     )
-    error_message = "The row must be PIPELINE#sales-orders-daily / CONFIG in the control table."
+    error_message = "The row must be PIPELINE#sales-orders-daily / CONFIG in the control table, with live = CONFIG."
   }
 
   assert {

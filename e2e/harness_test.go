@@ -361,18 +361,24 @@ func putItem(t *testing.T, item map[string]ddbtypes.AttributeValue) {
 }
 
 // putConfig writes the CONFIG row the way Terraform's config loader does:
-// the config as a JSON string attribute.
+// the config as a JSON string attribute, and live = CONFIG.
 func putConfig(t *testing.T, cfg types.PipelineConfig) {
 	t.Helper()
 	data, err := json.Marshal(cfg)
 	if err != nil {
 		t.Fatalf("marshal config: %v", err)
 	}
-	putItem(t, map[string]ddbtypes.AttributeValue{
-		"PK":     &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK(cfg.Pipeline.ID)},
-		"SK":     &ddbtypes.AttributeValueMemberS{Value: types.ConfigSK},
-		"config": &ddbtypes.AttributeValueMemberS{Value: string(data)},
-	})
+	putItem(t, configItem(cfg.Pipeline.ID, string(data)))
+}
+
+// configItem is the CONFIG row for pipeline id holding config.
+func configItem(id, config string) map[string]ddbtypes.AttributeValue {
+	return map[string]ddbtypes.AttributeValue{
+		"PK":           &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK(id)},
+		"SK":           &ddbtypes.AttributeValueMemberS{Value: types.ConfigSK},
+		"config":       &ddbtypes.AttributeValueMemberS{Value: config},
+		types.LiveAttr: &ddbtypes.AttributeValueMemberS{Value: types.LiveConfig},
+	}
 }
 
 // mappingItem is the mapping row as store.GetMapping reads it. A mapping with no

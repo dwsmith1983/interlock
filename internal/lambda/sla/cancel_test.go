@@ -76,11 +76,7 @@ func configItem(t *testing.T, cfg types.PipelineConfig) map[string]ddbtypes.Attr
 	if err != nil {
 		t.Fatalf("marshal config: %v", err)
 	}
-	return map[string]ddbtypes.AttributeValue{
-		"PK":     &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK("p")},
-		"SK":     &ddbtypes.AttributeValueMemberS{Value: types.ConfigSK},
-		"config": &ddbtypes.AttributeValueMemberS{Value: string(data)},
-	}
+	return storetest.ConfigRow(types.PipelinePK("p"), string(data))
 }
 
 // triggerItem builds a minimal TRIGGER row with the given status.

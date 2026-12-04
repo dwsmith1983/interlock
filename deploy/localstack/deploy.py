@@ -303,6 +303,17 @@ def _table_spec(name: str, with_events_gsi: bool = False) -> dict[str, Any]:
             "StreamViewType": "NEW_IMAGE",
         },
     }
+    if name == TABLE_CONTROL:
+        # The sparse live index: only rows with a live attribute are on it,
+        # and every CONFIG row carries live = CONFIG.
+        spec["AttributeDefinitions"] = attrs + [{"AttributeName": "live", "AttributeType": "S"}]
+        spec["GlobalSecondaryIndexes"] = [
+            {
+                "IndexName": "live",
+                "KeySchema": [{"AttributeName": "live", "KeyType": "HASH"}],
+                "Projection": {"ProjectionType": "ALL"},
+            }
+        ]
     if with_events_gsi:
         spec["AttributeDefinitions"] = attrs + [
             {"AttributeName": "eventType", "AttributeType": "S"},
