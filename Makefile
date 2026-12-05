@@ -22,6 +22,7 @@ e2e-check:
 	go vet -tags e2e ./...
 	go test -race -count=1 -tags e2e ./internal/e2ehooks/...
 	go test -race -count=1 -tags e2e -run 'TestApplyE2EHooks' ./internal/lambda/
+	go test -race -count=1 -tags e2e -run 'TestE2E' ./internal/lambda/alert/
 
 guards:
 	@missing=$$(grep -L 'ApplyE2EHooks(' cmd/lambda/*/main.go); \
@@ -39,6 +40,9 @@ guards:
 		echo 'audit: FAIL: -tags e2e Lambda build does not link $(E2EHOOKS_PKG)' >&2; exit 1; \
 	fi; \
 	echo 'audit: ok: -tags e2e Lambda build links $(E2EHOOKS_PKG)'
+	@files=$$(go list -f '{{.GoFiles}}' ./internal/lambda/alert) || exit 1; \
+	case "$$files" in *e2e_on.go*) echo 'audit: FAIL: untagged alert build includes e2e_on.go' >&2; exit 1;; esac; \
+	echo 'audit: ok: untagged alert build leaves out e2e_on.go'
 
 audit: lint test e2e-check guards
 

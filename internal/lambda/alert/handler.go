@@ -153,7 +153,7 @@ func postToSlack(ctx context.Context, d *lambda.Deps, payload slackPayload) (str
 		return "", fmt.Errorf("marshal slack payload: %w", err)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://slack.com/api/chat.postMessage", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, slackPostMessageURL(), bytes.NewReader(body))
 	if err != nil {
 		return "", fmt.Errorf("create slack request: %w", err)
 	}

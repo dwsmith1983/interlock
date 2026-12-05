@@ -47,7 +47,7 @@ make -f deploy/localstack/Makefile localstack-down
 | EventBridge bus | `local-interlock-events` |
 | EventBridge rule | `local-interlock-events-to-sink` → event-sink Lambda |
 | EventBridge rule | `local-interlock-events-to-alerts` → SQS alerts queue |
-| SQS | `local-interlock-alerts`, `local-interlock-event-sink-dlq` |
+| SQS | `local-interlock-alerts`, `local-interlock-event-sink-dlq`, `local-interlock-alerts-capture` (e2e) |
 | Lambda failure destination | event-sink → `local-interlock-event-sink-dlq` (an event that failed every try) |
 | Step Functions | `local-interlock-pipeline` (from `deploy/statemachine.asl.json`) |
 | Event source maps | control stream → stream-router, joblog stream → stream-router, SQS → alert-dispatcher |
@@ -90,8 +90,10 @@ expects Lambdas built with `EXTRA_TAGS=e2e bash deploy/localstack/build.sh`
   `http://mock:8080/clock`), `E2E_SCHEDULE_TABLE`,
   `JOB_CHECK_INTERVAL_SECONDS=5` and `RETRY_DELAY_MAX_SECONDS=5` (which can
   only shorten the wait before a job-failure retry) on every Lambda;
-- skips the watchdog schedule rule and the SQS to alert-dispatcher mapping,
-  since the harness invokes the watchdog and reads the alerts queue itself;
+- skips the watchdog schedule rule, since the harness invokes the watchdog;
+- gives the alert-dispatcher a dummy token, a channel and `E2E_SLACK_URL`
+  (`$E2E_MOCK_URL/slack/api`), so its e2e build posts to the mock, and adds
+  `local-interlock-alerts-capture` as a second alert rule target;
 - routes problem events to SNS as Terraform's `alert_sns_topic_arns` rules
   do, for the levels `critical` and `high`: topics
   `local-interlock-alerts-{critical,high}`, rules
@@ -103,8 +105,8 @@ expects Lambdas built with `EXTRA_TAGS=e2e bash deploy/localstack/build.sh`
   included. The queues have no policy, which LocalStack does not enforce.
 
 Tear down first when switching an existing stack between modes: a redeploy
-does not remove the watchdog rule or the SQS mapping a normal deploy created,
-nor the SNS topics, rules and capture queues an e2e deploy created.
+does not remove the watchdog rule a normal deploy created, nor the SNS
+topics, rules, capture queues and alert capture target an e2e deploy created.
 `teardown` deletes the SNS topics and capture queues last and needs `sns` in
 LocalStack's `SERVICES` (as `localstack-up` and the e2e compose file set it);
 without it, everything else is gone by the time that step fails.
@@ -133,4 +135,4 @@ The smoke check ensures:
 | `INTERLOCK_ENV`         | `local`                   | Prefix for all resource names |
 | `AWS_ENDPOINT_URL`      | `http://localhost:4566`   | LocalStack URL the deploy script talks to |
 | `LAMBDA_AWS_ENDPOINT_URL` | `http://localstack:4566` | The URL Lambdas use from inside their container |
-| `E2E_MOCK_URL`          | `http://mock:8080`        | Mock clock and job server, as Lambdas reach it (`--e2e` only) |
+| `E2E_MOCK_URL`          | `http://mock:8080`        | Mock clock, job server and Slack API, as Lambdas reach it (`--e2e` only) |

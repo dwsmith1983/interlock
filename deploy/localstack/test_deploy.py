@@ -63,6 +63,18 @@ class LambdaEnvTest(unittest.TestCase):
                     want = "queue-url" if handler == "alert-dispatcher" else None
                     self.assertEqual(env.get("ALERT_QUEUE_URL"), want)
 
+    def test_lambda_env_slack(self) -> None:
+        # Outside e2e: logging-only mode, as the Terraform defaults. Under e2e: a
+        # dummy token and the mock's Slack API, for the dispatcher only.
+        plain = deploy._lambda_env("alert-dispatcher", SFN_ARN)
+        self.assertEqual([plain[k] for k in ("SLACK_BOT_TOKEN", "SLACK_CHANNEL_ID", "SLACK_SECRET_ARN")], ["", "", ""])
+        self.assertNotIn("E2E_SLACK_URL", plain)
+        env = deploy._lambda_env("alert-dispatcher", SFN_ARN, e2e=True)
+        self.assertEqual([env[k] for k in ("SLACK_BOT_TOKEN", "SLACK_CHANNEL_ID", "SLACK_SECRET_ARN", "E2E_SLACK_URL")],
+                         ["xoxb-e2e-dummy", "C0E2EALERTS", "", f"{deploy.E2E_MOCK_URL}/slack/api"])
+        for handler in (h for h in deploy.LAMBDA_HANDLERS if h != "alert-dispatcher"):
+            self.assertEqual([k for k in deploy._lambda_env(handler, SFN_ARN, e2e=True) if "SLACK" in k], [], handler)
+
     def test_lambda_env_e2e_scheduler_env(self) -> None:
         for handler in ("watchdog", "sla-monitor"):
             with self.subTest(handler=handler):
@@ -102,6 +114,7 @@ class CmdDeployTest(unittest.TestCase):
             "ensure_sqs_mapping": None,
             "ensure_sns_routing": None,
             "ensure_event_sink_failure_destination": None,
+            "ensure_queue": ("capture-url", "capture-arn"),
         }
         mocks: dict[str, mock.MagicMock] = {}
         with contextlib.ExitStack() as stack:
@@ -114,10 +127,12 @@ class CmdDeployTest(unittest.TestCase):
             deploy.cmd_deploy(e2e=e2e)
         return mocks, client
 
-    def test_deploy_e2e_skips_watchdog_rule_and_sqs_mapping(self) -> None:
+    def test_deploy_wiring_in_both_modes(self) -> None:
         mocks, _ = self._run_deploy(e2e=True)
         mocks["ensure_watchdog_schedule"].assert_not_called()
-        mocks["ensure_sqs_mapping"].assert_not_called()
+        mocks["ensure_sqs_mapping"].assert_called_once_with("queue-arn", f"{deploy.PREFIX}-alert-dispatcher")
+        mocks["ensure_queue"].assert_called_once_with(deploy.ALERT_CAPTURE_QUEUE_NAME, {})
+        mocks["ensure_event_rule_to_alerts"].assert_called_once_with("queue-arn", "capture-arn")
         mocks["ensure_schedules_table"].assert_called_once_with()
         mocks["ensure_sns_routing"].assert_called_once_with()
         mocks["ensure_event_sink_failure_destination"].assert_called_once_with()
@@ -128,6 +143,8 @@ class CmdDeployTest(unittest.TestCase):
         mocks, _ = self._run_deploy(e2e=False)
         mocks["ensure_watchdog_schedule"].assert_called_once()
         mocks["ensure_sqs_mapping"].assert_called_once()
+        mocks["ensure_queue"].assert_not_called()
+        mocks["ensure_event_rule_to_alerts"].assert_called_once_with("queue-arn", None)
         mocks["ensure_schedules_table"].assert_not_called()
         mocks["ensure_sns_routing"].assert_not_called()
         mocks["ensure_event_sink_failure_destination"].assert_called_once_with()
@@ -244,6 +261,39 @@ class AlertQueueTest(unittest.TestCase):
         client.get_queue_url.return_value = {"QueueUrl": "queue-url"}
         self._ensure(client)
 
+    def test_queue_without_attributes(self) -> None:
+        # Real SQS refuses set_queue_attributes with an empty map.
+        client = mock.MagicMock()
+        client.create_queue.return_value = {"QueueUrl": "queue-url"}
+        client.get_queue_attributes.return_value = {"Attributes": {"QueueArn": "queue-arn"}}
+        with mock.patch.object(deploy, "_client", return_value=client), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(deploy.ensure_queue("q", {}), ("queue-url", "queue-arn"))
+        client.set_queue_attributes.assert_not_called()
+
+    def test_dispatcher_mapping_reports_item_failures(self) -> None:
+        client = mock.MagicMock()
+        client.list_event_source_mappings.return_value = {"EventSourceMappings": []}
+        with mock.patch.object(deploy, "_client", return_value=client), \
+                contextlib.redirect_stdout(io.StringIO()):
+            deploy.ensure_sqs_mapping("queue-arn", f"{deploy.PREFIX}-alert-dispatcher")
+        client.create_event_source_mapping.assert_called_once_with(
+            EventSourceArn="queue-arn", FunctionName=f"{deploy.PREFIX}-alert-dispatcher",
+            BatchSize=1, FunctionResponseTypes=["ReportBatchItemFailures"],
+        )
+
+
+class AlertRuleTest(unittest.TestCase):
+    def test_capture_target_under_e2e(self) -> None:
+        for capture, ids in ((None, ["alert-sqs"]), ("capture-arn", ["alert-sqs", "alert-capture"])):
+            with self.subTest(capture=capture):
+                client = mock.MagicMock()
+                with mock.patch.object(deploy, "_client", return_value=client), \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    deploy.ensure_event_rule_to_alerts("queue-arn", capture)
+                targets = client.put_targets.call_args.kwargs["Targets"]
+                self.assertEqual([(t["Id"], t["Arn"]) for t in targets], list(zip(ids, ["queue-arn", capture])))
+
 
 class EventSinkFailureDestinationTest(unittest.TestCase):
     DLQ = f"{deploy.PREFIX}-event-sink-dlq"
@@ -271,13 +321,13 @@ class EventSinkFailureDestinationTest(unittest.TestCase):
             DestinationConfig={"OnFailure": {"Destination": "dlq-arn"}},
         )
 
-    def test_teardown_deletes_the_dlq(self) -> None:
+    def test_teardown_deletes_the_queues(self) -> None:
         client = self._client()
         with mock.patch.object(deploy, "_client", return_value=client), \
                 contextlib.redirect_stdout(io.StringIO()):
             deploy.delete_queues()
         self.assertEqual(client.delete_queue.call_args_list, [
-            mock.call(QueueUrl=f"url:{deploy.ALERT_QUEUE_NAME}"), mock.call(QueueUrl=f"url:{self.DLQ}"),
+            mock.call(QueueUrl=f"url:{name}") for name in (deploy.ALERT_QUEUE_NAME, deploy.ALERT_CAPTURE_QUEUE_NAME, self.DLQ)
         ])
 
 

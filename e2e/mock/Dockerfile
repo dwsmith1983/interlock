@@ -1,5 +1,5 @@
-# The e2e mock clock and job server. Built from the repo root so the module
-# path resolves; the mock is stdlib only, so nothing is downloaded.
+# The e2e mock clock, job server and Slack API. Built from the repo root so
+# the module path resolves; the mock is stdlib only, so nothing is downloaded.
 FROM golang:1.26-bookworm AS build
 WORKDIR /src
 COPY go.mod go.sum ./

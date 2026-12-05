@@ -2,8 +2,9 @@
 
 The suite deploys every Lambda, the state machine and the tables to LocalStack
 and drives them through real DynamoDB streams, Step Functions and EventBridge.
-A mock server (`mock/`) serves the simulated clock every Lambda reads and the
-HTTP job the pipelines launch.
+A mock server (`mock/`) serves the simulated clock every Lambda reads, the
+HTTP job the pipelines launch and the Slack API the alert-dispatcher posts to.
+`waitAlerts` reads a second target of the alert rule, `local-interlock-alerts-capture`.
 
 ## Running
 
@@ -197,7 +198,11 @@ code path first and assert the exact values it produces.
   the grace and failures, a breaker row deleted with its cleared problem, the
   console steps of the Stopping Reminders guide and real SNS delivery. Unit
   tests cover all but the last two.
-- Slack delivery. The dispatcher's queue mapping is off in e2e.
+- Part of Slack delivery. `TestScenarioSlackThreads` checks one post per alert
+  with its text, token and channel, a date's second alert replying in its
+  thread, and dateless `CONFIG_INVALID` alerts sharing a thread of their own,
+  replies shown in the channel. Not run: real Slack, a token from Secrets
+  Manager, refused posts and their retries, the alert DLQ, a channel change.
 - Part of the event-sink's failure destination. `TestScenarioEventSinkFailure`
   puts an event on the bus whose `timestamp` is not a time, which the sink
   cannot decode: after Lambda's three tries it reaches
