@@ -33,6 +33,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/cloudwatchlogs"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	ddbtypes "github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
+	"github.com/aws/aws-sdk-go-v2/service/eventbridge"
 	"github.com/aws/aws-sdk-go-v2/service/lambda"
 	"github.com/aws/aws-sdk-go-v2/service/sfn"
 	sfntypes "github.com/aws/aws-sdk-go-v2/service/sfn/types"
@@ -50,6 +51,8 @@ const (
 	joblogTable     = prefix + "-joblog"
 	schedulesTable  = prefix + "-schedules"
 	alertQueue      = prefix + "-alerts"
+	sinkDLQ         = prefix + "-event-sink-dlq"
+	eventBus        = prefix + "-events"
 	snsQueuePrefix  = prefix + "-sns-capture-" // + level, a queue per topic
 	watchdogFn      = prefix + "-watchdog"
 	orchestratorFn  = prefix + "-orchestrator"
@@ -78,6 +81,7 @@ var (
 	sfnAPI    *sfn.Client
 	sqsAPI    *sqs.Client
 	logsAPI   *cloudwatchlogs.Client
+	busAPI    *eventbridge.Client
 )
 
 // TestMain refuses to run outside the compose stack, then waits for
@@ -156,7 +160,7 @@ func setup() error {
 	}
 	ddb, lambdaAPI = dynamodb.NewFromConfig(cfg), lambda.NewFromConfig(cfg)
 	sfnAPI, sqsAPI = sfn.NewFromConfig(cfg), sqs.NewFromConfig(cfg)
-	logsAPI = cloudwatchlogs.NewFromConfig(cfg)
+	logsAPI, busAPI = cloudwatchlogs.NewFromConfig(cfg), eventbridge.NewFromConfig(cfg)
 
 	checks := []struct {
 		what  string

@@ -198,6 +198,16 @@ code path first and assert the exact values it produces.
   console steps of the Stopping Reminders guide and real SNS delivery. Unit
   tests cover all but the last two.
 - Slack delivery. The dispatcher's queue mapping is off in e2e.
+- Part of the event-sink's failure destination. `TestScenarioEventSinkFailure`
+  puts an event on the bus whose `timestamp` is not a time, which the sink
+  cannot decode: after Lambda's three tries it reaches
+  `local-interlock-event-sink-dlq` with `RetriesExhausted` and an invoke count
+  of 3, and nothing is written to the events table. The compose file sets
+  LocalStack's `LAMBDA_RETRY_BASE_DELAY` to 1 s (60 s by default), so the
+  retries come 1 s and 2 s apart instead of 1 and 2 minutes. Not run: a write
+  that fails once and succeeds on a retry (no input makes the sink fail only
+  sometimes), the 6 hour maximum event age, and the IAM `sqs:SendMessage` the
+  sink's role needs on the DLQ.
 - Part of SNS routing. The e2e deploy has topics for `critical` and `high`,
   each delivering raw to its own queue,
   `local-interlock-sns-capture-{critical,high}`. `waitSNS(t, level, ...)`

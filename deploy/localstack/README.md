@@ -47,7 +47,8 @@ make -f deploy/localstack/Makefile localstack-down
 | EventBridge bus | `local-interlock-events` |
 | EventBridge rule | `local-interlock-events-to-sink` → event-sink Lambda |
 | EventBridge rule | `local-interlock-events-to-alerts` → SQS alerts queue |
-| SQS | `local-interlock-alerts` |
+| SQS | `local-interlock-alerts`, `local-interlock-event-sink-dlq` |
+| Lambda failure destination | event-sink → `local-interlock-event-sink-dlq` (an event that failed every try) |
 | Step Functions | `local-interlock-pipeline` (from `deploy/statemachine.asl.json`) |
 | Event source maps | control stream → stream-router, joblog stream → stream-router, SQS → alert-dispatcher |
 | IAM | `lambda-role`, `sfn-role` (dummy LocalStack roles) |
@@ -68,7 +69,9 @@ containers on `interlock-net`, where `localstack` is its network alias.
   `SLA_MET` or `SLA_BREACH` published when a run ends still does.
 - **CloudWatch alarms** and alarm-driven EventBridge rules.
 - **KMS-encrypted SQS** — the LocalStack stubbed KMS is not representative.
-- **Reserved concurrency, DLQs, secrets** — not meaningful for local smoke.
+- **Reserved concurrency, the alert and stream DLQs, secrets**: not meaningful
+  for local smoke. The event-sink DLQ and its failure destination are deployed,
+  as in Terraform.
 - **Pipeline configs and the mapping file**: `deploy.py` loads neither, so the
   Terraform plan-time checks do not run here. Write the mapping row by hand
   (unchecked) when a config names a calendar:
