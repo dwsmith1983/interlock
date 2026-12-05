@@ -3,6 +3,7 @@ package watchdog
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -102,9 +103,18 @@ func parseTriggerRecord(tr types.ControlRecord) (pipelineID, schedule, date stri
 	return pipelineID, parts[0], parts[1], nil
 }
 
+// reconcileDaysAfterCutoff is how many days after a date's cutoff
+// reconciliation still reads the date: the watchdog's own lookback for RUN#
+// rows. A ready sensor row for an older date with no trigger row is left to
+// the stream-router, which closes the date when the row is written again.
+const reconcileDaysAfterCutoff = runKeysDaysBack
+
 // reconcileSensorTriggers re-evaluates trigger conditions for sensor-triggered
 // pipelines, with or without schedule.cron (cron is only the start-by time).
 // Self-heals missed triggers caused by silent completion-write failures.
+// A pipeline's trigger rows over its dates are read with one consistent Query
+// before its first date is handled. A run that starts after that read keeps
+// its row, since AcquireTriggerLock writes only where no row exists.
 func reconcileSensorTriggers(ctx context.Context, d *lambda.Deps) error {
 	configs, err := d.ConfigCache.GetAll(ctx)
 	if err != nil {
@@ -118,44 +128,25 @@ func reconcileSensorTriggers(ctx context.Context, d *lambda.Deps) error {
 			continue
 		}
 
-		sensors, err := d.Store.GetAllSensors(ctx, id)
+		dates, err := reconcileDates(ctx, d, id, cfg, now)
 		if err != nil {
 			d.Logger.Error("failed to get sensors for reconciliation",
 				"pipelineId", id, "error", err)
 			continue
 		}
+		if len(dates) == 0 {
+			continue
+		}
 
 		scheduleID := lambda.ResolveScheduleID(cfg)
-		trigger := cfg.Schedule.Trigger
+		triggers, err := listTriggers(ctx, d, id, scheduleID, dates[0], dates[len(dates)-1])
+		if err != nil {
+			d.Logger.Error("trigger lookup failed during reconciliation", "pipelineId", id, "error", err)
+			continue
+		}
 
-		for sensorKey, sensorData := range sensors {
-			if !lambda.SensorKeyMatches(sensorKey, trigger.Key) {
-				continue
-			}
-
-			rule := types.ValidationRule{
-				Key:   trigger.Key,
-				Check: trigger.Check,
-				Field: trigger.Field,
-				Value: trigger.Value,
-			}
-			result := validation.EvaluateRule(rule, sensorData, now)
-			if !result.Passed {
-				continue
-			}
-
-			date := lambda.ResolveExecutionDate(sensorData, now)
-			if lambda.IsExcludedDate(cfg, date) {
-				continue
-			}
-
-			found, err := d.Store.HasTriggerForDate(ctx, id, scheduleID, date)
-			if err != nil {
-				d.Logger.Error("trigger check failed during reconciliation",
-					"pipelineId", id, "date", date, "error", err)
-				continue
-			}
-			if found {
+		for _, date := range dates {
+			if hasTriggerFor(triggers, date) {
 				continue
 			}
 
@@ -211,4 +202,45 @@ func reconcileSensorTriggers(ctx context.Context, d *lambda.Deps) error {
 		}
 	}
 	return nil
+}
+
+// reconcileDates returns, sorted and once each, the run dates of the
+// pipeline's trigger key sensor rows that pass the trigger condition, are not
+// excluded, and whose cutoff is less than reconcileDaysAfterCutoff days ago.
+// Validation requires a cutoff, so every date has one.
+func reconcileDates(ctx context.Context, d *lambda.Deps, id string, cfg *types.PipelineConfig, now time.Time) ([]string, error) {
+	trigger := cfg.Schedule.Trigger
+	sensors, err := d.Store.GetSensorsWithPrefix(ctx, id, trigger.Key)
+	if err != nil {
+		return nil, err
+	}
+
+	rule := types.ValidationRule{Key: trigger.Key, Check: trigger.Check, Field: trigger.Field, Value: trigger.Value}
+	var dates []string
+	for sensorKey, sensorData := range sensors {
+		if !lambda.SensorKeyMatches(sensorKey, trigger.Key) || !validation.EvaluateRule(rule, sensorData, now).Passed {
+			continue
+		}
+		date := lambda.ResolveExecutionDate(sensorData, now)
+		if lambda.IsExcludedDate(cfg, date) {
+			continue
+		}
+		if !now.Before(lambda.ResolveCutoffTime(cfg, date).AddDate(0, 0, reconcileDaysAfterCutoff)) {
+			continue
+		}
+		dates = append(dates, date)
+	}
+	slices.Sort(dates)
+	return slices.Compact(dates), nil
+}
+
+// hasTriggerFor reports whether a trigger row's run key begins with date, the
+// rule HasTriggerForDate applies, so an hourly row counts for its day.
+func hasTriggerFor(triggers map[string]*types.ControlRecord, date string) bool {
+	for key := range triggers {
+		if strings.HasPrefix(key, date) {
+			return true
+		}
+	}
+	return false
 }

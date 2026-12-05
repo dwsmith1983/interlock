@@ -58,8 +58,8 @@ func TestHandleWatchdog_Reads(t *testing.T) {
 		{query, 1, running},     // ListRunningTriggers: live index Query
 		{query, 1, configs},     // ListConfigs, first config load: live index Query
 		{get, 1, 1},             // mapping row, first config load
-		{query, 3, 844},         // reconciliation: GetAllSensors, 61 + 720 + 63 SENSOR# rows
-		{query, 781, 781},       // reconciliation: HasTriggerForDate per user sensor row, 30 + 720 + 31, Limit 1
+		{query, 3, 781},         // reconciliation: GetSensorsWithPrefix, trigger key rows only, 30 + 720 + 31
+		{query, 3, 8 + 193 + 9}, // reconciliation: ListTriggersConsistent over dates up to 8 days past their cutoff, daily 22 to 29, hourly 22T09 to 30T09, relative 22 to 30
 		{query, 1, 9},           // start-by: ListRunKeys, daily, 2026-11-22 to today
 		{query, 1, 8},           // start-by: ListTriggersConsistent, daily, 8 rows 2026-11-22 to 29 (none today)
 		{get, 1, 1},             // start-by: schedule-missed marker, today not started

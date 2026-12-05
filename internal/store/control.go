@@ -245,6 +245,13 @@ func (s *Store) GetSensorData(ctx context.Context, pipelineID, sensorKey string)
 // Returns a map of sensor key to data. The sensor key is the raw SK suffix
 // (e.g. "SENSOR#upstream-complete" -> key "upstream-complete").
 func (s *Store) GetAllSensors(ctx context.Context, pipelineID string) (map[string]map[string]interface{}, error) {
+	return s.GetSensorsWithPrefix(ctx, pipelineID, "")
+}
+
+// GetSensorsWithPrefix is GetAllSensors for the sensor keys that begin with
+// keyPrefix, read with the same strongly consistent Query. It checks no
+// boundary: "orders" also returns "orders2".
+func (s *Store) GetSensorsWithPrefix(ctx context.Context, pipelineID, keyPrefix string) (map[string]map[string]interface{}, error) {
 	result := make(map[string]map[string]interface{})
 
 	err := QueryAll(ctx, s.Client, func(startKey map[string]ddbtypes.AttributeValue) *dynamodb.QueryInput {
@@ -254,7 +261,7 @@ func (s *Store) GetAllSensors(ctx context.Context, pipelineID string) (map[strin
 			KeyConditionExpression: aws.String("PK = :pk AND begins_with(SK, :prefix)"),
 			ExpressionAttributeValues: map[string]ddbtypes.AttributeValue{
 				":pk":     &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK(pipelineID)},
-				":prefix": &ddbtypes.AttributeValueMemberS{Value: "SENSOR#"},
+				":prefix": &ddbtypes.AttributeValueMemberS{Value: types.SensorSK(keyPrefix)},
 			},
 			ExclusiveStartKey: startKey,
 		}
