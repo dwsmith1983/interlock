@@ -19,6 +19,10 @@ services:
     environment:
       SERVICES: lambda,dynamodb,dynamodbstreams,events,sqs,sns,stepfunctions,iam,logs
       LAMBDA_DOCKER_NETWORK: interlock-e2e
+      # Seconds before each retry of a failed async invoke, times the retry
+      # number (default 60), so an event the sink fails on reaches its DLQ in
+      # seconds. The event-sink is the stack's only async target.
+      LAMBDA_RETRY_BASE_DELAY: "1"
       DEBUG: "0"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock

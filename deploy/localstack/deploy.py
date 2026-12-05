@@ -106,6 +106,9 @@ ALERT_QUEUE_ATTRIBUTES = {
     "MessageRetentionPeriod": "86400",
     "VisibilityTimeout": "180",
 }
+# As event_sink_dlq in deploy/terraform/lambda.tf
+EVENT_SINK_DLQ_NAME = f"{PREFIX}-event-sink-dlq"
+EVENT_SINK_DLQ_ATTRIBUTES = {"MessageRetentionPeriod": "1209600"}
 
 # Step Functions
 STATE_MACHINE_NAME = f"{PREFIX}-pipeline"
@@ -405,34 +408,47 @@ def delete_tables() -> None:
 # ---------------------------------------------------------------------------
 
 
-def ensure_alert_queue() -> tuple[str, str]:
-    """Create the alert SQS queue. Returns (queue_url, queue_arn)."""
+def ensure_queue(name: str, attributes: dict[str, str]) -> tuple[str, str]:
+    """Create an SQS queue with attributes. Returns (queue_url, queue_arn)."""
     sqs = _client("sqs")
     try:
-        resp = sqs.create_queue(
-            QueueName=ALERT_QUEUE_NAME, Attributes=ALERT_QUEUE_ATTRIBUTES
-        )
-        queue_url = resp["QueueUrl"]
-        print(f"  [sqs] created queue {ALERT_QUEUE_NAME}")
+        queue_url = sqs.create_queue(QueueName=name, Attributes=attributes)["QueueUrl"]
+        print(f"  [sqs] created queue {name}")
     except ClientError as e:
         if e.response["Error"]["Code"] in (
             "QueueAlreadyExists",
             "ResourceAlreadyExistsException",
         ):
-            queue_url = sqs.get_queue_url(QueueName=ALERT_QUEUE_NAME)["QueueUrl"]
-            print(f"  [sqs] queue {ALERT_QUEUE_NAME} already exists")
+            queue_url = sqs.get_queue_url(QueueName=name)["QueueUrl"]
+            print(f"  [sqs] queue {name} already exists")
         else:
             raise
 
     # An existing queue keeps the attributes it was created with until set here.
-    sqs.set_queue_attributes(QueueUrl=queue_url, Attributes=ALERT_QUEUE_ATTRIBUTES)
+    sqs.set_queue_attributes(QueueUrl=queue_url, Attributes=attributes)
     attrs = sqs.get_queue_attributes(QueueUrl=queue_url, AttributeNames=["QueueArn"])
-    queue_arn = attrs["Attributes"]["QueueArn"]
-    return queue_url, queue_arn
+    return queue_url, attrs["Attributes"]["QueueArn"]
 
 
-def delete_alert_queue() -> None:
-    _delete_queue(ALERT_QUEUE_NAME)
+def ensure_alert_queue() -> tuple[str, str]:
+    """Create the alert SQS queue. Returns (queue_url, queue_arn)."""
+    return ensure_queue(ALERT_QUEUE_NAME, ALERT_QUEUE_ATTRIBUTES)
+
+
+def ensure_event_sink_failure_destination() -> None:
+    """Send an event the event-sink failed on every try (Lambda's default 2
+    retries) to its DLQ, as Terraform's event invoke config does."""
+    _, dlq_arn = ensure_queue(EVENT_SINK_DLQ_NAME, EVENT_SINK_DLQ_ATTRIBUTES)
+    _client("lambda").put_function_event_invoke_config(
+        FunctionName=f"{PREFIX}-event-sink",
+        DestinationConfig={"OnFailure": {"Destination": dlq_arn}},
+    )
+    print(f"  [lambda] event-sink failures -> {EVENT_SINK_DLQ_NAME}")
+
+
+def delete_queues() -> None:
+    for name in (ALERT_QUEUE_NAME, EVENT_SINK_DLQ_NAME):
+        _delete_queue(name)
 
 
 def _delete_queue(name: str) -> None:
@@ -1004,6 +1020,9 @@ def cmd_deploy(e2e: bool = False) -> None:
     else:  # the e2e harness invokes the watchdog itself
         ensure_watchdog_schedule(lambda_arns["watchdog"])
 
+    print("--> event-sink failure destination")
+    ensure_event_sink_failure_destination()
+
     print("--> Event source mappings")
     ensure_stream_mapping(
         stream_arns[TABLE_CONTROL], f"{PREFIX}-stream-router", allow_cached_row_delete=True
@@ -1021,7 +1040,7 @@ def cmd_teardown() -> None:
     delete_state_machine()
     delete_event_resources()
     delete_lambdas()
-    delete_alert_queue()
+    delete_queues()
     delete_tables()
     delete_iam_roles()
     # Last: it fails on a LocalStack without the sns service.

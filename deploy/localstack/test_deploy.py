@@ -101,6 +101,7 @@ class CmdDeployTest(unittest.TestCase):
             "ensure_stream_mapping": None,
             "ensure_sqs_mapping": None,
             "ensure_sns_routing": None,
+            "ensure_event_sink_failure_destination": None,
         }
         mocks: dict[str, mock.MagicMock] = {}
         with contextlib.ExitStack() as stack:
@@ -119,6 +120,7 @@ class CmdDeployTest(unittest.TestCase):
         mocks["ensure_sqs_mapping"].assert_not_called()
         mocks["ensure_schedules_table"].assert_called_once_with()
         mocks["ensure_sns_routing"].assert_called_once_with()
+        mocks["ensure_event_sink_failure_destination"].assert_called_once_with()
         mocks["ensure_lambdas"].assert_called_once_with(
             sfn_arn=SFN_ARN, alert_queue_url="queue-url", e2e=True
         )
@@ -128,6 +130,7 @@ class CmdDeployTest(unittest.TestCase):
         mocks["ensure_sqs_mapping"].assert_called_once()
         mocks["ensure_schedules_table"].assert_not_called()
         mocks["ensure_sns_routing"].assert_not_called()
+        mocks["ensure_event_sink_failure_destination"].assert_called_once_with()
         mocks["ensure_lambdas"].assert_called_once_with(
             sfn_arn=SFN_ARN, alert_queue_url="queue-url", e2e=False
         )
@@ -242,6 +245,42 @@ class AlertQueueTest(unittest.TestCase):
         self._ensure(client)
 
 
+class EventSinkFailureDestinationTest(unittest.TestCase):
+    DLQ = f"{deploy.PREFIX}-event-sink-dlq"
+
+    def _client(self) -> mock.MagicMock:
+        client = mock.MagicMock()
+        client.create_queue.side_effect = lambda QueueName, Attributes: {"QueueUrl": f"url:{QueueName}"}
+        client.get_queue_url.side_effect = lambda QueueName: {"QueueUrl": f"url:{QueueName}"}
+        client.get_queue_attributes.return_value = {"Attributes": {"QueueArn": "dlq-arn"}}
+        return client
+
+    def test_failed_events_go_to_the_dlq(self) -> None:
+        # As lambda.tf: event_sink_dlq keeps 14 days, and the event invoke
+        # config sends a failed event there, retries left at Lambda's default.
+        client = self._client()
+        with mock.patch.object(deploy, "_client", return_value=client), \
+                contextlib.redirect_stdout(io.StringIO()):
+            deploy.ensure_event_sink_failure_destination()
+        client.create_queue.assert_called_once_with(QueueName=self.DLQ, Attributes={"MessageRetentionPeriod": "1209600"})
+        client.set_queue_attributes.assert_called_once_with(
+            QueueUrl=f"url:{self.DLQ}", Attributes=deploy.EVENT_SINK_DLQ_ATTRIBUTES
+        )
+        client.put_function_event_invoke_config.assert_called_once_with(
+            FunctionName=f"{deploy.PREFIX}-event-sink",
+            DestinationConfig={"OnFailure": {"Destination": "dlq-arn"}},
+        )
+
+    def test_teardown_deletes_the_dlq(self) -> None:
+        client = self._client()
+        with mock.patch.object(deploy, "_client", return_value=client), \
+                contextlib.redirect_stdout(io.StringIO()):
+            deploy.delete_queues()
+        self.assertEqual(client.delete_queue.call_args_list, [
+            mock.call(QueueUrl=f"url:{deploy.ALERT_QUEUE_NAME}"), mock.call(QueueUrl=f"url:{self.DLQ}"),
+        ])
+
+
 class SnsRoutingTest(unittest.TestCase):
     LEVELS = ("critical", "high")
 
@@ -348,6 +387,7 @@ class SnsRoutingTest(unittest.TestCase):
         self.assertEqual(order[-1], "delete_sns_routing")
         self.assertEqual(order.count("delete_sns_routing"), 1)
         self.assertLess(order.index("delete_event_resources"), order.index("delete_sns_routing"))
+        self.assertEqual(order.count("delete_queues"), 1)
 
 
 class AlertAllowlistTest(unittest.TestCase):
