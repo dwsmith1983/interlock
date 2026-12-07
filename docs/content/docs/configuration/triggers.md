@@ -428,9 +428,9 @@ The Terraform module sets the orchestrator's `INTERLOCK_` variables in two ways:
   nothing more. A secret under a customer managed key needs
   `kms:Decrypt` on that key for the orchestrator role
   (`<environment>-interlock-orchestrator`), and the key policy must allow it.
-  `kms_key_arn` covers this only when it is the same key; a key dedicated to
+  `kms_key` covers this only when it is the same key; a key dedicated to
   the secret keeps the other Lambda roles, which hold `kms:Decrypt` on
-  `kms_key_arn`, out of it.
+  the `kms_key` key, out of it.
 
 For example, create the secret and look up its full ARN, suffix included:
 

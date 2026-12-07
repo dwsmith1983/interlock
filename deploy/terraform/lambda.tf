@@ -566,7 +566,7 @@ resource "aws_iam_role_policy" "sqs_dlq" {
 # -----------------------------------------------------------------------------
 
 resource "aws_iam_role_policy" "kms" {
-  for_each = var.kms_key_arn != "" ? local.lambda_names : toset([])
+  for_each = var.kms_key != null ? local.lambda_names : toset([])
   name     = "kms"
   role     = aws_iam_role.lambda[each.key].id
   policy = jsonencode({
@@ -574,7 +574,7 @@ resource "aws_iam_role_policy" "kms" {
     Statement = [{
       Effect   = "Allow"
       Action   = ["kms:Decrypt", "kms:GenerateDataKey"]
-      Resource = [var.kms_key_arn]
+      Resource = [local.kms_key_arn]
     }]
   })
 }
@@ -586,7 +586,7 @@ resource "aws_iam_role_policy" "kms" {
 resource "aws_sqs_queue" "stream_router_control_dlq" {
   name                              = "${var.environment}-interlock-sr-control-dlq"
   message_retention_seconds         = 1209600 # 14 days
-  kms_master_key_id                 = var.kms_key_arn != "" ? var.kms_key_arn : "alias/aws/sqs"
+  kms_master_key_id                 = coalesce(local.kms_key_arn, "alias/aws/sqs")
   kms_data_key_reuse_period_seconds = 300
   tags                              = var.tags
 }
@@ -594,7 +594,7 @@ resource "aws_sqs_queue" "stream_router_control_dlq" {
 resource "aws_sqs_queue" "stream_router_joblog_dlq" {
   name                              = "${var.environment}-interlock-sr-joblog-dlq"
   message_retention_seconds         = 1209600 # 14 days
-  kms_master_key_id                 = var.kms_key_arn != "" ? var.kms_key_arn : "alias/aws/sqs"
+  kms_master_key_id                 = coalesce(local.kms_key_arn, "alias/aws/sqs")
   kms_data_key_reuse_period_seconds = 300
   tags                              = var.tags
 }
@@ -602,7 +602,7 @@ resource "aws_sqs_queue" "stream_router_joblog_dlq" {
 resource "aws_sqs_queue" "event_sink_dlq" {
   name                              = "${var.environment}-interlock-event-sink-dlq"
   message_retention_seconds         = 1209600 # 14 days
-  kms_master_key_id                 = var.kms_key_arn != "" ? var.kms_key_arn : "alias/aws/sqs"
+  kms_master_key_id                 = coalesce(local.kms_key_arn, "alias/aws/sqs")
   kms_data_key_reuse_period_seconds = 300
   tags                              = var.tags
 }

@@ -157,7 +157,7 @@ Without a guard, two teams that pick the same ID share one `CONFIG` row and can 
 }
 ```
 
-Attach the first statement to the job role and the other two to the Terraform role. The joblog resource is only for jobs started by an `http` trigger. The third statement lets the module read the mapping row at plan time; it grants nothing else under that key, so the team cannot change the calendars or levels. The mapping row lists every pipeline and its level, and every team given this statement can read all of it. With a control table encrypted by `kms_key_arn`, the team's roles also need `kms:Decrypt` on that key to use the table, the mapping row read included.
+Attach the first statement to the job role and the other two to the Terraform role. The joblog resource is only for jobs started by an `http` trigger. The third statement lets the module read the mapping row at plan time; it grants nothing else under that key, so the team cannot change the calendars or levels. The mapping row lists every pipeline and its level, and every team given this statement can read all of it. With a control table encrypted by the `kms_key` key, the team's roles also need `kms:Decrypt` on that key to use the table, the mapping row read included.
 
 - `StringLike` matches the partition key by prefix; for one pipeline, use `ForAllValues:StringEquals` with `PIPELINE#sales-orders-daily`.
 - `ForAllValues` passes a request that names no partition key, such as a `Scan`, so keep the `Null` condition and leave `Scan` out.

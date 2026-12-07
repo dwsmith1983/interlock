@@ -17,12 +17,12 @@ run "cmk_grants_every_lambda_role" {
   command = plan
 
   variables {
-    kms_key_arn = "arn:aws:kms:eu-west-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+    kms_key = { arn = "arn:aws:kms:eu-west-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab" }
   }
 
   assert {
     condition     = length(aws_iam_role_policy.kms) == 6
-    error_message = "Every Lambda role must get a KMS policy when kms_key_arn is set."
+    error_message = "Every Lambda role must get a KMS policy when kms_key is set."
   }
 
   assert {
@@ -42,7 +42,7 @@ run "cmk_grants_every_lambda_role" {
     condition = alltrue([
       for p in aws_iam_role_policy.kms :
       jsondecode(p.policy).Statement[0].Effect == "Allow" &&
-      jsondecode(p.policy).Statement[0].Resource == [var.kms_key_arn]
+      jsondecode(p.policy).Statement[0].Resource == [var.kms_key.arn]
     ])
     error_message = "Each KMS policy must allow use of the configured key only."
   }
@@ -56,24 +56,41 @@ run "cmk_grants_every_lambda_role" {
   }
 }
 
-run "kms_key_arn_rejects_wildcard" {
+# A key created in the same apply has no ARN until it exists, so the module
+# must plan without knowing it.
+run "cmk_created_in_the_same_apply_plans" {
   command = plan
-
-  variables {
-    kms_key_arn = "*"
-  }
-
-  expect_failures = [var.kms_key_arn]
+  module { source = "./tests/fixtures/kms_unknown" }
 }
 
-run "kms_key_arn_rejects_alias_arn" {
+run "kms_key_rejects_wildcard" {
   command = plan
 
   variables {
-    kms_key_arn = "arn:aws:kms:eu-west-1:123456789012:alias/interlock"
+    kms_key = { arn = "*" }
   }
 
-  expect_failures = [var.kms_key_arn]
+  expect_failures = [var.kms_key]
+}
+
+run "kms_key_rejects_alias_arn" {
+  command = plan
+
+  variables {
+    kms_key = { arn = "arn:aws:kms:eu-west-1:123456789012:alias/interlock" }
+  }
+
+  expect_failures = [var.kms_key]
+}
+
+run "kms_key_rejects_null_arn" {
+  command = plan
+
+  variables {
+    kms_key = { arn = null }
+  }
+
+  expect_failures = [var.kms_key]
 }
 
 run "no_cmk_no_kms_policy" {
@@ -81,6 +98,6 @@ run "no_cmk_no_kms_policy" {
 
   assert {
     condition     = length(aws_iam_role_policy.kms) == 0
-    error_message = "No KMS policy may be created without kms_key_arn."
+    error_message = "No KMS policy may be created without kms_key."
   }
 }

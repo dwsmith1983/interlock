@@ -4,16 +4,16 @@
 # EventBridge writes to these queues as events.amazonaws.com, which the AWS
 # managed SQS key (alias/aws/sqs) does not allow, and its key policy cannot be
 # changed. So the queues use SQS-managed encryption (SSE-SQS) by default. With
-# kms_key_arn set they use that key, whose policy must let events.amazonaws.com
+# kms_key set they use that key, whose policy must let events.amazonaws.com
 # call kms:Decrypt and kms:GenerateDataKey.
 # -----------------------------------------------------------------------------
 
 resource "aws_sqs_queue" "alert_dlq" {
   name                              = "${var.environment}-interlock-alert-dlq"
   message_retention_seconds         = 1209600 # 14 days
-  kms_master_key_id                 = var.kms_key_arn != "" ? var.kms_key_arn : null
-  kms_data_key_reuse_period_seconds = var.kms_key_arn != "" ? 300 : null
-  sqs_managed_sse_enabled           = var.kms_key_arn == "" ? true : null
+  kms_master_key_id                 = local.kms_key_arn
+  kms_data_key_reuse_period_seconds = var.kms_key != null ? 300 : null
+  sqs_managed_sse_enabled           = var.kms_key == null ? true : null
   tags                              = var.tags
 }
 
@@ -21,9 +21,9 @@ resource "aws_sqs_queue" "alert" {
   name                              = "${var.environment}-interlock-alerts"
   message_retention_seconds         = 86400 # 1 day
   visibility_timeout_seconds        = 180   # six times the dispatcher's timeout; a failed alert gets its own delay
-  kms_master_key_id                 = var.kms_key_arn != "" ? var.kms_key_arn : null
-  kms_data_key_reuse_period_seconds = var.kms_key_arn != "" ? 300 : null
-  sqs_managed_sse_enabled           = var.kms_key_arn == "" ? true : null
+  kms_master_key_id                 = local.kms_key_arn
+  kms_data_key_reuse_period_seconds = var.kms_key != null ? 300 : null
+  sqs_managed_sse_enabled           = var.kms_key == null ? true : null
   tags                              = var.tags
 
   # The longest wait (the dispatcher's Retry-After ceiling of 3600 seconds plus
