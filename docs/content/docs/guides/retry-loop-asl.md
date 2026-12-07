@@ -5,7 +5,7 @@ weight: 10
 
 # Step Functions State Machine
 
-This guide explains the ASL patterns used in Interlock's Step Functions state machine. The state machine uses 31 states to orchestrate pipeline evaluation, job triggering, and SLA monitoring via EventBridge Scheduler.
+This guide explains the ASL patterns used in Interlock's Step Functions state machine. The state machine uses 33 states to orchestrate pipeline evaluation, job triggering, and SLA monitoring via EventBridge Scheduler.
 
 ## Architecture Overview
 
@@ -22,7 +22,7 @@ InitEvalLoop → Evaluate → IsReady
       → InitJobPollLoop → WaitForJob → CheckJob → IsJobDone
           → (terminal) CompleteTrigger → IsRetrying
               → (retrying) Done
-              → CheckCancelSLA → CancelSLASchedules → Done
+              → SetRunStatus → CheckCancelSLA → CancelSLASchedules → Done
           → (running) IncrementJobPollElapsed → CheckJobPollExhausted
               → (window remaining) WaitForJob (loop)
               → (exhausted) JobPollExhausted → InjectTimeoutEvent → CompleteTrigger
@@ -32,7 +32,7 @@ InitEvalLoop → Evaluate → IsReady
   → (cutoff) ValidationExhausted → Done
 
 Trigger fails after its retries
-  → TriggerRetryExhausted → CheckCancelSLA → CancelSLASchedules → Done
+  → TriggerRetryExhausted → SetRunStatusFailedFinal → CheckCancelSLA → CancelSLASchedules → Done
 
 Evaluate, ValidationExhausted or CheckJob fails after its retries
   → RecordInfraFailure → InfraFailure
@@ -211,7 +211,7 @@ The evaluation loop calls the **orchestrator** Lambda with `mode=evaluate` to ch
 }
 ```
 
-The Trigger state has a dedicated retry policy for infrastructure failures. When the orchestrator cannot start the job (e.g., Glue `ConcurrentRunsExceededException`), it returns a Lambda error. Step Functions retries up to `trigger_max_attempts` times (default 3, so four attempts in all), waiting 30s, 60s and 120s. A throttled call to the orchestrator itself uses none of these attempts (see [Error Handling](#error-handling)); a `lambda` job whose own function is throttled is a launch failure and does. If all retries exhaust, the Catch routes to `TriggerRetryExhausted`, which records the failure, publishes `RETRY_EXHAUSTED` and sets the trigger row `FAILED_FINAL`, then to `CheckCancelSLA` for SLA cleanup instead of crashing. Nothing starts the date again on its own; submit a `RERUN_REQUEST` to run it.
+The Trigger state has a dedicated retry policy for infrastructure failures. When the orchestrator cannot start the job (e.g., Glue `ConcurrentRunsExceededException`), it returns a Lambda error. Step Functions retries up to `trigger_max_attempts` times (default 3, so four attempts in all), waiting 30s, 60s and 120s. A throttled call to the orchestrator itself uses none of these attempts (see [Error Handling](#error-handling)); a `lambda` job whose own function is throttled is a launch failure and does. If all retries exhaust, the Catch routes to `TriggerRetryExhausted`, which records the failure, publishes `RETRY_EXHAUSTED` and sets the trigger row `FAILED_FINAL`, then through `SetRunStatusFailedFinal` to `CheckCancelSLA` for SLA cleanup instead of crashing. Nothing starts the date again on its own; submit a `RERUN_REQUEST` to run it.
 
 Once triggered, the state machine polls job status via `check-job` mode. The `IsJobDone` Choice state first checks whether the `event` field is present (missing means still running), then routes terminal events (`success`, `fail`, `timeout`) to **CompleteTrigger**, which sets `COMPLETED`, starts the next retry attempt (`status: retrying`, which skips the SLA cleanup so the retry keeps the schedules) or sets `FAILED_FINAL`. When `jobPollWindowSeconds` passes first, **JobPollExhausted** writes a `timeout` row and the run goes to CompleteTrigger as a timeout.
 
@@ -221,6 +221,18 @@ SLA alerts are scheduled outside the state machine: the watchdog creates the war
 
 ```json
 {
+  "SetRunStatus": {
+    "Type": "Pass",
+    "InputPath": "$.completeTriggerResult.status",
+    "ResultPath": "$.runStatus",
+    "Next": "CheckCancelSLA"
+  },
+  "SetRunStatusFailedFinal": {
+    "Type": "Pass",
+    "Result": "FAILED_FINAL",
+    "ResultPath": "$.runStatus",
+    "Next": "CheckCancelSLA"
+  },
   "CheckCancelSLA": {
     "Type": "Choice",
     "Choices": [
@@ -244,7 +256,8 @@ SLA alerts are scheduled outside the state machine: the watchdog creates the war
       "expectedDuration.$": "$.config.sla.expectedDuration",
       "maxDuration.$": "$.config.sla.maxDuration",
       "timezone.$": "$.config.sla.timezone",
-      "sensorArrivalAt.$": "$.sensorArrivalAt"
+      "sensorArrivalAt.$": "$.sensorArrivalAt",
+      "status.$": "$.runStatus"
     },
     "ResultPath": "$.slaResult",
     "Next": "Done"
@@ -254,9 +267,10 @@ SLA alerts are scheduled outside the state machine: the watchdog creates the war
 
 ### How it works
 
-1. **CheckCancelSLA** skips the cleanup when the pipeline has no `sla` config.
-2. **CancelSLASchedules** deletes any unfired Scheduler entries and publishes `SLA_MET` if the run completed before the breach time, and `SLA_BREACH` once the breach time has passed. A date gets one verdict from this step, from the first run that yields one, recorded as `slaVerdict` on its trigger row: the cleanup of a later rerun (late data, drift or manual) publishes neither, even one that ends after the breach time. A first run that yields no verdict (it failed before the breach time) leaves its rerun to be judged.
-3. If CompleteTrigger itself fails after its retries, **CheckSLAForCompleteTriggerFailure** and **CancelSLAOnCompleteTriggerFailure** cancel the schedules before the execution ends in **CompleteTriggerFailed**. This path publishes no `SLA_MET` unless the trigger row was already `COMPLETED` (the failure came after the status write). While the row stays `RUNNING`, the watchdog schedules the warning and breach that are still ahead again, until it closes the stale row.
+1. **SetRunStatus** (after CompleteTrigger) and **SetRunStatusFailedFinal** (after TriggerRetryExhausted, whether it returned or was caught) write how this execution's run ended to `runStatus`. Every route into CancelSLASchedules sets it: a missing path would be `States.Runtime`, which the step's Catch sends to `Done`, losing the verdict and the cleanup.
+2. **CheckCancelSLA** skips the cleanup when the pipeline has no `sla` config.
+3. **CancelSLASchedules** deletes any unfired Scheduler entries and publishes `SLA_MET` if the run completed before the breach time, and `SLA_BREACH` once the breach time has passed. A date gets one verdict from this step, from the first run that yields one, recorded as `slaVerdict` on its trigger row: the cleanup of a later rerun (late data, drift or manual) publishes neither, even one that ends after the breach time. A first run that yields no verdict (it failed before the breach time) leaves its rerun to be judged. `SLA_MET` is judged by `runStatus`, not the trigger row: late data or drift handled between the run's completion and this step starts a rerun that sets the row `RUNNING`, and the run that completed still gets its `SLA_MET`.
+4. If CompleteTrigger itself fails after its retries, **CheckSLAForCompleteTriggerFailure** and **CancelSLAOnCompleteTriggerFailure** cancel the schedules before the execution ends in **CompleteTriggerFailed**. This path passes no `status`, so it publishes no `SLA_MET` unless the trigger row was already `COMPLETED` (the failure came after the status write). While the row stays `RUNNING`, the watchdog schedules the warning and breach that are still ahead again, until it closes the stale row.
 
 ## Error Handling
 
@@ -306,8 +320,8 @@ The second retrier handles transient Lambda errors with exponential backoff (2s,
 Catch routing varies by state:
 - **Evaluate, ValidationExhausted, CheckJob**: Catch routes to `RecordInfraFailure`, then `InfraFailure` (Fail state, terminates the execution)
 - **RecordInfraFailure**: Catch routes to `InfraFailure`
-- **Trigger**: Catch routes to `TriggerRetryExhausted`, which ends the date `FAILED_FINAL`, then `CheckCancelSLA` (graceful termination with SLA cleanup)
-- **TriggerRetryExhausted**: Catch routes to `CheckCancelSLA`
+- **Trigger**: Catch routes to `TriggerRetryExhausted`, which ends the date `FAILED_FINAL`, then `SetRunStatusFailedFinal` and `CheckCancelSLA` (graceful termination with SLA cleanup)
+- **TriggerRetryExhausted**: Catch routes to `SetRunStatusFailedFinal`, as its `Next` does
 - **JobPollExhausted**: Catch routes to `InjectTimeoutEvent` (the `timeout` row is best effort)
 - **CompleteTrigger**: Catch routes to `CheckSLAForCompleteTriggerFailure` (SLA cleanup, then `CompleteTriggerFailed`)
 - **CancelSLAOnCompleteTriggerFailure**: Catch routes to `CompleteTriggerFailed`

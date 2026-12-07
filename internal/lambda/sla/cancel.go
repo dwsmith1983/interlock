@@ -15,11 +15,14 @@ import (
 )
 
 // handleSLACancel deletes unfired SLA schedules and determines the final SLA
-// outcome. SLA_MET is published only for a COMPLETED trigger row; SLA_BREACH
-// is published once the breach time has passed, for a row in any status or
-// one that could not be read. A date its deadline does not fit gets no verdict,
-// unless it has a relative SLA. A date gets one verdict: the first published
-// is recorded on its trigger row, and a rerun of the date publishes none.
+// outcome. SLA_MET is published only for a run that completed: the status the
+// state machine passes for its own run, or the trigger row's when it passes
+// none. A rerun accepted before this step has already set the row RUNNING.
+// SLA_BREACH is published once the breach time has passed, for a run in any
+// status or a row that could not be read. A date its deadline does not fit
+// gets no verdict, unless it has a relative SLA. A date gets one verdict: the
+// first published is recorded on its trigger row, and a rerun of the date
+// publishes none.
 func handleSLACancel(ctx context.Context, d *lambda.Deps, input lambda.SLAMonitorInput) (lambda.SLAMonitorOutput, error) {
 	// Schedule names need only the execution date, so delete them first: a
 	// config read error below must not leave them to fire.
@@ -103,8 +106,12 @@ func handleSLACancel(ctx context.Context, d *lambda.Deps, input lambda.SLAMonito
 	if publish && d.Store != nil {
 		var err error
 		tr, err = d.Store.GetTrigger(ctx, input.PipelineID, input.ScheduleID, input.Date)
-		if tr != nil {
-			detail["status"] = tr.Status
+		runStatus := input.Status
+		if runStatus == "" && tr != nil {
+			runStatus = tr.Status
+		}
+		if runStatus != "" {
+			detail["status"] = runStatus
 		}
 		switch {
 		case err != nil:
@@ -121,10 +128,10 @@ func handleSLACancel(ctx context.Context, d *lambda.Deps, input lambda.SLAMonito
 			d.Logger.InfoContext(ctx, "skipping SLA verdict, the date already has one",
 				"pipeline", input.PipelineID, "date", input.Date, "slaVerdict", tr.SLAVerdict)
 			publish = false
-		case alertType == string(types.EventSLAMet) && tr.Status != types.TriggerStatusCompleted:
+		case alertType == string(types.EventSLAMet) && runStatus != types.TriggerStatusCompleted:
 			// A run that failed or never finished has not met its SLA.
 			d.Logger.InfoContext(ctx, "skipping SLA_MET, the run did not complete",
-				"pipeline", input.PipelineID, "date", input.Date, "status", tr.Status)
+				"pipeline", input.PipelineID, "date", input.Date, "status", runStatus)
 			publish = false
 		}
 	}

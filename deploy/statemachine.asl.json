@@ -203,7 +203,7 @@
         "errorInfo.$": "$.errorInfo"
       },
       "ResultPath": "$.triggerExhaustedResult",
-      "Next": "CheckCancelSLA",
+      "Next": "SetRunStatusFailedFinal",
       "Retry": [
         {
           "ErrorEquals": ["Lambda.TooManyRequestsException"],
@@ -227,9 +227,16 @@
         {
           "ErrorEquals": ["States.ALL"],
           "ResultPath": "$.errorInfo",
-          "Next": "CheckCancelSLA"
+          "Next": "SetRunStatusFailedFinal"
         }
       ]
+    },
+    "SetRunStatusFailedFinal": {
+      "Type": "Pass",
+      "Comment": "The run spent its trigger attempts: CancelSLASchedules judges it by $.runStatus, as the trigger row may already belong to a rerun",
+      "Result": "FAILED_FINAL",
+      "ResultPath": "$.runStatus",
+      "Next": "CheckCancelSLA"
     },
     "HasTriggerResult": {
       "Type": "Choice",
@@ -451,7 +458,14 @@
           "Next": "Done"
         }
       ],
-      "Default": "CheckCancelSLA"
+      "Default": "SetRunStatus"
+    },
+    "SetRunStatus": {
+      "Type": "Pass",
+      "Comment": "Copy how the run ended (COMPLETED or FAILED_FINAL) to $.runStatus: CancelSLASchedules judges it by that, as the trigger row may already belong to a rerun",
+      "InputPath": "$.completeTriggerResult.status",
+      "ResultPath": "$.runStatus",
+      "Next": "CheckCancelSLA"
     },
     "CheckSLAForCompleteTriggerFailure": {
       "Type": "Choice",
@@ -539,7 +553,8 @@
         "expectedDuration.$": "$.config.sla.expectedDuration",
         "maxDuration.$": "$.config.sla.maxDuration",
         "timezone.$": "$.config.sla.timezone",
-        "sensorArrivalAt.$": "$.sensorArrivalAt"
+        "sensorArrivalAt.$": "$.sensorArrivalAt",
+        "status.$": "$.runStatus"
       },
       "ResultPath": "$.slaResult",
       "Next": "Done",

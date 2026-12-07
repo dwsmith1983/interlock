@@ -131,6 +131,80 @@ func TestSLACancel_OneVerdictPerDate(t *testing.T) {
 	}
 }
 
+// TestSLACancel_JudgedByRunStatus: the state machine passes how its own run
+// ended, and cancel judges SLA_MET by that, since a rerun accepted between the
+// run's completion and its cancel step has already set the row RUNNING. A date
+// with no row or with a verdict is still skipped, and a failed row read still
+// withholds SLA_MET. Without a status the row's decides.
+func TestSLACancel_JudgedByRunStatus(t *testing.T) {
+	t.Setenv("SKIP_SCHEDULER", "")
+	const day = "2026-03-10"
+	met, breach := string(types.EventSLAMet), string(types.EventSLABreach)
+	completed, failed, running := types.TriggerStatusCompleted, types.TriggerStatusFailedFinal, types.TriggerStatusRunning
+	beforeBreach, pastBreach := day+"T11:59:00Z", day+"T10:00:00Z"
+
+	tests := []struct {
+		name        string
+		breachAt    string
+		row         string // the row's status; "" means no row
+		verdict     string // the verdict on the row before cancel
+		status      string // the status the state machine passes
+		readErr     bool   // the trigger row read fails
+		wantTypes   []string
+		wantStatus  string // detail.status of the published event
+		wantVerdict string
+	}{
+		{name: "running row, run completed before the breach", breachAt: beforeBreach, row: running, status: completed,
+			wantTypes: []string{met}, wantStatus: completed, wantVerdict: met},
+		{name: "running row, run failed before the breach", breachAt: beforeBreach, row: running, status: failed},
+		{name: "completed row, run failed before the breach", breachAt: beforeBreach, row: completed, status: failed},
+		{name: "running row, run failed past the breach", breachAt: pastBreach, row: running, status: failed,
+			wantTypes: []string{breach}, wantStatus: failed, wantVerdict: breach},
+		{name: "date with a verdict, run completed", breachAt: beforeBreach, row: running, verdict: breach, status: completed, wantVerdict: breach},
+		{name: "no row, run completed", breachAt: beforeBreach, status: completed},
+		{name: "read error, run completed before the breach", breachAt: beforeBreach, row: running, status: completed, readErr: true},
+		{name: "read error, run failed past the breach", breachAt: pastBreach, row: running, status: failed, readErr: true,
+			wantTypes: []string{breach}, wantStatus: failed},
+		{name: "no status, running row before the breach", breachAt: beforeBreach, row: running},
+		{name: "no status, completed row before the breach", breachAt: beforeBreach, row: completed,
+			wantTypes: []string{met}, wantStatus: completed, wantVerdict: met},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fake, mem := storetest.NewMem()
+			if tt.row != "" {
+				mem.Put("control", verdictRow(day, tt.row, tt.verdict))
+			}
+			if tt.readErr {
+				fake.GetItemFn = func(context.Context, *dynamodb.GetItemInput) (*dynamodb.GetItemOutput, error) {
+					return nil, errors.New("throttled")
+				}
+			}
+			d := testDeps(fake, time.Date(2026, 3, 10, 11, 0, 0, 0, time.UTC))
+			eb := &countingEventBridge{}
+			d.Scheduler, d.EventBridge, d.EventBusName = &deletingScheduler{}, eb, "test-bus"
+			input := lambda.SLAMonitorInput{Mode: "cancel", PipelineID: "p", ScheduleID: "stream", Date: day, BreachAt: tt.breachAt, Status: tt.status}
+
+			if _, err := sla.HandleSLAMonitor(context.Background(), d, input); err != nil {
+				t.Fatalf("HandleSLAMonitor returned error: %v", err)
+			}
+
+			if !slices.Equal(eb.detailTypes, tt.wantTypes) {
+				t.Errorf("published %v, want %v", eb.detailTypes, tt.wantTypes)
+			}
+			if len(eb.details) == 1 && eb.details[0].Detail["status"] != tt.wantStatus {
+				t.Errorf("detail.status = %v, want %q", eb.details[0].Detail["status"], tt.wantStatus)
+			}
+			if got := storedVerdict(mem, day); got != tt.wantVerdict {
+				t.Errorf("slaVerdict = %q, want %q", got, tt.wantVerdict)
+			}
+			if tt.row == "" && mem.Get("control", types.PipelinePK("p"), types.TriggerSK("stream", day)) != nil {
+				t.Error("cancel created a trigger row")
+			}
+		})
+	}
+}
+
 // TestSLACancel_RerunAcrossTheBreach: a run that meets the SLA and a rerun
 // that ends after the breach, on one store, publish SLA_MET only.
 func TestSLACancel_RerunAcrossTheBreach(t *testing.T) {

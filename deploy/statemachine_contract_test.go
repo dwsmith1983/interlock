@@ -95,6 +95,7 @@ func splitSegment(seg string) (name string, indices []int) {
 // aslState is the subset of a state definition that carries reference paths.
 type aslState struct {
 	Type        string                   `json:"Type"`
+	InputPath   string                   `json:"InputPath"`
 	Parameters  map[string]interface{}   `json:"Parameters"`
 	SecondsPath string                   `json:"SecondsPath"`
 	Choices     []map[string]interface{} `json:"Choices"`
@@ -104,6 +105,9 @@ type aslState struct {
 // unconditionally. A missing path raises States.Runtime at runtime.
 func requiredPaths(st aslState) []string {
 	out := collectParameterPaths(st.Parameters)
+	if strings.HasPrefix(st.InputPath, "$.") {
+		out = append(out, st.InputPath)
+	}
 	if strings.HasPrefix(st.SecondsPath, "$") {
 		out = append(out, st.SecondsPath)
 	}
@@ -262,7 +266,8 @@ func checkJobTerminalResult(t *testing.T) lambda.OrchestratorOutput {
 }
 
 // completeTriggerResult returns the live complete-trigger output for a
-// success, the document IsRetrying reads. Every outcome sets status.
+// success, the document IsRetrying and SetRunStatus read. Only the success
+// outcome is checked for a status here.
 func completeTriggerResult(t *testing.T) lambda.OrchestratorOutput {
 	t.Helper()
 	d := &lambda.Deps{Store: storetest.NewStore(&storetest.FakeDynamo{}), Logger: slog.Default()}
@@ -278,8 +283,9 @@ func completeTriggerResult(t *testing.T) lambda.OrchestratorOutput {
 // stateDocument builds the JSON document Step Functions holds when each state
 // runs: the execution input plus every ResultPath written earlier on the path
 // that reaches the state. evalLoop/jobPollLoop mirror the Result blocks of the
-// InitEvalLoop and InitJobPollLoop Pass states; errorInfo mirrors the object
-// Step Functions writes for a Catch.
+// InitEvalLoop and InitJobPollLoop Pass states, and runStatus the value the
+// SetRunStatus Pass copies from that success output; errorInfo mirrors the
+// object Step Functions writes for a Catch.
 func stateDocument(t *testing.T, input lambda.SFNInput) map[string]interface{} {
 	t.Helper()
 	data, err := json.Marshal(input)
@@ -294,6 +300,7 @@ func stateDocument(t *testing.T, input lambda.SFNInput) map[string]interface{} {
 	doc["triggerResult"] = toDoc(t, triggerResult(t))
 	doc["checkJobResult"] = toDoc(t, checkJobTerminalResult(t))
 	doc["completeTriggerResult"] = toDoc(t, completeTriggerResult(t))
+	doc["runStatus"] = doc["completeTriggerResult"].(map[string]interface{})["status"]
 	doc["errorInfo"] = map[string]interface{}{
 		"Error": "States.TaskFailed",
 		"Cause": "trigger execute: glue trigger: StartJobRun failed",
@@ -492,6 +499,78 @@ func TestASL_RetryBacksOffBeforeEvaluating(t *testing.T) {
 	require.Empty(t, sources["CheckRetryBackoff"])
 	require.Equal(t, []string{"CheckRetryBackoff"}, sources["RetryBackoff"])
 	require.ElementsMatch(t, []string{"CheckRetryBackoff", "RetryBackoff"}, sources["InitEvalLoop"])
+}
+
+// TestASL_EveryRouteToCancelSLAPassesRunStatus: the cancel step judges SLA_MET
+// by how this execution's run ended, read from $.runStatus, since a rerun
+// accepted before the step may already hold the trigger row. Every route into
+// CancelSLASchedules sets the field: from CompleteTrigger's result, or
+// FAILED_FINAL after TriggerRetryExhausted, whether that Task returns or is
+// caught. A missing path is States.Runtime, which the Task's Catch sends to
+// Done, losing the verdict and the schedule cleanup.
+// CancelSLAOnCompleteTriggerFailure passes no status; the row decides there.
+func TestASL_EveryRouteToCancelSLAPassesRunStatus(t *testing.T) {
+	asl := loadASL(t)
+	type state struct {
+		Type, InputPath, ResultPath, OutputPath string
+		Result                                  interface{}
+		Parameters                              map[string]interface{}
+	}
+	load := func(name string) (st state) {
+		require.NoError(t, json.Unmarshal(asl.States[name], &st), "parsing state %q", name)
+		return st
+	}
+	require.Equal(t, "$.runStatus", load("CancelSLASchedules").Parameters["status.$"])
+	require.NotContains(t, load("CancelSLAOnCompleteTriggerFailure").Parameters, "status.$")
+	require.Empty(t, load("CheckCancelSLA").OutputPath, "CheckCancelSLA must pass $.runStatus on")
+
+	sources := map[string][]string{}
+	for name, raw := range asl.States {
+		for target := range allTransitionTargets(t, map[string]json.RawMessage{name: raw}) {
+			sources[target] = append(sources[target], name)
+		}
+	}
+	// writers walks back from name through Choice states, which leave the
+	// document alone, to the states that lead there and may write to it.
+	var writers func(name string, seen map[string]bool) []string
+	writers = func(name string, seen map[string]bool) []string {
+		var out []string
+		for _, src := range sources[name] {
+			if seen[src] {
+				continue
+			}
+			seen[src] = true
+			if load(src).Type == "Choice" {
+				// A Choice no state leads to would start a route that sets nothing.
+				require.NotEqualf(t, asl.StartAt, src, "route into %q starts at Choice %q", name, src)
+				require.NotEmptyf(t, sources[src], "Choice %q on a route into %q has no source", src, name)
+				out = append(out, writers(src, seen)...)
+			} else {
+				out = append(out, src)
+			}
+		}
+		return out
+	}
+
+	var origins []string
+	for _, w := range writers("CancelSLASchedules", map[string]bool{}) {
+		st := load(w)
+		require.Equalf(t, "Pass", st.Type, "the route into CancelSLASchedules through %q sets no $.runStatus", w)
+		require.Equalf(t, "$.runStatus", st.ResultPath, "state %q", w)
+		require.Nilf(t, st.Parameters, "state %q must not reshape its input", w)
+		require.Emptyf(t, st.OutputPath, "state %q must pass the whole document on", w)
+		from := writers(w, map[string]bool{})
+		switch {
+		case st.InputPath == "$.completeTriggerResult.status" && st.Result == nil:
+			require.Equalf(t, []string{"CompleteTrigger"}, from, "state %q copies CompleteTrigger's status", w)
+		case st.Result == types.TriggerStatusFailedFinal && st.InputPath == "":
+			require.Equalf(t, []string{"TriggerRetryExhausted"}, from, "state %q sets FAILED_FINAL", w)
+		default:
+			t.Fatalf("state %q writes $.runStatus from neither CompleteTrigger nor TriggerRetryExhausted: %+v", w, st)
+		}
+		origins = append(origins, from...)
+	}
+	require.ElementsMatch(t, []string{"CompleteTrigger", "TriggerRetryExhausted"}, origins)
 }
 
 // --- throttling -------------------------------------------------------------
