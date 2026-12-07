@@ -40,16 +40,16 @@ run "cmk_alert_queues_use_the_key" {
   command = plan
 
   variables {
-    kms_key_arn = "arn:aws:kms:eu-west-1:123456789012:key/test"
+    kms_key = { arn = "arn:aws:kms:eu-west-1:123456789012:key/test" }
   }
 
   assert {
-    condition     = aws_sqs_queue.alert.kms_master_key_id == var.kms_key_arn
+    condition     = aws_sqs_queue.alert.kms_master_key_id == var.kms_key.arn
     error_message = "The alert queue must use the given KMS key."
   }
 
   assert {
-    condition     = aws_sqs_queue.alert_dlq.kms_master_key_id == var.kms_key_arn
+    condition     = aws_sqs_queue.alert_dlq.kms_master_key_id == var.kms_key.arn
     error_message = "The alert DLQ must use the given KMS key."
   }
 }

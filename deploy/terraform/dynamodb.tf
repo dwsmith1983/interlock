@@ -23,7 +23,7 @@ resource "aws_dynamodb_table" "control" {
 
   server_side_encryption {
     enabled     = true
-    kms_key_arn = var.kms_key_arn != "" ? var.kms_key_arn : null
+    kms_key_arn = local.kms_key_arn
   }
 
   # Sparse: holds only rows with a live attribute, such as CONFIG rows.
@@ -68,7 +68,7 @@ resource "aws_dynamodb_table" "joblog" {
 
   server_side_encryption {
     enabled     = true
-    kms_key_arn = var.kms_key_arn != "" ? var.kms_key_arn : null
+    kms_key_arn = local.kms_key_arn
   }
 
   ttl {
@@ -116,7 +116,7 @@ resource "aws_dynamodb_table" "events" {
 
   server_side_encryption {
     enabled     = true
-    kms_key_arn = var.kms_key_arn != "" ? var.kms_key_arn : null
+    kms_key_arn = local.kms_key_arn
   }
 
   global_secondary_index {
@@ -158,7 +158,7 @@ resource "aws_dynamodb_table" "rerun" {
 
   server_side_encryption {
     enabled     = true
-    kms_key_arn = var.kms_key_arn != "" ? var.kms_key_arn : null
+    kms_key_arn = local.kms_key_arn
   }
 
   ttl {

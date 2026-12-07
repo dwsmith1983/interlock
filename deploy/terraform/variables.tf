@@ -153,14 +153,16 @@ variable "lambda_concurrency" {
   }
 }
 
-variable "kms_key_arn" {
-  description = "ARN of a customer managed KMS key for the DynamoDB tables and SQS queues. Empty = AWS managed keys, and SQS-managed encryption for the alert queues."
-  type        = string
-  default     = ""
+variable "kms_key" {
+  description = "Customer managed KMS key for the DynamoDB tables and SQS queues, as { arn = <key ARN> }. Null = AWS managed keys, and SQS-managed encryption for the alert queues. An object rather than a string, so a key created in the same apply still plans."
+  type = object({
+    arn = string
+  })
+  default = null
 
   validation {
-    condition     = var.kms_key_arn == "" || can(regex("^arn:aws[a-z-]*:kms:[a-z0-9-]+:[0-9]{12}:key/[A-Za-z0-9-]+$", var.kms_key_arn))
-    error_message = "kms_key_arn must be a KMS key ARN (not an alias, key ID or wildcard), or empty."
+    condition     = var.kms_key == null || can(regex("^arn:aws[a-z-]*:kms:[a-z0-9-]+:[0-9]{12}:key/[A-Za-z0-9-]+$", var.kms_key.arn))
+    error_message = "kms_key.arn must be a KMS key ARN (not an alias, key ID or wildcard), or kms_key must be null."
   }
 }
 

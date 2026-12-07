@@ -150,7 +150,7 @@ terraform apply
 | `deletion_protection` | bool | `true` | Deletion protection on all four DynamoDB tables. `terraform destroy` cannot remove a protected table: set it to `false` and apply first (see [Tear Down](#tear-down)) |
 | `lambda_concurrency` | object | See below | Reserved concurrent executions per Lambda function |
 | `alert_sns_topic_arns` | map(list(string)) | `{}` | SNS topic ARNs by level (`critical`, `high`, `low`, `non-critical`), at most 5 per level and no topic twice in one level, all in the deployment's region. Problem events of a level go to its topics, and every CloudWatch alarm goes to the `critical` ones on `ALARM`; see [Paging by Criticality](../../reference/alerting/#paging-by-criticality) and [SNS Topics](#sns-topics). Replaces `sns_alarm_topic_arn` |
-| `kms_key_arn` | string | `""` | Customer managed KMS key for the DynamoDB tables and SQS queues. Empty = AWS managed keys for the tables, the stream-router DLQs and the event-sink DLQ, SQS-managed encryption for the alert queues. When set, the key policy must let EventBridge use the key; see [Encryption](#encryption) |
+| `kms_key` | object({ arn = string }) | `null` | Customer managed KMS key for the DynamoDB tables and SQS queues, as `{ arn = <key ARN> }`. A key created in the same apply works. Null = AWS managed keys for the tables, the stream-router DLQs and the event-sink DLQ, SQS-managed encryption for the alert queues. When set, the key policy must let EventBridge use the key; see [Encryption](#encryption) |
 
 #### Lambda Concurrency Defaults
 
@@ -173,9 +173,27 @@ A synchronous `lambda` job holds one orchestrator instance until its function re
 
 ## Encryption
 
-With `kms_key_arn` empty, the tables use the AWS managed DynamoDB key, the stream-router DLQs and the event-sink DLQ the AWS managed SQS key, and the alert queues SQS-managed encryption (SSE-SQS). The alert queues cannot use the AWS managed SQS key (`alias/aws/sqs`): EventBridge delivers to them as `events.amazonaws.com`, and that key's policy cannot be changed to allow it.
+With `kms_key` null, the tables use the AWS managed DynamoDB key, the stream-router DLQs and the event-sink DLQ the AWS managed SQS key, and the alert queues SQS-managed encryption (SSE-SQS). The alert queues cannot use the AWS managed SQS key (`alias/aws/sqs`): EventBridge delivers to them as `events.amazonaws.com`, and that key's policy cannot be changed to allow it.
 
-When you set `kms_key_arn`, every table and queue uses your key, and its key policy must let EventBridge use it, or alerts never reach the queue. The condition limits the grant to EventBridge rules in the account the module is deployed in, so `<account-id>` is that account, which need not be the one that owns the key; the alert queue's policy already accepts messages only from the module's two alert rules:
+Pass the key's ARN in an object. A key created in the same configuration works on the first apply, since the module checks whether `kms_key` is set rather than reading the ARN, which is not known until the key exists:
+
+```hcl
+resource "aws_kms_key" "interlock" {
+  enable_key_rotation = true
+  # policy = ... (with the EventBridge statement below)
+}
+
+module "interlock" {
+  source = "path/to/interlock/deploy/terraform"
+
+  kms_key = { arn = aws_kms_key.interlock.arn }
+  # ...
+}
+```
+
+The ARN must be a key ARN: an alias ARN, key ID or wildcard fails validation, at plan, or at apply when the ARN is only known then.
+
+When you set `kms_key`, every table and queue uses your key, and its key policy must let EventBridge use it, or alerts never reach the queue. The condition limits the grant to EventBridge rules in the account the module is deployed in, so `<account-id>` is that account, which need not be the one that owns the key; the alert queue's policy already accepts messages only from the module's two alert rules:
 
 ```json
 {
