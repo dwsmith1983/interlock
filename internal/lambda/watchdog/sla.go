@@ -74,8 +74,8 @@ func scheduleSLAAlerts(ctx context.Context, d *lambda.Deps) error {
 }
 
 // scheduleSLAForDate ensures the warning and breach schedules for one run
-// date, unless its warning is more than slaScheduleLead away, the run has
-// finished or its breach has passed.
+// date, unless its warning is more than slaScheduleLead away, the date has an
+// SLA verdict, its run has finished or its breach has passed.
 func scheduleSLAForDate(ctx context.Context, d *lambda.Deps, id string, cfg *types.PipelineConfig, date string, now time.Time) {
 	scheduleID := lambda.ResolveScheduleID(cfg)
 	calc, err := lambda.HandleSLACalculate(lambda.SLAMonitorInput{
@@ -107,7 +107,7 @@ func scheduleSLAForDate(ctx context.Context, d *lambda.Deps, id string, cfg *typ
 		d.Logger.Warn("trigger lookup failed in SLA scheduling", "pipelineId", id, "date", date, "error", err)
 		return
 	}
-	if finished, _ := lambda.RunFinished(ctx, d, tr, id, scheduleID, date); finished {
+	if over, _ := lambda.SLAAlertsOver(ctx, d, tr, id, scheduleID, date); over {
 		return
 	}
 
