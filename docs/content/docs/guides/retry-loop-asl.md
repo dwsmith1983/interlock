@@ -255,7 +255,7 @@ SLA alerts are scheduled outside the state machine: the watchdog creates the war
 ### How it works
 
 1. **CheckCancelSLA** skips the cleanup when the pipeline has no `sla` config.
-2. **CancelSLASchedules** deletes any unfired Scheduler entries and publishes `SLA_MET` if the run completed before the breach time, and `SLA_BREACH` once the breach time has passed.
+2. **CancelSLASchedules** deletes any unfired Scheduler entries and publishes `SLA_MET` if the run completed before the breach time, and `SLA_BREACH` once the breach time has passed. A date gets one verdict from this step, from the first run that yields one, recorded as `slaVerdict` on its trigger row: the cleanup of a later rerun (late data, drift or manual) publishes neither, even one that ends after the breach time. A first run that yields no verdict (it failed before the breach time) leaves its rerun to be judged.
 3. If CompleteTrigger itself fails after its retries, **CheckSLAForCompleteTriggerFailure** and **CancelSLAOnCompleteTriggerFailure** cancel the schedules before the execution ends in **CompleteTriggerFailed**. This path publishes no `SLA_MET` unless the trigger row was already `COMPLETED` (the failure came after the status write). While the row stays `RUNNING`, the watchdog schedules the warning and breach that are still ahead again, until it closes the stale row.
 
 ## Error Handling

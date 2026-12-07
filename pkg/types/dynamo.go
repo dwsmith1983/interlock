@@ -123,6 +123,10 @@ type ControlRecord struct {
 	// CompletedAt is when the run last completed (RFC3339 UTC), on TRIGGER# rows;
 	// meaningful only while status is COMPLETED.
 	CompletedAt string `dynamodbav:"completedAt,omitempty"`
+	// SLAVerdict is, on a TRIGGER# row, the verdict the SLA cancel step
+	// published for the date (SLA_MET or SLA_BREACH). The first one is kept,
+	// and a rerun of the date publishes none.
+	SLAVerdict string `dynamodbav:"slaVerdict,omitempty"`
 }
 
 // JobLogRecord represents a row in the job log table (append-only).

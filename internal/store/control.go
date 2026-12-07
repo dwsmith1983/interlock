@@ -818,6 +818,32 @@ func (s *Store) MarkTriggerCompleted(ctx context.Context, pipelineID, schedule, 
 	return nil
 }
 
+// RecordSLAVerdict sets slaVerdict on the date's trigger row to verdict,
+// unless the row already has one or is missing: a failed condition returns
+// nil, so the first verdict stays and no row is ever created.
+func (s *Store) RecordSLAVerdict(ctx context.Context, pipelineID, schedule, date, verdict string) error {
+	_, err := s.Client.UpdateItem(ctx, &dynamodb.UpdateItemInput{
+		TableName: &s.ControlTable,
+		Key: map[string]ddbtypes.AttributeValue{
+			"PK": &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK(pipelineID)},
+			"SK": &ddbtypes.AttributeValueMemberS{Value: types.TriggerSK(schedule, date)},
+		},
+		ConditionExpression: aws.String("attribute_exists(PK) AND attribute_not_exists(slaVerdict)"),
+		UpdateExpression:    aws.String("SET slaVerdict = :v"),
+		ExpressionAttributeValues: map[string]ddbtypes.AttributeValue{
+			":v": &ddbtypes.AttributeValueMemberS{Value: verdict},
+		},
+	})
+	if err != nil {
+		var ccfe *ddbtypes.ConditionalCheckFailedException
+		if errors.As(err, &ccfe) {
+			return nil
+		}
+		return fmt.Errorf("record SLA verdict %q/%s/%s: %w", pipelineID, schedule, date, err)
+	}
+	return nil
+}
+
 // FailTriggerUnlessCompleted sets the trigger row to FAILED_FINAL (removing
 // its staleAt, any ttl and live, creating it when absent) unless it is
 // COMPLETED. It returns false, and writes nothing, for a COMPLETED row.

@@ -1,7 +1,8 @@
 # Only the event-sink and the alert-dispatcher use the events table, so the
 # stream-router, orchestrator and watchdog roles get no access to it. The
 # watchdog never reads the rerun table either. The sla-monitor writes only the
-# problem rows its SLA_BREACH events open in the control table.
+# problem rows its SLA_BREACH events open and the SLA verdict on trigger rows,
+# both in the control table.
 
 mock_provider "aws" {
   source = "./tests/mocks"
@@ -98,8 +99,9 @@ run "events_table_only_for_the_roles_that_use_it" {
       ] == [
       { actions = toset(["dynamodb:GetItem", "dynamodb:Query"]), resources = toset([aws_dynamodb_table.control.arn, aws_dynamodb_table.joblog.arn]) },
       { actions = toset(["dynamodb:PutItem"]), resources = toset([aws_dynamodb_table.control.arn]) },
+      { actions = toset(["dynamodb:UpdateItem"]), resources = toset([aws_dynamodb_table.control.arn]) },
     ]
-    error_message = "The sla-monitor must read (GetItem, Query) the control and joblog tables and put items, its problem rows, in the control table only."
+    error_message = "The sla-monitor must read (GetItem, Query) the control and joblog tables, put its problem rows and update the SLA verdict on trigger rows in the control table only."
   }
 
   assert {

@@ -18,7 +18,8 @@ import (
 // outcome. SLA_MET is published only for a COMPLETED trigger row; SLA_BREACH
 // is published once the breach time has passed, for a row in any status or
 // one that could not be read. A date its deadline does not fit gets no verdict,
-// unless it has a relative SLA.
+// unless it has a relative SLA. A date gets one verdict: the first published
+// is recorded on its trigger row, and a rerun of the date publishes none.
 func handleSLACancel(ctx context.Context, d *lambda.Deps, input lambda.SLAMonitorInput) (lambda.SLAMonitorOutput, error) {
 	// Schedule names need only the execution date, so delete them first: a
 	// config read error below must not leave them to fire.
@@ -98,8 +99,10 @@ func handleSLACancel(ctx context.Context, d *lambda.Deps, input lambda.SLAMonito
 			"pipeline", input.PipelineID, "date", input.Date)
 		publish = false
 	}
+	var tr *types.ControlRecord
 	if publish && d.Store != nil {
-		tr, err := d.Store.GetTrigger(ctx, input.PipelineID, input.ScheduleID, input.Date)
+		var err error
+		tr, err = d.Store.GetTrigger(ctx, input.PipelineID, input.ScheduleID, input.Date)
 		if tr != nil {
 			detail["status"] = tr.Status
 		}
@@ -112,6 +115,11 @@ func handleSLACancel(ctx context.Context, d *lambda.Deps, input lambda.SLAMonito
 		case tr == nil:
 			d.Logger.InfoContext(ctx, "skipping SLA verdict, pipeline was never triggered",
 				"pipeline", input.PipelineID, "date", input.Date, "alertType", alertType)
+			publish = false
+		case tr.SLAVerdict != "":
+			// A date is judged by the first run that yields a verdict.
+			d.Logger.InfoContext(ctx, "skipping SLA verdict, the date already has one",
+				"pipeline", input.PipelineID, "date", input.Date, "slaVerdict", tr.SLAVerdict)
 			publish = false
 		case alertType == string(types.EventSLAMet) && tr.Status != types.TriggerStatusCompleted:
 			// A run that failed or never finished has not met its SLA.
@@ -127,6 +135,14 @@ func handleSLACancel(ctx context.Context, d *lambda.Deps, input lambda.SLAMonito
 		if err := lambda.PublishEvent(ctx, d, alertType, input.PipelineID, input.ScheduleID, input.Date,
 			fmt.Sprintf("pipeline %s: %s", input.PipelineID, alertType), detail); err != nil {
 			return lambda.SLAMonitorOutput{}, fmt.Errorf("publish SLA cancel verdict: %w", err)
+		}
+		// Not returned: a retry of the step would publish the verdict again,
+		// while a lost record costs a repeat only if a rerun follows.
+		if tr != nil {
+			if err := d.Store.RecordSLAVerdict(ctx, input.PipelineID, input.ScheduleID, input.Date, alertType); err != nil {
+				d.Logger.ErrorContext(ctx, "recording the SLA verdict failed, a rerun may publish another",
+					"pipeline", input.PipelineID, "date", input.Date, "alertType", alertType, "error", err)
+			}
 		}
 	}
 

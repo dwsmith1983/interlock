@@ -1,0 +1,99 @@
+//go:build e2e
+
+package e2e
+
+import (
+	"testing"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
+	ddbtypes "github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
+
+	"github.com/dwsmith1983/interlock/pkg/types"
+)
+
+// triggerVerdict is the slaVerdict on the pipeline's trigger row for date, ""
+// when the row or the attribute is missing.
+func triggerVerdict(t *testing.T, pipeline, date string) string {
+	t.Helper()
+	ctx, cancel := callCtx()
+	defer cancel()
+	sk := types.TriggerSK(streamSchedule, date)
+	out, err := ddb.GetItem(ctx, &dynamodb.GetItemInput{
+		TableName:      aws.String(controlTable),
+		ConsistentRead: aws.Bool(true),
+		Key: map[string]ddbtypes.AttributeValue{
+			"PK": &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK(pipeline)},
+			"SK": &ddbtypes.AttributeValueMemberS{Value: sk},
+		},
+	})
+	if err != nil {
+		t.Fatalf("get %s for %s: %v", sk, pipeline, err)
+	}
+	v, _ := out.Item["slaVerdict"].(*ddbtypes.AttributeValueMemberS)
+	if v == nil {
+		return ""
+	}
+	return v.Value
+}
+
+// A date is judged by its first run only. With the deadline at 08:00 and a 4h
+// watch window, run 1 completes near 06:00 and the cancel step publishes
+// SLA_MET. Late data at 07:30 starts run 2, which completes after the breach
+// at 08:30, and a manual RERUN_REQUEST then runs 3. Neither rerun's cancel
+// step publishes a verdict: SLA_MET stays the only one and is recorded on the
+// trigger row. Each execution is waited for, so its cancel step has run
+// before the counts are checked.
+func TestScenarioSLAVerdictFirstRun(t *testing.T) {
+	const id = "sla-first-run"
+	start, date := startDay(t)
+	at := func(hour, minute int) time.Time {
+		return time.Date(start.Year(), start.Month(), start.Day(), hour, minute, 0, 0, time.UTC)
+	}
+	cfg := scenarioConfig(id)
+	cfg.SLA = &types.SLAConfig{Deadline: slaDeadline, ExpectedDuration: slaExpected}
+	cfg.PostRun = &types.PostRunConfig{WatchWindow: "4h"}
+	putConfig(t, cfg)
+	jt, vp, jc := string(types.EventJobTriggered), string(types.EventValidationPassed), string(types.EventJobCompleted)
+	late, accepted, met := string(types.EventLateDataArrival), string(types.EventRerunAccepted), string(types.EventSLAMet)
+
+	writeReady(t, id, date)
+	run1 := waitLaunch(t, id, 1)
+	reportJob(t, id, date, run1, types.JobEventSuccess)
+	waitCompleted(t, id, date)
+	waitExecutionDone(t, run1)
+	waitEvents(t, id, date, map[string]int{jt: 2, vp: 1, jc: 1, met: 1})
+	assertDetails(t, id, met, slaDetail("cancel", types.TriggerStatusCompleted, at(8, 0)))
+
+	advanceTo(t, at(7, 30))
+	writeSensor(t, id, scenarioSensor, map[string]interface{}{"status": "ready", "date": date, "attempt": 2})
+	run2 := waitLaunch(t, id, 2)
+	waitEvents(t, id, date, map[string]int{jt: 3, vp: 2, jc: 1, met: 1, late: 1, accepted: 1})
+	advanceTo(t, at(8, 30))
+	reportJob(t, id, date, run2, types.JobEventSuccess)
+	waitCompleted(t, id, date)
+	waitExecutionDone(t, run2)
+	waitEvents(t, id, date, map[string]int{jt: 3, vp: 2, jc: 2, met: 1, late: 1, accepted: 1})
+
+	putItem(t, map[string]ddbtypes.AttributeValue{
+		"PK":          &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK(id)},
+		"SK":          &ddbtypes.AttributeValueMemberS{Value: types.RerunRequestSK(streamSchedule, date)},
+		"reason":      &ddbtypes.AttributeValueMemberS{Value: "manual"},
+		"requestedAt": &ddbtypes.AttributeValueMemberS{Value: mockNow(t).UTC().Format(time.RFC3339)},
+	})
+	run3 := waitLaunch(t, id, 3)
+	reportJob(t, id, date, run3, types.JobEventSuccess)
+	waitExecutionDone(t, run3)
+	waitCompleted(t, id, date)
+	waitEvents(t, id, date, map[string]int{jt: 4, vp: 3, jc: 3, met: 1, late: 1, accepted: 2})
+
+	waitAlerts(t, id, alert{id, date, jc}, alert{id, date, jc}, alert{id, date, jc},
+		alert{id, date, met}, alert{id, date, late}, alert{id, date, accepted}, alert{id, date, accepted})
+	waitEvents(t, id, date, map[string]int{jt: 4, vp: 3, jc: 3, met: 1, late: 1, accepted: 2})
+	assertLaunches(t, id, 3)
+	assertTriggerStatus(t, id, date, types.TriggerStatusCompleted)
+	if got := triggerVerdict(t, id, date); got != met {
+		t.Fatalf("%s slaVerdict for %s = %q, want %s", id, date, got, met)
+	}
+}

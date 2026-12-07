@@ -145,7 +145,7 @@ The Step Functions state machine has 31 states:
 
 3. **Job polling**: polls the triggered job for completion via `check-job` mode. A terminal event (success, fail, timeout) goes to CompleteTrigger. When it starts a retry, the execution ends and the retry's execution keeps the SLA schedules; otherwise the run goes on to SLA cleanup.
 
-4. **SLA cleanup**: cancels unfired SLA Scheduler entries and publishes `SLA_MET` if the run completed before the breach time, and `SLA_BREACH` once the breach time has passed.
+4. **SLA cleanup**: cancels unfired SLA Scheduler entries and publishes `SLA_MET` if the run completed before the breach time, and `SLA_BREACH` once the breach time has passed. A date gets one verdict from this step, from the first run that yields one, recorded as `slaVerdict` on its trigger row: the cleanup of a later rerun (late data, drift or manual) publishes neither, even one that ends after the breach time. A first run that yields no verdict (it failed before the breach time) leaves its rerun to be judged.
 
 ## Event System
 
