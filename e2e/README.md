@@ -166,16 +166,21 @@ code path first and assert the exact values it produces.
   rerun's window alerts it again. Not run: late data over the budget, the
   request-side check, and a spent budget on a date whose last run failed.
   Unit tests cover these.
-- Part of one SLA verdict per date. `TestScenarioSLAVerdictFirstRun` has a
-  first run meet its 08:00 deadline (`SLA_MET`), late data at 07:30 start a
-  rerun that completes at 08:30, after the breach, and a manual
-  `RERUN_REQUEST` run the date a third time: neither rerun's cancel step
-  publishes `SLA_MET` or `SLA_BREACH`, and the trigger row ends with
-  `slaVerdict` `SLA_MET`. Not run: the watchdog and Scheduler entries while
-  the rerun is `RUNNING`, a drift rerun, a relative SLA rerun, a first run
-  that failed before the breach (its rerun is judged), a failed verdict write
-  and the sla-monitor's `UpdateItem` permission. Unit tests cover these but
-  the permission, which `make tf-test` checks.
+- Part of one SLA verdict per date. `TestScenarioSLAVerdictFirstRun` gives
+  the date a `RUN#` row, so the 06:00 watchdog pass creates the warning and
+  breach entries. A first run meets its 08:00 deadline (`SLA_MET`) and its
+  cancel step deletes both. Late data at 07:30 starts a rerun; a watchdog
+  pass while it is `RUNNING` creates no entry for the date, and at 08:30
+  nothing is due to fire. The rerun completes after the breach, and a manual
+  `RERUN_REQUEST` runs the date a third time: no `SLA_WARNING` or
+  `SLA_BREACH` in the events or alerts, and the trigger row ends with
+  `slaVerdict` `SLA_MET`. Not run: a drift rerun, a relative SLA rerun, a
+  first run that failed before the breach (its rerun is judged), a failed
+  verdict write and the sla-monitor's `UpdateItem` permission. Unit tests
+  cover these but the permission, which `make tf-test` checks. With no entry
+  left for the date, the 08:30 check never invokes fire-alert, so its
+  suppression for a date with a verdict is covered only by
+  `TestSLAFireAlert_DateWithVerdict`.
 - Part of the dry-run SLA projection. `TestScenarioDryRunRelativeSLA`
   projects a relative SLA (`maxDuration` 2h) for a dry run whose rules pass
   on the first trigger write (`met`, the recorded first sensor arrival equal

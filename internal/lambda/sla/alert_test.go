@@ -299,3 +299,49 @@ func TestSLAFireAlert_ExcludedRunDate(t *testing.T) {
 		})
 	}
 }
+
+// TestSLAFireAlert_DateWithVerdict: a schedule that fires while a rerun holds
+// the row RUNNING publishes nothing once the date has an SLA verdict; without
+// one, the warning and breach still go out.
+func TestSLAFireAlert_DateWithVerdict(t *testing.T) {
+	const date = "2026-03-10"
+	met, breach := string(types.EventSLAMet), string(types.EventSLABreach)
+	tests := []struct {
+		name, verdict, alertType string
+		wantPublish              int
+	}{
+		{name: "MetWarning", verdict: met, alertType: "SLA_WARNING"},
+		{name: "MetBreach", verdict: met, alertType: "SLA_BREACH"},
+		{name: "BreachedBreach", verdict: breach, alertType: "SLA_BREACH"},
+		{name: "NoVerdictWarning", alertType: "SLA_WARNING", wantPublish: 1},
+		{name: "NoVerdictBreach", alertType: "SLA_BREACH", wantPublish: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fake, mem := storetest.NewMem()
+			row := map[string]ddbtypes.AttributeValue{
+				"PK":     &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK("p")},
+				"SK":     &ddbtypes.AttributeValueMemberS{Value: types.TriggerSK("stream", date)},
+				"status": &ddbtypes.AttributeValueMemberS{Value: types.TriggerStatusRunning},
+			}
+			if tt.verdict != "" {
+				row["slaVerdict"] = &ddbtypes.AttributeValueMemberS{Value: tt.verdict}
+			}
+			mem.Put("control", row)
+			d := testDeps(fake, time.Date(2026, 3, 11, 9, 30, 0, 0, time.UTC))
+			eb := &countingEventBridge{}
+			d.EventBridge, d.EventBusName = eb, "bus"
+
+			if _, err := sla.HandleSLAMonitor(context.Background(), d, lambda.SLAMonitorInput{
+				Mode: "fire-alert", PipelineID: "p", ScheduleID: "stream", Date: date,
+				AlertType: tt.alertType, BreachAt: "2026-03-11T10:00:00Z",
+			}); err != nil {
+				t.Fatalf("fire-alert: %v", err)
+			}
+
+			if eb.calls != tt.wantPublish {
+				t.Fatalf("published %d events, want %d", eb.calls, tt.wantPublish)
+			}
+		})
+	}
+}

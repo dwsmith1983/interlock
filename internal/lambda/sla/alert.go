@@ -11,7 +11,7 @@ import (
 )
 
 // handleSLAFireAlert publishes an SLA alert event to EventBridge, unless the
-// run date is calendar-excluded or the run has finished.
+// run date is calendar-excluded, has an SLA verdict or its run has finished.
 func handleSLAFireAlert(ctx context.Context, d *lambda.Deps, input lambda.SLAMonitorInput) (lambda.SLAMonitorOutput, error) {
 	output := func() (lambda.SLAMonitorOutput, error) {
 		return lambda.SLAMonitorOutput{AlertType: input.AlertType, FiredAt: d.Now().UTC().Format(time.RFC3339)}, nil
@@ -34,7 +34,7 @@ func handleSLAFireAlert(ctx context.Context, d *lambda.Deps, input lambda.SLAMon
 		if err != nil {
 			d.Logger.WarnContext(ctx, "trigger lookup failed in fire-alert, proceeding with alert",
 				"pipeline", input.PipelineID, "error", err)
-		} else if finished, reason := lambda.RunFinished(ctx, d, tr, input.PipelineID, input.ScheduleID, input.Date); finished {
+		} else if over, reason := lambda.SLAAlertsOver(ctx, d, tr, input.PipelineID, input.ScheduleID, input.Date); over {
 			d.Logger.InfoContext(ctx, "suppressing SLA alert", "reason", reason,
 				"pipeline", input.PipelineID, "date", input.Date, "alertType", input.AlertType)
 			return output()

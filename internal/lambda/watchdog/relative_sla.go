@@ -23,7 +23,8 @@ const relativeSLALookback = 24 * time.Hour
 // runKeysDaysBack to runKeysDaysAhead in UTC: once per date,
 // RELATIVE_SLA_WARNING between the warning and breach times and
 // RELATIVE_SLA_BREACH from the breach time until relativeSLALookback after it,
-// while the run has not finished. A calendar-excluded run date is skipped.
+// while the date has no SLA verdict and its run has not finished. A
+// calendar-excluded run date is skipped.
 func detectRelativeSLABreaches(ctx context.Context, d *lambda.Deps) error {
 	configs, err := d.ConfigCache.GetAll(ctx)
 	if err != nil {
@@ -116,9 +117,9 @@ func checkRelativeSLAForDate(ctx context.Context, d *lambda.Deps, id string, cfg
 		"sensorArrivalAt", arrivedAtStr, "breachAt", breachAt.UTC().Format(time.RFC3339))
 }
 
-// warnRelativeSLA publishes RELATIVE_SLA_WARNING once for a date whose run has
-// not finished. The marker follows a successful publish only, so a failed
-// publish is retried on the next pass.
+// warnRelativeSLA publishes RELATIVE_SLA_WARNING once for a date with no SLA
+// verdict whose run has not finished. The marker follows a successful publish
+// only, so a failed publish is retried on the next pass.
 func warnRelativeSLA(ctx context.Context, d *lambda.Deps, id string, cfg *types.PipelineConfig, scheduleID, checkDate, arrivedAtStr string, warningAt, breachAt time.Time) {
 	dedupKey := "relative-sla-warning-check#" + checkDate
 	if !relativeSLAAlertDue(ctx, d, id, scheduleID, checkDate, dedupKey) {
@@ -149,9 +150,9 @@ func warnRelativeSLA(ctx context.Context, d *lambda.Deps, id string, cfg *types.
 		"warningAt", alertDetail["warningAt"], "breachAt", breachStr)
 }
 
-// relativeSLAAlertDue reports whether a relative SLA alert is due: the run has
-// not finished and the alert's dedup marker is absent. A lookup failure skips
-// the alert for this pass.
+// relativeSLAAlertDue reports whether a relative SLA alert is due: the date
+// has no SLA verdict, its run has not finished and the alert's dedup marker is
+// absent. A lookup failure skips the alert for this pass.
 func relativeSLAAlertDue(ctx context.Context, d *lambda.Deps, id, scheduleID, checkDate, dedupKey string) bool {
 	tr, err := d.Store.GetTrigger(ctx, id, scheduleID, checkDate)
 	if err != nil {
@@ -159,7 +160,7 @@ func relativeSLAAlertDue(ctx context.Context, d *lambda.Deps, id, scheduleID, ch
 			"pipelineId", id, "date", checkDate, "error", err)
 		return false
 	}
-	if finished, _ := lambda.RunFinished(ctx, d, tr, id, scheduleID, checkDate); finished {
+	if over, _ := lambda.SLAAlertsOver(ctx, d, tr, id, scheduleID, checkDate); over {
 		return false
 	}
 	dedupData, err := d.Store.GetSensorData(ctx, id, dedupKey)

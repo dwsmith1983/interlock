@@ -577,3 +577,43 @@ func TestDetectRelativeSLABreaches_RetryKeepsBreach(t *testing.T) {
 		})
 	}
 }
+
+// putTriggerRow writes slaTestDate's trigger row with status and, when not
+// empty, an SLA verdict.
+func putTriggerRow(mem *storetest.Mem, status, verdict string) {
+	kv := []string{"PK", types.PipelinePK("p"), "SK", types.TriggerSK("stream", slaTestDate), "status", status}
+	if verdict != "" {
+		kv = append(kv, "slaVerdict", verdict)
+	}
+	mem.Put("control", sItem(kv...))
+}
+
+// TestScheduleSLAAlerts_DateWithVerdict: a rerun holding the row RUNNING
+// before the breach gets no schedules once the date has an SLA verdict.
+func TestScheduleSLAAlerts_DateWithVerdict(t *testing.T) {
+	for _, tt := range []struct {
+		verdict string
+		want    []string
+	}{
+		{verdict: string(types.EventSLAMet)},
+		{verdict: string(types.EventSLABreach)},
+		{want: []string{"warning", "breach"}},
+	} {
+		t.Run(cmp.Or(tt.verdict, "none"), func(t *testing.T) {
+			d, mem, rec := slaDeps(t, "", "")
+			putTriggerRow(mem, types.TriggerStatusRunning, tt.verdict)
+
+			if err := scheduleSLAAlerts(context.Background(), d); err != nil {
+				t.Fatalf("scheduleSLAAlerts: %v", err)
+			}
+
+			var want []string
+			for _, suffix := range tt.want {
+				want = append(want, lambda.SLAScheduleName("p", "stream", slaTestDate, suffix))
+			}
+			if !slices.Equal(rec.schedules, want) {
+				t.Fatalf("schedules created = %v, want %v", rec.schedules, want)
+			}
+		})
+	}
+}

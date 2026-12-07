@@ -38,13 +38,15 @@ func triggerVerdict(t *testing.T, pipeline, date string) string {
 	return v.Value
 }
 
-// A date is judged by its first run only. With the deadline at 08:00 and a 4h
-// watch window, run 1 completes near 06:00 and the cancel step publishes
-// SLA_MET. Late data at 07:30 starts run 2, which completes after the breach
-// at 08:30, and a manual RERUN_REQUEST then runs 3. Neither rerun's cancel
-// step publishes a verdict: SLA_MET stays the only one and is recorded on the
-// trigger row. Each execution is waited for, so its cancel step has run
-// before the counts are checked.
+// A date is judged by its first run only. With the deadline at 08:00, a RUN#
+// row and a 4h watch window, the 06:00 watchdog pass creates the warning and
+// breach schedules, run 1 completes near 06:00 and the cancel step deletes
+// them and publishes SLA_MET. Late data at 07:30 starts run 2; while it runs,
+// a watchdog pass creates no schedule for the date, and at 08:30 nothing is
+// due to fire. Run 2 completes after the breach, and a manual RERUN_REQUEST
+// then runs 3. Neither rerun publishes an SLA alert: SLA_MET stays the only
+// one and is recorded on the trigger row. Each execution is waited for, so
+// its cancel step has run before the counts are checked.
 func TestScenarioSLAVerdictFirstRun(t *testing.T) {
 	const id = "sla-first-run"
 	start, date := startDay(t)
@@ -55,9 +57,14 @@ func TestScenarioSLAVerdictFirstRun(t *testing.T) {
 	cfg.SLA = &types.SLAConfig{Deadline: slaDeadline, ExpectedDuration: slaExpected}
 	cfg.PostRun = &types.PostRunConfig{WatchWindow: "4h"}
 	putConfig(t, cfg)
+	putRunDate(t, id, date)
 	jt, vp, jc := string(types.EventJobTriggered), string(types.EventValidationPassed), string(types.EventJobCompleted)
 	late, accepted, met := string(types.EventLateDataArrival), string(types.EventRerunAccepted), string(types.EventSLAMet)
 
+	invokeWatchdog(t)
+	if _, n := dueSchedules(t, id, at(8, 0)); n != 2 {
+		t.Fatalf("%s schedules after the 06:00 watchdog = %d, want 2", id, n)
+	}
 	writeReady(t, id, date)
 	run1 := waitLaunch(t, id, 1)
 	reportJob(t, id, date, run1, types.JobEventSuccess)
@@ -65,12 +72,19 @@ func TestScenarioSLAVerdictFirstRun(t *testing.T) {
 	waitExecutionDone(t, run1)
 	waitEvents(t, id, date, map[string]int{jt: 2, vp: 1, jc: 1, met: 1})
 	assertDetails(t, id, met, slaDetail("cancel", types.TriggerStatusCompleted, at(8, 0)))
+	if _, n := dueSchedules(t, id, at(8, 0)); n != 0 {
+		t.Fatalf("%s schedules after run 1 = %d, want 0", id, n)
+	}
 
 	advanceTo(t, at(7, 30))
 	writeSensor(t, id, scenarioSensor, map[string]interface{}{"status": "ready", "date": date, "attempt": 2})
 	run2 := waitLaunch(t, id, 2)
 	waitEvents(t, id, date, map[string]int{jt: 3, vp: 2, jc: 1, met: 1, late: 1, accepted: 1})
-	advanceTo(t, at(8, 30))
+	invokeWatchdog(t)
+	if _, n := dueSchedules(t, id, at(8, 0)); n != 0 {
+		t.Fatalf("%s schedules after the 07:30 watchdog, run 2 RUNNING = %d, want 0", id, n)
+	}
+	assertNothingFires(t, id, at(8, 30))
 	reportJob(t, id, date, run2, types.JobEventSuccess)
 	waitCompleted(t, id, date)
 	waitExecutionDone(t, run2)

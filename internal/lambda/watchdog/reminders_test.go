@@ -24,6 +24,7 @@ import (
 type clearCase struct {
 	name, pipeline, date, eventType string
 	status, startedAt, completedAt  string // the trigger row; no status means none
+	verdict                         string // the trigger row's slaVerdict
 	raisedFor                       string // the problem row's completedAt
 	triggerDate                     string // the trigger row's date when not the problem's
 	wantDeleted                     bool
@@ -69,6 +70,7 @@ func clearCases() []clearCase {
 		{name: "infra failure, rerun completed", date: "2026-12-02", eventType: "INFRA_FAILURE", status: completed, wantDeleted: true},
 		{name: "sla breach, completed", date: "2026-11-12", eventType: "SLA_BREACH", status: completed, wantDeleted: true},
 		{name: "sla breach, running", date: "2026-11-13", eventType: "SLA_BREACH", status: running},
+		{name: "sla breach, rerun running on a date with a verdict", date: "2026-12-03", eventType: "SLA_BREACH", status: running, verdict: "SLA_BREACH"},
 		{name: "relative sla breach, failed final", date: "2026-11-14", eventType: "RELATIVE_SLA_BREACH", status: failed, wantDeleted: true},
 		{name: "manual rerun, new completion", date: "2026-11-15", eventType: rerun, status: completed, completedAt: "2026-11-30T09:00:00Z", raisedFor: done, wantDeleted: true},
 		{name: "manual rerun, rerun running", date: "2026-11-16", eventType: rerun, status: running, completedAt: done, raisedFor: done, wantDeleted: true},
@@ -256,6 +258,9 @@ func seedClearCase(ctx context.Context, t *testing.T, s *store.Store, c clearCas
 	if c.startedAt != "" {
 		at, _ := time.Parse(time.RFC3339, c.startedAt)
 		must(t, s.MarkTriggerStarted(ctx, id, "cron", trDate, at))
+	}
+	if c.verdict != "" {
+		must(t, s.RecordSLAVerdict(ctx, id, "cron", trDate, c.verdict))
 	}
 	must(t, s.OpenProblem(ctx, store.Problem{PipelineID: id, Schedule: "cron", Date: c.date, Type: c.eventType, CompletedAt: c.raisedFor}))
 }

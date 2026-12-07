@@ -37,6 +37,7 @@ func TestRelativeSLA(t *testing.T) {
 		name        string
 		expected    string // sla.expectedDuration
 		trigger     string
+		verdict     string // the trigger row's slaVerdict
 		jobRow      string // event of a job row for slaTestDate
 		noArrival   bool
 		dryRunRow   bool   // a dry-run-first-sensor-arrival row at 10:00, as a dry run before the switch to live leaves
@@ -66,6 +67,10 @@ func TestRelativeSLA(t *testing.T) {
 		{name: "finished run", expected: "30m", trigger: types.TriggerStatusCompleted, now: at(11, 30, 0)},
 		{name: "rerun of an exhausted date", expected: "30m", trigger: types.TriggerStatusRunning, jobRow: types.JobEventInfraTriggerExhausted,
 			now: at(12, 0, 0), wantEvents: []string{string(types.EventRelativeSLABreach)}, wantMarkers: []string{breachKey}},
+		{name: "rerun of a date with a verdict, past the warning", expected: "30m", trigger: types.TriggerStatusRunning,
+			verdict: string(types.EventSLAMet), now: at(11, 30, 0)},
+		{name: "rerun of a date with a verdict, past the breach", expected: "30m", trigger: types.TriggerStatusRunning,
+			verdict: string(types.EventSLAMet), now: at(12, 0, 0)},
 		{name: "warning publish fails", expected: "30m", failPublish: true, now: at(11, 30, 0)},
 		{name: "breach publish fails", expected: "30m", markers: []string{warnKey}, failPublish: true, now: at(12, 0, 0),
 			wantMarkers: []string{warnKey}},
@@ -90,6 +95,9 @@ func TestRelativeSLA(t *testing.T) {
 					c.Schedule.Exclude = &types.ExclusionConfig{Dates: []string{slaTestDate}}
 				}
 			})
+			if tt.verdict != "" {
+				putTriggerRow(mem, tt.trigger, tt.verdict)
+			}
 			now := tt.now
 			d.NowFunc = func() time.Time { return now }
 			ctx := context.Background()

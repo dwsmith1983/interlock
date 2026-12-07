@@ -47,6 +47,17 @@ func RunFinished(ctx context.Context, d *Deps, tr *types.ControlRecord, pipeline
 	return false, ""
 }
 
+// SLAAlertsOver reports whether a date's scheduled and relative SLA alerts
+// should stop, and if so why: once the date has an SLA verdict, which a date
+// keeps through its reruns, so a rerun holding the row RUNNING gets none;
+// otherwise once the run has finished (RunFinished).
+func SLAAlertsOver(ctx context.Context, d *Deps, tr *types.ControlRecord, pipelineID, scheduleID, date string) (over bool, reason string) {
+	if tr != nil && tr.SLAVerdict != "" {
+		return true, "date already has an SLA verdict"
+	}
+	return RunFinished(ctx, d, tr, pipelineID, scheduleID, date)
+}
+
 // EvaluationReleased reports whether the date's newest outcome row is
 // evaluation-released: its evaluation ran out before the cutoff and the
 // trigger lock was released, so a new start is a restart. A failed lookup
