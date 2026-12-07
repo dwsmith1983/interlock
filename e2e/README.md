@@ -201,8 +201,16 @@ code path first and assert the exact values it produces.
 - Part of Slack delivery. `TestScenarioSlackThreads` checks one post per alert
   with its text, token and channel, a date's second alert replying in its
   thread, and dateless `CONFIG_INVALID` alerts sharing a thread of their own,
-  replies shown in the channel. Not run: real Slack, a token from Secrets
-  Manager, refused posts and their retries, the alert DLQ, a channel change.
+  replies shown in the channel. `TestScenarioSlackRateLimited` has the mock
+  refuse one post with 429 `ratelimited` and `Retry-After: 10`: the alert is
+  posted once on a later try, at least about 10 s after the refusal.
+  `TestScenarioSlackDLQ` has it refuse every post (500 and `invalid_auth` in
+  turn): the alert reaches `local-interlock-alert-dlq` after 10 tries, none
+  posted, and no thread row is saved. The e2e deploy caps the wait between
+  tries at 2 s (`E2E_ALERT_RETRY_MAX_SECONDS`, read only by an e2e build), so
+  the real waits of 60 s doubling to 15 minutes, their jitter and the
+  `Retry-After` limit of an hour are left to unit tests. Not run: real Slack,
+  a token from Secrets Manager, IAM, KMS, a channel change.
 - Part of the event-sink's failure destination. `TestScenarioEventSinkFailure`
   puts an event on the bus whose `timestamp` is not a time, which the sink
   cannot decode: after Lambda's three tries it reaches

@@ -10,6 +10,7 @@ import (
 )
 
 func TestRetryDelaySeconds(t *testing.T) {
+	t.Setenv("E2E_ALERT_RETRY_MAX_SECONDS", "2") // read only by an e2e build
 	tests := []struct {
 		receiveCount int
 		retryAfter   int

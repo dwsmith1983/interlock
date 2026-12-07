@@ -47,7 +47,8 @@ make -f deploy/localstack/Makefile localstack-down
 | EventBridge bus | `local-interlock-events` |
 | EventBridge rule | `local-interlock-events-to-sink` → event-sink Lambda |
 | EventBridge rule | `local-interlock-events-to-alerts` → SQS alerts queue |
-| SQS | `local-interlock-alerts`, `local-interlock-event-sink-dlq`, `local-interlock-alerts-capture` (e2e) |
+| SQS | `local-interlock-alerts`, `local-interlock-alert-dlq`, `local-interlock-event-sink-dlq`, `local-interlock-alerts-capture` (e2e) |
+| SQS redrive | `local-interlock-alerts` → `local-interlock-alert-dlq` after 10 receives |
 | Lambda failure destination | event-sink → `local-interlock-event-sink-dlq` (an event that failed every try) |
 | Step Functions | `local-interlock-pipeline` (from `deploy/statemachine.asl.json`) |
 | Event source maps | control stream → stream-router, joblog stream → stream-router, SQS → alert-dispatcher |
@@ -69,9 +70,9 @@ containers on `interlock-net`, where `localstack` is its network alias.
   `SLA_MET` or `SLA_BREACH` published when a run ends still does.
 - **CloudWatch alarms** and alarm-driven EventBridge rules.
 - **KMS-encrypted SQS** — the LocalStack stubbed KMS is not representative.
-- **Reserved concurrency, the alert and stream DLQs, secrets**: not meaningful
-  for local smoke. The event-sink DLQ and its failure destination are deployed,
-  as in Terraform.
+- **Reserved concurrency, the stream DLQs, secrets**: not meaningful for local
+  smoke. The alert DLQ with its redrive, and the event-sink DLQ with its
+  failure destination, are deployed as in Terraform.
 - **Pipeline configs and the mapping file**: `deploy.py` loads neither, so the
   Terraform plan-time checks do not run here. Write the mapping row by hand
   (unchecked) when a config names a calendar:
@@ -92,7 +93,10 @@ expects Lambdas built with `EXTRA_TAGS=e2e bash deploy/localstack/build.sh`
   only shorten the wait before a job-failure retry) on every Lambda;
 - skips the watchdog schedule rule, since the harness invokes the watchdog;
 - gives the alert-dispatcher a dummy token, a channel and `E2E_SLACK_URL`
-  (`$E2E_MOCK_URL/slack/api`), so its e2e build posts to the mock, and adds
+  (`$E2E_MOCK_URL/slack/api`), so its e2e build posts to the mock, and
+  `E2E_ALERT_RETRY_MAX_SECONDS=2`, so its e2e build waits at most 2 seconds
+  between tries of a refused post (Slack's `Retry-After` still sets the least
+  wait) instead of 60 seconds doubling to 15 minutes, and adds
   `local-interlock-alerts-capture` as a second alert rule target;
 - routes problem events to SNS as Terraform's `alert_sns_topic_arns` rules
   do, for the levels `critical` and `high`: topics

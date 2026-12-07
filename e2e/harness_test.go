@@ -52,6 +52,7 @@ const (
 	schedulesTable  = prefix + "-schedules"
 	alertQueue      = prefix + "-alerts-capture" // the alert rule's second target; the dispatcher consumes the alert queue
 	sinkDLQ         = prefix + "-event-sink-dlq"
+	alertDLQ        = prefix + "-alert-dlq"
 	eventBus        = prefix + "-events"
 	snsQueuePrefix  = prefix + "-sns-capture-" // + level, a queue per topic
 	watchdogFn      = prefix + "-watchdog"

@@ -16,8 +16,9 @@ Skipped relative to production (Pro-only or not useful locally):
 time from the mock server (E2E_MOCK_URL), schedules land in the schedules
 table instead of EventBridge Scheduler, and the watchdog rule is left out
 because the e2e harness invokes the watchdog itself. The alert-dispatcher gets
-a dummy Slack token and posts to the mock's Slack API, and the alert rule also
-sends to a capture queue the harness reads. It also routes critical and high
+a dummy Slack token, posts to the mock's Slack API and waits at most
+E2E_ALERT_RETRY_MAX_SECONDS between tries of a refused post, and the alert
+rule also sends to a capture queue the harness reads. It also routes critical and high
 problem events to SNS topics, as Terraform does, each topic delivering to a
 capture queue of its level that the harness reads.
 
@@ -96,21 +97,26 @@ TABLE_SCHEDULES = f"{PREFIX}-schedules"
 E2E_MOCK_URL = os.environ.get("E2E_MOCK_URL", "http://mock:8080")
 E2E_JOB_CHECK_INTERVAL_SECONDS = "5"
 E2E_RETRY_DELAY_MAX_SECONDS = "5"
+# The longest wait between tries of a refused Slack post in an e2e build of the
+# alert-dispatcher, instead of 60 s doubling to 900 s.
+E2E_ALERT_RETRY_MAX_SECONDS = "2"
 
 # EventBridge
 EVENT_BUS_NAME = f"{PREFIX}-events"
 RULE_ALL_EVENTS = f"{PREFIX}-events-to-sink"
 RULE_ALERT_EVENTS = f"{PREFIX}-events-to-alerts"
 
-# SQS
+# SQS, as alert_dlq and alert in deploy/terraform/alerting.tf and
+# event_sink_dlq in lambda.tf
+DLQ_ATTRIBUTES = {"MessageRetentionPeriod": "1209600"}
+ALERT_DLQ_NAME = f"{PREFIX}-alert-dlq"
+ALERT_DLQ_MAX_RECEIVES = 10
 ALERT_QUEUE_NAME = f"{PREFIX}-alerts"
 ALERT_QUEUE_ATTRIBUTES = {
     "MessageRetentionPeriod": "86400",
     "VisibilityTimeout": "180",
 }
-# As event_sink_dlq in deploy/terraform/lambda.tf
 EVENT_SINK_DLQ_NAME = f"{PREFIX}-event-sink-dlq"
-EVENT_SINK_DLQ_ATTRIBUTES = {"MessageRetentionPeriod": "1209600"}
 # e2e only: a second target of the alert rule, since the dispatcher consumes
 # the alert queue
 ALERT_CAPTURE_QUEUE_NAME = f"{PREFIX}-alerts-capture"
@@ -440,14 +446,17 @@ def ensure_queue(name: str, attributes: dict[str, str]) -> tuple[str, str]:
 
 
 def ensure_alert_queue() -> tuple[str, str]:
-    """Create the alert SQS queue. Returns (queue_url, queue_arn)."""
-    return ensure_queue(ALERT_QUEUE_NAME, ALERT_QUEUE_ATTRIBUTES)
+    """Create the alert DLQ, then the alert SQS queue that moves a message
+    there after ALERT_DLQ_MAX_RECEIVES receives. Returns (queue_url, queue_arn)."""
+    _, dlq_arn = ensure_queue(ALERT_DLQ_NAME, DLQ_ATTRIBUTES)
+    redrive = {"deadLetterTargetArn": dlq_arn, "maxReceiveCount": ALERT_DLQ_MAX_RECEIVES}
+    return ensure_queue(ALERT_QUEUE_NAME, {**ALERT_QUEUE_ATTRIBUTES, "RedrivePolicy": json.dumps(redrive)})
 
 
 def ensure_event_sink_failure_destination() -> None:
     """Send an event the event-sink failed on every try (Lambda's default 2
     retries) to its DLQ, as Terraform's event invoke config does."""
-    _, dlq_arn = ensure_queue(EVENT_SINK_DLQ_NAME, EVENT_SINK_DLQ_ATTRIBUTES)
+    _, dlq_arn = ensure_queue(EVENT_SINK_DLQ_NAME, DLQ_ATTRIBUTES)
     _client("lambda").put_function_event_invoke_config(
         FunctionName=f"{PREFIX}-event-sink",
         DestinationConfig={"OnFailure": {"Destination": dlq_arn}},
@@ -456,7 +465,7 @@ def ensure_event_sink_failure_destination() -> None:
 
 
 def delete_queues() -> None:
-    for name in (ALERT_QUEUE_NAME, ALERT_CAPTURE_QUEUE_NAME, EVENT_SINK_DLQ_NAME):
+    for name in (ALERT_QUEUE_NAME, ALERT_DLQ_NAME, ALERT_CAPTURE_QUEUE_NAME, EVENT_SINK_DLQ_NAME):
         _delete_queue(name)
 
 
@@ -733,6 +742,7 @@ def _lambda_env(
         base["SLACK_SECRET_ARN"] = ""
         if e2e:
             base["E2E_SLACK_URL"] = f"{E2E_MOCK_URL}/slack/api"
+            base["E2E_ALERT_RETRY_MAX_SECONDS"] = E2E_ALERT_RETRY_MAX_SECONDS
 
     if e2e:
         base["E2E_CLOCK_URL"] = f"{E2E_MOCK_URL}/clock"

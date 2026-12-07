@@ -72,8 +72,11 @@ class LambdaEnvTest(unittest.TestCase):
         env = deploy._lambda_env("alert-dispatcher", SFN_ARN, e2e=True)
         self.assertEqual([env[k] for k in ("SLACK_BOT_TOKEN", "SLACK_CHANNEL_ID", "SLACK_SECRET_ARN", "E2E_SLACK_URL")],
                          ["xoxb-e2e-dummy", "C0E2EALERTS", "", f"{deploy.E2E_MOCK_URL}/slack/api"])
+        # An e2e dispatcher waits at most 2 s between tries of a refused post.
+        self.assertEqual(env["E2E_ALERT_RETRY_MAX_SECONDS"], "2")
         for handler in (h for h in deploy.LAMBDA_HANDLERS if h != "alert-dispatcher"):
-            self.assertEqual([k for k in deploy._lambda_env(handler, SFN_ARN, e2e=True) if "SLACK" in k], [], handler)
+            env = deploy._lambda_env(handler, SFN_ARN, e2e=True)
+            self.assertEqual([k for k in env if "SLACK" in k or k.startswith("E2E_ALERT")], [], handler)
 
     def test_lambda_env_e2e_scheduler_env(self) -> None:
         for handler in ("watchdog", "sla-monitor"):
@@ -237,29 +240,33 @@ class TableSpecTest(unittest.TestCase):
 
 
 class AlertQueueTest(unittest.TestCase):
-    def _ensure(self, client: mock.MagicMock) -> None:
-        with mock.patch.object(deploy, "_client", return_value=client), \
-                contextlib.redirect_stdout(io.StringIO()):
-            deploy.ensure_alert_queue()
-        client.set_queue_attributes.assert_called_once()
-        kwargs = client.set_queue_attributes.call_args.kwargs
-        self.assertEqual(kwargs["QueueUrl"], "queue-url")
-        self.assertEqual(kwargs["Attributes"]["VisibilityTimeout"], "180")
-
-    def test_new_alert_queue_visibility(self) -> None:
-        client = mock.MagicMock()
-        client.create_queue.return_value = {"QueueUrl": "queue-url"}
-        self._ensure(client)
-        attributes = client.create_queue.call_args.kwargs["Attributes"]
-        self.assertEqual(attributes["VisibilityTimeout"], "180")
-
-    def test_existing_alert_queue_visibility(self) -> None:
-        client = mock.MagicMock()
-        client.create_queue.side_effect = ClientError(
-            {"Error": {"Code": "QueueAlreadyExists"}}, "CreateQueue"
-        )
-        client.get_queue_url.return_value = {"QueueUrl": "queue-url"}
-        self._ensure(client)
+    def test_alert_queue_redrives_to_its_dlq(self) -> None:
+        # As alerting.tf: the DLQ keeps 14 days; the queue keeps 1 day, hides
+        # a message for 180 s and moves it to the DLQ after 10 receives. An
+        # existing queue gets the same attributes.
+        dlq, queue = deploy.ALERT_DLQ_NAME, deploy.ALERT_QUEUE_NAME
+        for exists in (False, True):
+            with self.subTest(exists=exists):
+                client = mock.MagicMock()
+                if exists:
+                    client.create_queue.side_effect = ClientError({"Error": {"Code": "QueueAlreadyExists"}}, "CreateQueue")
+                else:
+                    client.create_queue.side_effect = lambda QueueName, Attributes: {"QueueUrl": f"url:{QueueName}"}
+                client.get_queue_url.side_effect = lambda QueueName: {"QueueUrl": f"url:{QueueName}"}
+                client.get_queue_attributes.side_effect = lambda QueueUrl, AttributeNames: {
+                    "Attributes": {"QueueArn": f"arn:{QueueUrl.removeprefix('url:')}"}}
+                with mock.patch.object(deploy, "_client", return_value=client), \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(deploy.ensure_alert_queue(), (f"url:{queue}", f"arn:{queue}"))
+                self.assertEqual(dlq, f"{deploy.PREFIX}-alert-dlq")
+                want = [(dlq, {"MessageRetentionPeriod": "1209600"}), (queue, {
+                    "MessageRetentionPeriod": "86400", "VisibilityTimeout": "180",
+                    "RedrivePolicy": json.dumps({"deadLetterTargetArn": f"arn:{dlq}", "maxReceiveCount": 10}),
+                })]
+                self.assertEqual(client.set_queue_attributes.call_args_list,
+                                 [mock.call(QueueUrl=f"url:{name}", Attributes=attrs) for name, attrs in want])
+                if not exists:  # the DLQ created first, each with the attributes then set
+                    self.assertEqual(client.create_queue.call_args_list, [mock.call(QueueName=n, Attributes=a) for n, a in want])
 
     def test_queue_without_attributes(self) -> None:
         # Real SQS refuses set_queue_attributes with an empty map.
@@ -314,7 +321,7 @@ class EventSinkFailureDestinationTest(unittest.TestCase):
             deploy.ensure_event_sink_failure_destination()
         client.create_queue.assert_called_once_with(QueueName=self.DLQ, Attributes={"MessageRetentionPeriod": "1209600"})
         client.set_queue_attributes.assert_called_once_with(
-            QueueUrl=f"url:{self.DLQ}", Attributes=deploy.EVENT_SINK_DLQ_ATTRIBUTES
+            QueueUrl=f"url:{self.DLQ}", Attributes=deploy.DLQ_ATTRIBUTES
         )
         client.put_function_event_invoke_config.assert_called_once_with(
             FunctionName=f"{deploy.PREFIX}-event-sink",
@@ -327,7 +334,8 @@ class EventSinkFailureDestinationTest(unittest.TestCase):
                 contextlib.redirect_stdout(io.StringIO()):
             deploy.delete_queues()
         self.assertEqual(client.delete_queue.call_args_list, [
-            mock.call(QueueUrl=f"url:{name}") for name in (deploy.ALERT_QUEUE_NAME, deploy.ALERT_CAPTURE_QUEUE_NAME, self.DLQ)
+            mock.call(QueueUrl=f"url:{name}")
+            for name in (deploy.ALERT_QUEUE_NAME, deploy.ALERT_DLQ_NAME, deploy.ALERT_CAPTURE_QUEUE_NAME, self.DLQ)
         ])
 
 
