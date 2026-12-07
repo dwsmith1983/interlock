@@ -15,7 +15,8 @@ const (
 
 // retryDelaySeconds is how long a message that was received receiveCount times
 // is hidden before its next try: baseDelaySeconds doubling per try up to
-// maxDelaySeconds, or retryAfter up to maxRetryAfterSeconds if that is longer.
+// maxDelaySeconds (retryDelayCapSeconds), or retryAfter up to
+// maxRetryAfterSeconds if that is longer.
 // A jitter in [0, 1) then adds up to half of the doubling wait, so that messages
 // that failed together do not come back together.
 func retryDelaySeconds(receiveCount, retryAfter int, jitter float64) int32 {
@@ -23,7 +24,7 @@ func retryDelaySeconds(receiveCount, retryAfter int, jitter float64) int32 {
 	for n := 1; n < receiveCount && ladder < maxDelaySeconds; n++ {
 		ladder *= 2
 	}
-	ladder = min(ladder, maxDelaySeconds)
+	ladder = min(ladder, retryDelayCapSeconds())
 	wait := max(ladder, min(retryAfter, maxRetryAfterSeconds))
 	return int32(wait + int(float64(ladder)*jitter/2))
 }

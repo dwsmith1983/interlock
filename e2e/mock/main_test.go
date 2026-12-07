@@ -258,11 +258,75 @@ func TestSlackPostMessageRecords(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &calls); err != nil || len(calls) != 2 {
 		t.Fatalf("calls = %d %q (%v), want 2", rec.Code, rec.Body.String(), err)
 	}
-	want := slackCall{Channel: "C1", Text: "p1 alert", ThreadTS: "1700000000.000001", Token: "xoxb-test", TS: "1700000000.000002"}
+	want := slackCall{Channel: "C1", Text: "p1 alert", ThreadTS: "1700000000.000001", Token: "xoxb-test",
+		Status: http.StatusOK, TS: "1700000000.000002", At: time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)}
 	if calls[1] != want || calls[0].ThreadTS != "" || calls[0].TS != "1700000000.000001" {
 		t.Errorf("calls = %+v, want second %+v", calls, want)
 	}
 	if rec := do(h, http.MethodPost, "/slack/api/chat.postMessage", `{"channel"`); rec.Code != http.StatusBadRequest {
 		t.Errorf("bad JSON post = %d, want 400", rec.Code)
 	}
+}
+
+// A script refuses the next posts whose text contains its match, in order,
+// then they succeed again; every post is recorded with its answer and arrival.
+func TestSlackPostMessageScriptAndRecord(t *testing.T) {
+	h, fc := newTestServer()
+	script := `{"match":"p1","replies":[{"status":429,"error":"ratelimited","retryAfter":3},{"status":500},{"error":"invalid_auth"}]}`
+	if rec := do(h, http.MethodPost, "/slack/script", script); rec.Code != http.StatusNoContent {
+		t.Fatalf("script = %d %q", rec.Code, rec.Body.String())
+	}
+	for _, bad := range []string{`{"match":"","replies":[{}]}`, `{"match":"p1","replies":[{"status":99}]}`,
+		`{"match":"p1","replies":[{"error":"x","retryAfter":-1}]}`, `{"match":"p1","replies":[]}`, `{"match":"p1"`,
+		`{"match":"p1","replies":[{"status":500},{}]}`, `{"match":"p1","replies":[{"status":200,"retryAfter":3}]}`} {
+		if rec := do(h, http.MethodPost, "/slack/script", bad); rec.Code != http.StatusBadRequest {
+			t.Errorf("script %s = %d, want 400", bad, rec.Code)
+		}
+	}
+	type answer struct {
+		code       int
+		body       string
+		retryAfter string
+	}
+	posts := []struct {
+		text, thread string
+		want         answer
+	}{
+		{"p2 alert", "", answer{200, `{"channel":"C1","ok":true,"ts":"1700000000.000001"}`, ""}},
+		{"p1 alert", "", answer{429, `{"error":"ratelimited","ok":false}`, "3"}},
+		{"p1 alert", "", answer{500, "Internal Server Error", ""}},
+		{"p1 alert", "", answer{200, `{"error":"invalid_auth","ok":false}`, ""}},
+		{"p1 alert", "1700000000.000001", answer{200, `{"channel":"C1","ok":true,"ts":"1700000000.000002"}`, ""}},
+	}
+	for i, p := range posts {
+		fc.tick(time.Second)
+		rec := postSlack(h, p.text, p.thread)
+		got := answer{rec.Code, strings.TrimSpace(rec.Body.String()), rec.Header().Get("Retry-After")}
+		if got != p.want {
+			t.Errorf("post %d = %+v, want %+v", i, got, p.want)
+		}
+	}
+	var calls []slackCall
+	rec := do(h, http.MethodGet, "/slack/calls", "")
+	if err := json.Unmarshal(rec.Body.Bytes(), &calls); err != nil || len(calls) != len(posts) {
+		t.Fatalf("calls = %d %q (%v), want %d", rec.Code, rec.Body.String(), err, len(posts))
+	}
+	t0 := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+	refused := slackCall{Channel: "C1", Text: "p1 alert", Token: "xoxb-test"}
+	want := []slackCall{
+		{Channel: "C1", Text: "p2 alert", Token: "xoxb-test", Status: 200, TS: "1700000000.000001", At: t0.Add(time.Second)},
+		withAnswer(refused, 429, "ratelimited", t0.Add(2*time.Second)),
+		withAnswer(refused, 500, "", t0.Add(3*time.Second)),
+		withAnswer(refused, 200, "invalid_auth", t0.Add(4*time.Second)),
+		{Channel: "C1", Text: "p1 alert", ThreadTS: "1700000000.000001", Token: "xoxb-test", Status: 200,
+			TS: "1700000000.000002", At: t0.Add(5 * time.Second)},
+	}
+	if !reflect.DeepEqual(calls, want) {
+		t.Errorf("calls = %+v, want %+v", calls, want)
+	}
+}
+
+func withAnswer(c slackCall, status int, slackError string, at time.Time) slackCall {
+	c.Status, c.Error, c.At = status, slackError, at
+	return c
 }

@@ -25,12 +25,15 @@ const (
 
 // slackCall is one chat.postMessage the mock received (e2e/mock/slack.go).
 type slackCall struct {
-	Channel        string `json:"channel"`
-	Text           string `json:"text"`
-	ThreadTS       string `json:"threadTs"`
-	ReplyBroadcast bool   `json:"replyBroadcast"`
-	Token          string `json:"token"`
-	TS             string `json:"ts"`
+	Channel        string    `json:"channel"`
+	Text           string    `json:"text"`
+	ThreadTS       string    `json:"threadTs"`
+	ReplyBroadcast bool      `json:"replyBroadcast"`
+	Token          string    `json:"token"`
+	Status         int       `json:"status"`
+	Error          string    `json:"error"` // Slack's ok:false error, or ""
+	TS             string    `json:"ts"`    // "" when refused
+	At             time.Time `json:"at"`    // the mock's real time
 }
 
 // slackCalls returns the posts whose text names pipeline, oldest first.
@@ -48,10 +51,24 @@ func slackCalls(t *testing.T, pipeline string) []slackCall {
 	return mine
 }
 
-// postAlert puts the event on the bus as a Lambda would, waits for the mock's
-// nth post for its pipeline, reads once more to fail on a late duplicate, and
-// returns it.
+// postAlert puts the event on the bus, waits for the mock's nth post for its
+// pipeline, reads once more to fail on a late duplicate, and returns it.
 func postAlert(t *testing.T, detailType types.EventDetailType, ev types.InterlockEvent, n int) slackCall {
+	t.Helper()
+	putAlertEvent(t, detailType, ev)
+	var calls []slackCall
+	waitFor(t, deliverTimeout, string(detailType)+" on Slack", func() bool {
+		calls = slackCalls(t, ev.PipelineID)
+		return len(calls) >= n
+	})
+	if calls = slackCalls(t, ev.PipelineID); len(calls) != n {
+		t.Fatalf("Slack posts for %s = %+v, want %d", ev.PipelineID, calls, n)
+	}
+	return calls[n-1]
+}
+
+// putAlertEvent puts the event on the bus as a Lambda would.
+func putAlertEvent(t *testing.T, detailType types.EventDetailType, ev types.InterlockEvent) {
 	t.Helper()
 	detail, err := json.Marshal(ev)
 	if err != nil {
@@ -69,15 +86,6 @@ func postAlert(t *testing.T, detailType types.EventDetailType, ev types.Interloc
 	if e := out.Entries[0]; out.FailedEntryCount != 0 {
 		t.Fatalf("put %s: rejected: %s: %s", detailType, aws.ToString(e.ErrorCode), aws.ToString(e.ErrorMessage))
 	}
-	var calls []slackCall
-	waitFor(t, deliverTimeout, string(detailType)+" on Slack", func() bool {
-		calls = slackCalls(t, ev.PipelineID)
-		return len(calls) >= n
-	})
-	if calls = slackCalls(t, ev.PipelineID); len(calls) != n {
-		t.Fatalf("Slack posts for %s = %+v, want %d", ev.PipelineID, calls, n)
-	}
-	return calls[n-1]
 }
 
 // assertPost checks that got is the post of the event: its text, in the
@@ -85,7 +93,7 @@ func postAlert(t *testing.T, detailType types.EventDetailType, ev types.Interloc
 func assertPost(t *testing.T, got slackCall, detailType types.EventDetailType, ev types.InterlockEvent, thread string, broadcast bool) {
 	t.Helper()
 	want := slackCall{Channel: slackChannel, Text: dispatcher.FormatAlertText(string(detailType), ev), ThreadTS: thread,
-		ReplyBroadcast: broadcast, Token: slackToken, TS: got.TS}
+		ReplyBroadcast: broadcast, Token: slackToken, Status: http.StatusOK, TS: got.TS, At: got.At}
 	if got != want || got.TS == "" {
 		t.Errorf("Slack post of %s = %+v, want %+v", detailType, got, want)
 	}
