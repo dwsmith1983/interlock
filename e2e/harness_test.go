@@ -50,7 +50,7 @@ const (
 	eventsTable     = prefix + "-events"
 	joblogTable     = prefix + "-joblog"
 	schedulesTable  = prefix + "-schedules"
-	alertQueue      = prefix + "-alerts"
+	alertQueue      = prefix + "-alerts-capture" // the alert rule's second target; the dispatcher consumes the alert queue
 	sinkDLQ         = prefix + "-event-sink-dlq"
 	eventBus        = prefix + "-events"
 	snsQueuePrefix  = prefix + "-sns-capture-" // + level, a queue per topic
@@ -661,6 +661,7 @@ type event struct {
 // stamped in the same simulated millisecond sort by type, and two of the same
 // type in no useful order. An event that repeats another one exactly is the
 // same row. Assert order only between events that are causally ordered.
+// SK < "A" leaves out the alert-dispatcher's Slack thread rows (THREAD...).
 func events(t *testing.T, pipeline string) []event {
 	t.Helper()
 	ctx, cancel := callCtx()
@@ -677,9 +678,10 @@ func events(t *testing.T, pipeline string) []event {
 	p := dynamodb.NewQueryPaginator(ddb, &dynamodb.QueryInput{
 		TableName:              aws.String(eventsTable),
 		ConsistentRead:         aws.Bool(true),
-		KeyConditionExpression: aws.String("PK = :pk"),
+		KeyConditionExpression: aws.String("PK = :pk AND SK < :thread"),
 		ExpressionAttributeValues: map[string]ddbtypes.AttributeValue{
-			":pk": &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK(pipeline)},
+			":pk":     &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK(pipeline)},
+			":thread": &ddbtypes.AttributeValueMemberS{Value: "A"},
 		},
 	})
 	for p.HasMorePages() {

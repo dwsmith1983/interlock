@@ -233,3 +233,36 @@ func TestClockStart(t *testing.T) {
 		t.Error("clockStart(not-a-time) gave no error")
 	}
 }
+
+func postSlack(h http.Handler, text, threadTS string) *httptest.ResponseRecorder {
+	body := fmt.Sprintf(`{"channel":"C1","blocks":[{"type":"section","text":{"type":"mrkdwn","text":%q}}],"thread_ts":%q}`, text, threadTS)
+	req := httptest.NewRequest(http.MethodPost, "/slack/api/chat.postMessage", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer xoxb-test")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+// Every post gets the next ts and is recorded with its thread and token.
+func TestSlackPostMessageRecords(t *testing.T) {
+	h, _ := newTestServer()
+	for i, thread := range []string{"", "1700000000.000001"} {
+		rec := postSlack(h, "p1 alert", thread)
+		want := fmt.Sprintf(`{"channel":"C1","ok":true,"ts":"1700000000.%06d"}`, i+1)
+		if got := strings.TrimSpace(rec.Body.String()); rec.Code != http.StatusOK || got != want {
+			t.Errorf("post %d = %d %s, want 200 %s", i, rec.Code, got, want)
+		}
+	}
+	var calls []slackCall
+	rec := do(h, http.MethodGet, "/slack/calls", "")
+	if err := json.Unmarshal(rec.Body.Bytes(), &calls); err != nil || len(calls) != 2 {
+		t.Fatalf("calls = %d %q (%v), want 2", rec.Code, rec.Body.String(), err)
+	}
+	want := slackCall{Channel: "C1", Text: "p1 alert", ThreadTS: "1700000000.000001", Token: "xoxb-test", TS: "1700000000.000002"}
+	if calls[1] != want || calls[0].ThreadTS != "" || calls[0].TS != "1700000000.000001" {
+		t.Errorf("calls = %+v, want second %+v", calls, want)
+	}
+	if rec := do(h, http.MethodPost, "/slack/api/chat.postMessage", `{"channel"`); rec.Code != http.StatusBadRequest {
+		t.Errorf("bad JSON post = %d, want 400", rec.Code)
+	}
+}

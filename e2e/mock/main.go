@@ -1,7 +1,8 @@
 // Command mock is the e2e test double the Lambdas and the e2e harness talk to.
 // It serves a simulated clock (read by e2e Lambda builds through
-// E2E_CLOCK_URL) and a scriptable HTTP job endpoint used as the http trigger
-// target. All state lives in memory and resets on restart.
+// E2E_CLOCK_URL), a scriptable HTTP job endpoint used as the http trigger
+// target, and a Slack chat.postMessage (E2E_SLACK_URL) that
+// records every post. All state lives in memory and resets on restart.
 //
 // Environment:
 //
@@ -42,6 +43,7 @@ type server struct {
 	simAnchor  time.Time
 	realAnchor time.Time
 	jobs       map[string]*job
+	slack      slackState
 }
 
 // newServer returns a server whose simulated clock reads start at the current
@@ -62,6 +64,8 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("POST /jobs/{pipeline}/outcome", s.setOutcome)
 	mux.HandleFunc("POST /jobs/{pipeline}/run", s.runJob)
 	mux.HandleFunc("GET /jobs/{pipeline}", s.getJob)
+	mux.HandleFunc("POST /slack/api/chat.postMessage", s.slackPostMessage)
+	mux.HandleFunc("GET /slack/calls", s.getSlackCalls)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeText(w, http.StatusOK, "ok")
 	})

@@ -2,7 +2,8 @@
 #
 # LocalStack starts each Lambda in its own container on the interlock-e2e
 # network, which is why the network has a fixed name: those containers reach
-# LocalStack as `localstack` and the mock clock and job server as `mock`.
+# LocalStack as `localstack` and the mock clock, job server and Slack API as
+# `mock`.
 # Nothing from the repo is mounted; the harness image copies the source.
 name: interlock-e2e
 

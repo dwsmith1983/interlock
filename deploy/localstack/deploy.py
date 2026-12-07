@@ -14,10 +14,12 @@ Skipped relative to production (Pro-only or not useful locally):
 
 `deploy --e2e` targets Lambdas built with EXTRA_TAGS=e2e: every Lambda reads
 time from the mock server (E2E_MOCK_URL), schedules land in the schedules
-table instead of EventBridge Scheduler, and the watchdog rule and alert SQS
-mapping are left out because the e2e harness drives both itself. It also
-routes critical and high problem events to SNS topics, as Terraform does,
-each topic delivering to a capture queue of its level that the harness reads.
+table instead of EventBridge Scheduler, and the watchdog rule is left out
+because the e2e harness invokes the watchdog itself. The alert-dispatcher gets
+a dummy Slack token and posts to the mock's Slack API, and the alert rule also
+sends to a capture queue the harness reads. It also routes critical and high
+problem events to SNS topics, as Terraform does, each topic delivering to a
+capture queue of its level that the harness reads.
 
 Usage:
     python deploy.py deploy         # create all resources (idempotent)
@@ -109,6 +111,12 @@ ALERT_QUEUE_ATTRIBUTES = {
 # As event_sink_dlq in deploy/terraform/lambda.tf
 EVENT_SINK_DLQ_NAME = f"{PREFIX}-event-sink-dlq"
 EVENT_SINK_DLQ_ATTRIBUTES = {"MessageRetentionPeriod": "1209600"}
+# e2e only: a second target of the alert rule, since the dispatcher consumes
+# the alert queue
+ALERT_CAPTURE_QUEUE_NAME = f"{PREFIX}-alerts-capture"
+# e2e only: the dispatcher posts to the mock (E2E_SLACK_URL). Not a real token.
+E2E_SLACK_BOT_TOKEN = "xoxb-e2e-dummy"
+E2E_SLACK_CHANNEL_ID = "C0E2EALERTS"
 
 # Step Functions
 STATE_MACHINE_NAME = f"{PREFIX}-pipeline"
@@ -425,7 +433,8 @@ def ensure_queue(name: str, attributes: dict[str, str]) -> tuple[str, str]:
             raise
 
     # An existing queue keeps the attributes it was created with until set here.
-    sqs.set_queue_attributes(QueueUrl=queue_url, Attributes=attributes)
+    if attributes:
+        sqs.set_queue_attributes(QueueUrl=queue_url, Attributes=attributes)
     attrs = sqs.get_queue_attributes(QueueUrl=queue_url, AttributeNames=["QueueArn"])
     return queue_url, attrs["Attributes"]["QueueArn"]
 
@@ -447,7 +456,7 @@ def ensure_event_sink_failure_destination() -> None:
 
 
 def delete_queues() -> None:
-    for name in (ALERT_QUEUE_NAME, EVENT_SINK_DLQ_NAME):
+    for name in (ALERT_QUEUE_NAME, ALERT_CAPTURE_QUEUE_NAME, EVENT_SINK_DLQ_NAME):
         _delete_queue(name)
 
 
@@ -505,7 +514,7 @@ def ensure_event_rule_to_sink(event_sink_arn: str) -> None:
     print(f"  [events] rule {RULE_ALL_EVENTS} -> event-sink")
 
 
-def ensure_event_rule_to_alerts(alert_queue_arn: str) -> None:
+def ensure_event_rule_to_alerts(alert_queue_arn: str, capture_queue_arn: str | None) -> None:
     events = _client("events")
     pattern = {
         "source": ["interlock"],
@@ -521,7 +530,8 @@ def ensure_event_rule_to_alerts(alert_queue_arn: str) -> None:
     events.put_targets(
         Rule=RULE_ALERT_EVENTS,
         EventBusName=EVENT_BUS_NAME,
-        Targets=[{"Id": "alert-sqs", "Arn": alert_queue_arn}],
+        Targets=[{"Id": "alert-sqs", "Arn": alert_queue_arn}]
+        + ([{"Id": "alert-capture", "Arn": capture_queue_arn}] if capture_queue_arn else []),
     )
     print(f"  [events] rule {RULE_ALERT_EVENTS} -> alert SQS")
 
@@ -715,12 +725,14 @@ def _lambda_env(
         base["SCHEDULER_GROUP_NAME"] = "default"
     if handler == "alert-dispatcher":
         base["ALERT_QUEUE_URL"] = alert_queue_url
-        # No Slack token, so the dispatcher runs in logging-only mode and
-        # writes alerts to its log. The empty values mirror the Terraform
-        # defaults for the three Slack variables.
-        base.setdefault("SLACK_CHANNEL_ID", "")
-        base.setdefault("SLACK_BOT_TOKEN", "")
-        base.setdefault("SLACK_SECRET_ARN", "")
+        # Outside e2e there is no Slack token, so the dispatcher runs in
+        # logging-only mode, as with the Terraform defaults. An e2e build posts
+        # to the mock, with a dummy token set as Terraform sets slack_bot_token.
+        base["SLACK_CHANNEL_ID"] = E2E_SLACK_CHANNEL_ID if e2e else ""
+        base["SLACK_BOT_TOKEN"] = E2E_SLACK_BOT_TOKEN if e2e else ""
+        base["SLACK_SECRET_ARN"] = ""
+        if e2e:
+            base["E2E_SLACK_URL"] = f"{E2E_MOCK_URL}/slack/api"
 
     if e2e:
         base["E2E_CLOCK_URL"] = f"{E2E_MOCK_URL}/clock"
@@ -1014,7 +1026,9 @@ def cmd_deploy(e2e: bool = False) -> None:
 
     print("--> EventBridge rules")
     ensure_event_rule_to_sink(lambda_arns["event-sink"])
-    ensure_event_rule_to_alerts(alert_queue_arn)
+    # The e2e harness reads alerts from a capture queue the dispatcher does not consume.
+    capture_arn = ensure_queue(ALERT_CAPTURE_QUEUE_NAME, {})[1] if e2e else None
+    ensure_event_rule_to_alerts(alert_queue_arn, capture_arn)
     if e2e:  # the e2e harness reads what SNS delivers
         ensure_sns_routing()
     else:  # the e2e harness invokes the watchdog itself
@@ -1028,8 +1042,7 @@ def cmd_deploy(e2e: bool = False) -> None:
         stream_arns[TABLE_CONTROL], f"{PREFIX}-stream-router", allow_cached_row_delete=True
     )
     ensure_stream_mapping(stream_arns[TABLE_JOBLOG], f"{PREFIX}-stream-router")
-    if not e2e:  # the e2e harness reads the alerts queue itself
-        ensure_sqs_mapping(alert_queue_arn, f"{PREFIX}-alert-dispatcher")
+    ensure_sqs_mapping(alert_queue_arn, f"{PREFIX}-alert-dispatcher")
 
     print("==> Deploy complete")
 
