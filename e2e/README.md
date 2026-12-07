@@ -166,6 +166,16 @@ code path first and assert the exact values it produces.
   rerun's window alerts it again. Not run: late data over the budget, the
   request-side check, and a spent budget on a date whose last run failed.
   Unit tests cover these.
+- Part of one SLA verdict per date. `TestScenarioSLAVerdictFirstRun` has a
+  first run meet its 08:00 deadline (`SLA_MET`), late data at 07:30 start a
+  rerun that completes at 08:30, after the breach, and a manual
+  `RERUN_REQUEST` run the date a third time: neither rerun's cancel step
+  publishes `SLA_MET` or `SLA_BREACH`, and the trigger row ends with
+  `slaVerdict` `SLA_MET`. Not run: the watchdog and Scheduler entries while
+  the rerun is `RUNNING`, a drift rerun, a relative SLA rerun, a first run
+  that failed before the breach (its rerun is judged), a failed verdict write
+  and the sla-monitor's `UpdateItem` permission. Unit tests cover these but
+  the permission, which `make tf-test` checks.
 - Part of the dry-run SLA projection. `TestScenarioDryRunRelativeSLA`
   projects a relative SLA (`maxDuration` 2h) for a dry run whose rules pass
   on the first trigger write (`met`, the recorded first sensor arrival equal

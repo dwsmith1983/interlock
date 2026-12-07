@@ -152,9 +152,10 @@ func deref(s *string) string {
 var (
 	compareRE   = regexp.MustCompile(`^([#\w]+) (=|<>|<) (:\w+)$`)
 	notNestedRE = regexp.MustCompile(`^attribute_not_exists\(([#\w]+)\.([#\w]+)\)$`)
+	notExistsRE = regexp.MustCompile(`^attribute_not_exists\(([#\w]+)\)$`)
 )
 
-// condition evaluates attribute_exists(PK), attribute_not_exists(PK),
+// condition evaluates attribute_exists(PK), attribute_not_exists(<name>),
 // attribute_not_exists(<map>.<field>),
 // "<name> = :value", "<name> <> :value", "begins_with(SK, :prefix)" and, on
 // numbers, "<name> < :value" clauses joined by AND, with
@@ -211,8 +212,8 @@ func clauseHolds(clause string, item map[string]ddbtypes.AttributeValue,
 		return parent == nil || parent.Value[resolve(path[2])] == nil, true
 	case clause == "attribute_exists(PK)":
 		return item != nil, true
-	case clause == "attribute_not_exists(PK)":
-		return item == nil, true
+	case notExistsRE.MatchString(clause):
+		return item[resolve(notExistsRE.FindStringSubmatch(clause)[1])] == nil, true
 	case len(m) == 4 && values[m[3]] != nil:
 		name := resolve(m[1])
 		if m[2] == "<" {

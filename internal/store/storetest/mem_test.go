@@ -210,36 +210,51 @@ func TestMem_UnsupportedExpressionsFail(t *testing.T) {
 }
 
 // TestMem_Conditions: AND binds within an OR group; "=" and "<>" compare a
-// named attribute; a missing row satisfies neither. A failed condition is a
-// conditional check failure, and nothing is written.
+// named attribute; a missing row satisfies neither. attribute_not_exists
+// holds for an attribute the row lacks, by name or #alias, and for any
+// attribute of a missing row. A failed condition is a conditional check
+// failure, and nothing is written.
 func TestMem_Conditions(t *testing.T) {
 	const running, notCompleted = "attribute_exists(PK) AND #status = :running", "attribute_not_exists(PK) OR #status <> :completed"
+	const noVerdict, noAlias, runningOrNone = "attribute_exists(PK) AND attribute_not_exists(slaVerdict)",
+		"attribute_not_exists(#verdict)", "#status = :running OR attribute_not_exists(slaVerdict)"
+	const met = "SLA_MET"
+	completed := types.TriggerStatusCompleted
 	for _, tc := range []struct {
 		expr, status string // status "" means no row
+		verdict      string // the row's slaVerdict, "" for none
 		want         bool
 	}{
-		{running, types.TriggerStatusRunning, true}, {running, types.TriggerStatusCompleted, false}, {running, "", false},
-		{notCompleted, "", true}, {notCompleted, types.TriggerStatusRunning, true},
-		{notCompleted, types.TriggerStatusFailedFinal, true}, {notCompleted, types.TriggerStatusCompleted, false},
+		{running, types.TriggerStatusRunning, "", true}, {running, completed, "", false}, {running, "", "", false},
+		{notCompleted, "", "", true}, {notCompleted, types.TriggerStatusRunning, "", true},
+		{notCompleted, types.TriggerStatusFailedFinal, "", true}, {notCompleted, completed, "", false},
+		{noVerdict, completed, "", true}, {noVerdict, completed, met, false}, {noVerdict, "", "", false},
+		{noAlias, completed, "", true}, {noAlias, completed, met, false}, {noAlias, "", "", true},
+		{runningOrNone, completed, "", true}, {runningOrNone, completed, met, false},
+		{runningOrNone, types.TriggerStatusRunning, met, true},
 	} {
 		fake, mem := storetest.NewMem()
 		key := map[string]ddbtypes.AttributeValue{"PK": s("PIPELINE#p"), "SK": s("TRIGGER#s#d")}
 		if tc.status != "" {
-			mem.Put("control", map[string]ddbtypes.AttributeValue{"PK": key["PK"], "SK": key["SK"], "status": s(tc.status)})
+			row := map[string]ddbtypes.AttributeValue{"PK": key["PK"], "SK": key["SK"], "status": s(tc.status)}
+			if tc.verdict != "" {
+				row["slaVerdict"] = s(tc.verdict)
+			}
+			mem.Put("control", row)
 		}
 		_, err := fake.UpdateItem(context.Background(), &dynamodb.UpdateItemInput{
 			TableName: aws.String("control"), Key: key, ConditionExpression: aws.String(tc.expr),
 			UpdateExpression:         aws.String("SET #ttl = :ttl"),
-			ExpressionAttributeNames: map[string]string{"#status": "status", "#ttl": "ttl"},
+			ExpressionAttributeNames: map[string]string{"#status": "status", "#ttl": "ttl", "#verdict": "slaVerdict"},
 			ExpressionAttributeValues: map[string]ddbtypes.AttributeValue{":running": s(types.TriggerStatusRunning),
 				":completed": s(types.TriggerStatusCompleted), ":ttl": &ddbtypes.AttributeValueMemberN{Value: "9"}},
 		})
 		var ccfe *ddbtypes.ConditionalCheckFailedException
 		if got := err == nil; got != tc.want || (err != nil && !errors.As(err, &ccfe)) {
-			t.Errorf("%s on %q: err = %v, want applied %v (else a conditional check failure)", tc.expr, tc.status, err, tc.want)
+			t.Errorf("%s on %q %q: err = %v, want applied %v (else a conditional check failure)", tc.expr, tc.status, tc.verdict, err, tc.want)
 		}
 		if _, hasTTL := mem.Get("control", "PIPELINE#p", "TRIGGER#s#d")["ttl"]; hasTTL != tc.want {
-			t.Errorf("%s on %q: ttl written = %v, want %v", tc.expr, tc.status, hasTTL, tc.want)
+			t.Errorf("%s on %q %q: ttl written = %v, want %v", tc.expr, tc.status, tc.verdict, hasTTL, tc.want)
 		}
 	}
 }

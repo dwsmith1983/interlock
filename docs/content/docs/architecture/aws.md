@@ -47,7 +47,7 @@ The primary state table. Stores pipeline configs, sensor data, trigger locks, an
 |---|---|---|---|
 | Pipeline config | `PIPELINE#{id}` | `CONFIG` | YAML config stored as JSON in `config`, with `live = CONFIG`; the config cache does not load a row without it (see [Live Index](#live-index)) |
 | Sensor data | `PIPELINE#{id}` | `SENSOR#{key}` | External sensor writes |
-| Trigger lock | `PIPELINE#{id}` | `TRIGGER#{schedule}#{date}` | Dedup lock for executions; `startedAt` and `completedAt` mark the job's launch and the run's completion; `live = RUNNING` while the status is `RUNNING` and no `live` otherwise (see [Live Index](#live-index)) |
+| Trigger lock | `PIPELINE#{id}` | `TRIGGER#{schedule}#{date}` | Dedup lock for executions; `startedAt` and `completedAt` mark the job's launch and the run's completion; `slaVerdict` is the first `SLA_MET` or `SLA_BREACH` the cancel step published for the date, after which a rerun gets no verdict; `live = RUNNING` while the status is `RUNNING` and no `live` otherwise (see [Live Index](#live-index)) |
 | Expected run date | `PIPELINE#{id}` | `RUN#{runKey}` | Written by the user; drives the SLA schedules, start-by and cutoff checks |
 | Rerun request | `PIPELINE#{id}` | `RERUN_REQUEST#{schedule}#{date}` | Written by the user (`manual`) or by Interlock (`late-data`, `data-drift`); the stream-router acts on it |
 | Dry-run marker | `PIPELINE#{id}` | `DRY_RUN#{schedule}#{date}` | Written by the stream-router when a [dry-run](../../guides/dry-run/) pipeline would have triggered; holds `triggeredAt`; `ttl` 7 days after it is written |
@@ -150,7 +150,7 @@ Publishes the SLA alerts. The watchdog creates the one-time EventBridge Schedule
 | When | Action |
 |---|---|
 | A Scheduler entry fires | Publishes `SLA_WARNING` or `SLA_BREACH`, unless the run has finished (the trigger row is `COMPLETED` or `FAILED_FINAL`; without a trigger row, the date's newest job result decides). Entries auto-delete after firing. |
-| The run ends without starting a retry (state machine) | Cancels unfired Scheduler entries. Publishes `SLA_MET` if the run completed before the breach time, and `SLA_BREACH` once the breach time has passed. |
+| The run ends without starting a retry (state machine) | Cancels unfired Scheduler entries. Publishes `SLA_MET` if the run completed before the breach time, and `SLA_BREACH` once the breach time has passed, then records it as `slaVerdict` on the trigger row (UpdateItem, only when the row exists and has none). A date whose row already has a verdict gets none. |
 
 
 ### watchdog
@@ -328,7 +328,7 @@ Each Lambda function has its own IAM role with least-privilege policies:
 |---|---|---|---|
 | stream-router | Read/write control, joblog, rerun + stream access | PutEvents | `states:StartExecution`, SQS SendMessage (DLQs) |
 | orchestrator | Read/write control, joblog, rerun | PutEvents | `states:StartExecution` (failure retries), conditional trigger permissions (Glue, EMR, etc.) |
-| sla-monitor | Read control, joblog; `PutItem` in control only (`PROBLEM#` rows) | PutEvents | `scheduler:CreateSchedule`, `scheduler:DeleteSchedule` |
+| sla-monitor | Read control, joblog; `PutItem` (`PROBLEM#` rows) and `UpdateItem` (`slaVerdict` on `TRIGGER#` rows) in control only | PutEvents | `scheduler:CreateSchedule`, `scheduler:DeleteSchedule` |
 | watchdog | Read control, joblog (no Scan); write and delete in control only | PutEvents | `states:StartExecution` (reconciliation), `scheduler:CreateSchedule` (SLA schedules) |
 | event-sink | Write events table | -- | SQS SendMessage (its DLQ) |
 | alert-dispatcher | Read/write events table (thread storage) | -- | SQS ReceiveMessage/DeleteMessage/ChangeMessageVisibility, conditional `secretsmanager:GetSecretValue` |
