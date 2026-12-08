@@ -181,6 +181,13 @@ code path first and assert the exact values it produces.
   left for the date, the 08:30 check never invokes fire-alert, so its
   suppression for a date with a verdict is covered only by
   `TestSLAFireAlert_DateWithVerdict`.
+  LocalStack cannot hit on demand the race where late data or drift starts a
+  rerun between a run's completion and its cancel step, so judging `SLA_MET`
+  by the run's own status is covered by `TestSLACancel_JudgedByRunStatus` and
+  `TestASL_EveryRouteToCancelSLAPassesRunStatus`. Every run that ends at
+  CompleteTrigger without starting a retry goes through `SetRunStatus`;
+  `SetRunStatusFailedFinal`, after the trigger runs out of launch attempts, is
+  not run.
 - Part of the dry-run SLA projection. `TestScenarioDryRunRelativeSLA`
   projects a relative SLA (`maxDuration` 2h) for a dry run whose rules pass
   on the first trigger write (`met`, the recorded first sensor arrival equal

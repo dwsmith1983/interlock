@@ -150,7 +150,7 @@ Publishes the SLA alerts. The watchdog creates the one-time EventBridge Schedule
 | When | Action |
 |---|---|
 | A Scheduler entry fires | Publishes `SLA_WARNING` or `SLA_BREACH`, unless the run has finished (the trigger row is `COMPLETED` or `FAILED_FINAL`; without a trigger row, the date's newest job result decides). Entries auto-delete after firing. |
-| The run ends without starting a retry (state machine) | Cancels unfired Scheduler entries. Publishes `SLA_MET` if the run completed before the breach time, and `SLA_BREACH` once the breach time has passed, then records it as `slaVerdict` on the trigger row (UpdateItem, only when the row exists and has none). A date whose row already has a verdict gets none. |
+| The run ends without starting a retry (state machine) | Cancels unfired Scheduler entries. Publishes `SLA_MET` if the run completed before the breach time (by the `status` the state machine passes for its own run, or the trigger row's when it passes none), and `SLA_BREACH` once the breach time has passed, then records it as `slaVerdict` on the trigger row (UpdateItem, only when the row exists and has none). A date whose row already has a verdict gets none. |
 
 
 ### watchdog
@@ -206,7 +206,7 @@ InitEvalLoop → Evaluate → IsReady
       → InitJobPollLoop → WaitForJob → CheckJob → IsJobDone
           → (terminal) CompleteTrigger → IsRetrying
               → (retrying) Done
-              → CheckCancelSLA → CancelSLASchedules → Done
+              → SetRunStatus → CheckCancelSLA → CancelSLASchedules → Done
           → (running) IncrementJobPollElapsed → CheckJobPollExhausted
               → (window remaining) WaitForJob (loop)
               → (exhausted) JobPollExhausted → InjectTimeoutEvent → CompleteTrigger → ...
@@ -238,7 +238,7 @@ Evaluate, ValidationExhausted or CheckJob fails after its retries
 
 1. **Trigger**: invoke orchestrator with `mode=trigger`. A job that could not be started is retried up to `trigger_max_attempts` times after the first attempt (default 3, so four attempts, waiting 30s, 60s and 120s between them)
 2. **HasTriggerResult**: if a job was triggered, poll for completion; otherwise go to FailValidationExhausted
-3. **TriggerRetryExhausted**: after the Trigger retries run out, invoke orchestrator with `mode=trigger-exhausted` (records the failure, publishes `RETRY_EXHAUSTED` and sets the trigger row `FAILED_FINAL`; a `RERUN_REQUEST` runs the date again), then go to CheckCancelSLA
+3. **TriggerRetryExhausted**: after the Trigger retries run out, invoke orchestrator with `mode=trigger-exhausted` (records the failure, publishes `RETRY_EXHAUSTED` and sets the trigger row `FAILED_FINAL`; a `RERUN_REQUEST` runs the date again), then go to SetRunStatusFailedFinal, also when it fails through its retries
 4. **InitJobPollLoop**: initialize job poll elapsed counter
 5. **WaitForJob**: configurable delay between job status checks
 6. **CheckJob**: invoke orchestrator with `mode=check-job`
@@ -248,14 +248,16 @@ Evaluate, ValidationExhausted or CheckJob fails after its retries
 10. **JobPollExhausted**: invoke orchestrator with `mode=job-poll-exhausted` (best effort)
 11. **InjectTimeoutEvent**: inject `event: timeout` for CompleteTrigger routing
 12. **CompleteTrigger**: invoke orchestrator with `mode=complete-trigger`, passing the run ID and execution name; it sets the terminal status or starts the next attempt. If it still fails after its retries, go to CheckSLAForCompleteTriggerFailure
-13. **IsRetrying**: if CompleteTrigger started a retry, finish without cancelling the SLA (the retry owns it); otherwise go to CheckCancelSLA
+13. **IsRetrying**: if CompleteTrigger started a retry, finish without cancelling the SLA (the retry owns it); otherwise go to SetRunStatus
 
-### SLA Cleanup (4 states)
+### SLA Cleanup (6 states)
 
-1. **CheckCancelSLA** — if SLA was scheduled, cancel unfired entries
-2. **CancelSLASchedules** — invoke sla-monitor to delete Scheduler entries and record final SLA outcome
-3. **CheckSLAForCompleteTriggerFailure**: if SLA was configured, go to CancelSLAOnCompleteTriggerFailure; otherwise CompleteTriggerFailed
-4. **CancelSLAOnCompleteTriggerFailure**: best-effort SLA cancellation, then CompleteTriggerFailed
+1. **SetRunStatus**: copy CompleteTrigger's status (`COMPLETED` or `FAILED_FINAL`) to `runStatus`, then CheckCancelSLA
+2. **SetRunStatusFailedFinal**: set `runStatus` to `FAILED_FINAL` after TriggerRetryExhausted, then CheckCancelSLA
+3. **CheckCancelSLA**: if SLA was scheduled, cancel unfired entries
+4. **CancelSLASchedules**: invoke sla-monitor to delete Scheduler entries and record final SLA outcome. It passes `runStatus` as `status`, and `SLA_MET` needs `COMPLETED` there, whatever the trigger row says: a rerun accepted between the run's completion and this step has already set the row `RUNNING`
+5. **CheckSLAForCompleteTriggerFailure**: if SLA was configured, go to CancelSLAOnCompleteTriggerFailure; otherwise CompleteTriggerFailed
+6. **CancelSLAOnCompleteTriggerFailure**: best-effort SLA cancellation, then CompleteTriggerFailed. It passes no `status`, so the trigger row decides
 
 ### Infrastructure Failures (1 state)
 
@@ -275,7 +277,7 @@ Every Task state includes Retry and Catch blocks:
 - **Throttle Retry**: `IntervalSeconds: 2`, `MaxAttempts: 7`, `BackoffRate: 2`, `MaxDelaySeconds: 60` (waits of 2, 4, 8, 16, 32, 60 and 60 seconds) for `Lambda.TooManyRequestsException`, first on every Task state and counted apart from the retries below, so a throttled orchestrator call on Trigger uses none of `trigger_max_attempts`. Its 182 seconds outlast the orchestrator's 120-second timeout. The delays are not randomised, since random ones could total less than that timeout, so executions throttled at the same moment retry together
 - **Default Retry**: `IntervalSeconds: 2`, `MaxAttempts: 3`, `BackoffRate: 2` for Lambda service errors
 - **Trigger Retry**: `IntervalSeconds: 30`, `MaxAttempts: trigger_max_attempts` (default 3), `BackoffRate: 2`: failures to start the job (e.g., Glue concurrency limits, a `lambda` job that could not be invoked) get a longer retry budget. `MaxAttempts` counts retries, so the default allows four attempts. A job that started and then failed is not retried here: CompleteTrigger applies `job.maxRetries`
-- **Catch**: unrecoverable errors in Evaluate, ValidationExhausted and CheckJob route to `RecordInfraFailure`, then `InfraFailure` (Fail state). Trigger exhaustion routes to `CheckCancelSLA` for graceful SLA cleanup before termination.
+- **Catch**: unrecoverable errors in Evaluate, ValidationExhausted and CheckJob route to `RecordInfraFailure`, then `InfraFailure` (Fail state). Trigger exhaustion routes through `SetRunStatusFailedFinal` to `CheckCancelSLA` for graceful SLA cleanup before termination.
 
 ### ARN Substitution
 

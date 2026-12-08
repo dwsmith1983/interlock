@@ -168,6 +168,8 @@ func TestASL_TopLevelStatesExist(t *testing.T) {
 		"InjectTimeoutEvent",
 		"CompleteTrigger",
 		"IsRetrying",
+		"SetRunStatus",
+		"SetRunStatusFailedFinal",
 		"CheckCancelSLA",
 		"TriggerRetryExhausted",
 		"FailValidationExhausted",
@@ -428,16 +430,20 @@ func TestASL_TriggerRetryExhaustedFlow(t *testing.T) {
 	assert.Equal(t, "TriggerRetryExhausted", trigger.Catch[0].Next,
 		"Trigger catch should route to TriggerRetryExhausted")
 
-	// TriggerRetryExhausted → CheckCancelSLA.
+	// TriggerRetryExhausted → SetRunStatusFailedFinal → CheckCancelSLA.
 	var exhausted taskState
 	require.NoError(t, json.Unmarshal(asl.States["TriggerRetryExhausted"], &exhausted))
-	assert.Equal(t, "CheckCancelSLA", exhausted.Next,
-		"TriggerRetryExhausted should proceed to CheckCancelSLA")
+	assert.Equal(t, "SetRunStatusFailedFinal", exhausted.Next,
+		"TriggerRetryExhausted should set the run status before CheckCancelSLA")
 
-	// TriggerRetryExhausted Catch falls through to CheckCancelSLA (best-effort).
+	// TriggerRetryExhausted Catch takes the same route (best-effort).
 	require.NotEmpty(t, exhausted.Catch)
-	assert.Equal(t, "CheckCancelSLA", exhausted.Catch[0].Next,
-		"TriggerRetryExhausted catch should fall through to CheckCancelSLA")
+	assert.Equal(t, "SetRunStatusFailedFinal", exhausted.Catch[0].Next,
+		"TriggerRetryExhausted catch should set the run status before CheckCancelSLA")
+
+	var set stateBase
+	require.NoError(t, json.Unmarshal(asl.States["SetRunStatusFailedFinal"], &set))
+	assert.Equal(t, "CheckCancelSLA", set.Next)
 }
 
 func TestASL_CancelSLACatchDoesNotBlock(t *testing.T) {
@@ -549,5 +555,9 @@ func TestASL_IsRetrying(t *testing.T) {
 	assert.Equal(t, "$.completeTriggerResult.status", choice.Choices[0].Variable)
 	assert.Equal(t, "retrying", choice.Choices[0].StringEquals)
 	assert.Equal(t, "Done", choice.Choices[0].Next)
-	assert.Equal(t, "CheckCancelSLA", choice.Default)
+	assert.Equal(t, "SetRunStatus", choice.Default)
+
+	var set stateBase
+	require.NoError(t, json.Unmarshal(asl.States["SetRunStatus"], &set))
+	assert.Equal(t, "CheckCancelSLA", set.Next)
 }

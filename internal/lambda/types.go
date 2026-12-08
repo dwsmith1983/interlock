@@ -105,6 +105,7 @@ type SLAMonitorInput struct {
 	Timezone         string `json:"timezone,omitempty"`
 	WarningAt        string `json:"warningAt,omitempty"` // RFC3339, passed to cancel mode
 	BreachAt         string `json:"breachAt,omitempty"`  // RFC3339, passed to cancel mode
+	Status           string `json:"status,omitempty"`    // cancel: how this execution's run ended, COMPLETED or FAILED_FINAL
 }
 
 // SLAMonitorOutput is the output of the SLA monitor Lambda.
