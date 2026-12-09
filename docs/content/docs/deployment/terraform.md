@@ -243,7 +243,7 @@ The module creates CloudWatch alarms across six categories. Every alarm notifies
 
 The heartbeat alarm fires when the watchdog stops running, for example when its schedule rule is disabled or stalls after an apply. Its `Errors` alarm cannot show that, since a function that is not invoked has no errors. It fires after about `watchdog_heartbeat_minutes` without an invocation, and up to about 10 minutes more because of how CloudWatch evaluates missing data. To check it on a deployed stack, disable the `{env}-interlock-watchdog` rule: the alarm goes to `ALARM` and its Slack message arrives within that time.
 
-A first deploy raises one heartbeat `ALARM` before the watchdog's first run, since the new function has no invocations yet. It clears on that run; the change to `OK` goes to the events table only. With `critical` topics set, that `ALARM` pages them and no `OK` notification follows. This is expected on a first deploy.
+A first deploy raises one heartbeat `ALARM` before the watchdog's first run, since the new function has no invocations yet. It clears on that run, within about `watchdog_heartbeat_minutes` (15 by default); the change to `OK` goes to the events table only. With `critical` topics set, that `ALARM` pages them and no `OK` notification follows. This is expected on a first deploy, not a fault.
 
 CloudWatch alarm state changes are reshaped via EventBridge input transformers into `INFRA_ALARM` events. Every state change is written to the events table; a change to `ALARM` is also sent to Slack. Infrastructure alerts appear alongside pipeline lifecycle events.
 
@@ -341,7 +341,7 @@ The ASL definition is at `deploy/statemachine.asl.json` and uses `templatefile()
 | Alert queue | `{env}-interlock-alerts` | SQS queue the alert-dispatcher reads to post to Slack |
 | Scheduler group | `{env}-interlock-sla` | EventBridge Scheduler group for the SLA warning and breach entries |
 
-Four of the six functions (stream-router, orchestrator, sla-monitor, watchdog) publish events to the custom bus, and the bus policy lets only their roles do so. The module already routes every event to the events table and, when `slack_secret_arn` and `slack_channel_id` are set, alert events to Slack; add your own rules on the bus for other targets (SNS, PagerDuty, etc.).
+Four of the six functions (stream-router, orchestrator, sla-monitor, watchdog) publish events to the custom bus, and only their roles hold `events:PutEvents`, through their role policies; the bus has no resource policy. To let another account publish, add your own `aws_cloudwatch_event_bus_policy` on the bus (the `event_bus_name` output) that names specific accounts or roles, or uses the `aws:PrincipalOrgID` condition, and never `*`: anything allowed to put events can send events with `source: "interlock"` that the module's rules act on. The module already routes every event to the events table and, when `slack_secret_arn` and `slack_channel_id` are set, alert events to Slack; add your own rules on the bus for other targets (SNS, PagerDuty, etc.).
 
 ### IAM
 
