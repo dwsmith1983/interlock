@@ -9,8 +9,8 @@
 locals {
   lambda_names = toset(["stream-router", "orchestrator", "sla-monitor", "watchdog", "event-sink", "alert-dispatcher"])
 
-  # The functions that put events on the Interlock bus. The bus policy and the
-  # PutEvents role policies both use this list, so they cannot drift apart.
+  # The functions that put events on the Interlock bus. Only their roles get
+  # the PutEvents role policy; the bus itself has no resource policy.
   event_publisher_names = toset(["stream-router", "orchestrator", "sla-monitor", "watchdog"])
 
   # The events table is left out: only the event-sink and alert-dispatcher use

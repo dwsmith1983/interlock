@@ -3,24 +3,10 @@ resource "aws_cloudwatch_event_bus" "interlock" {
   tags = var.tags
 }
 
-resource "aws_cloudwatch_event_bus_policy" "interlock_bus" {
-  event_bus_name = aws_cloudwatch_event_bus.interlock.name
-
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [
-      {
-        Sid    = "AllowInterlockLambdas"
-        Effect = "Allow"
-        Principal = {
-          AWS = [for name in local.event_publisher_names : aws_iam_role.lambda[name].arn]
-        }
-        Action   = "events:PutEvents"
-        Resource = aws_cloudwatch_event_bus.interlock.arn
-      }
-    ]
-  })
-}
+# No resource policy on the bus: the four publishing roles get events:PutEvents
+# through their role policies (lambda.tf), which is enough in one account. A
+# bus policy naming roles created in the same apply fails until IAM has
+# propagated them.
 
 # Watchdog schedule
 resource "aws_cloudwatch_event_rule" "watchdog" {

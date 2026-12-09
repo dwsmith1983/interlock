@@ -8,7 +8,7 @@ Interlock publishes all lifecycle and alert events to a custom EventBridge event
 
 ## EventBridge Event Bus
 
-The Terraform module creates a custom event bus named `{environment}-interlock-events`. Four of the six Lambda functions publish events to this bus using `events:PutEvents`: stream-router, orchestrator, sla-monitor and watchdog. The bus policy lets only their roles put events on it.
+The Terraform module creates a custom event bus named `{environment}-interlock-events`. Four of the six Lambda functions publish events to this bus using `events:PutEvents`: stream-router, orchestrator, sla-monitor and watchdog. Only their roles hold that permission, through their role policies; the bus has no resource policy.
 
 The bus name is available as a Terraform output:
 
@@ -410,6 +410,8 @@ The Terraform module creates CloudWatch alarms that monitor infrastructure healt
 | Watchdog heartbeat | 1 (`{environment}-interlock-watchdog-heartbeat`) | watchdog `Invocations` | `< 1` in every 5-minute period for `watchdog_heartbeat_minutes` (default 15); no data counts as breaching |
 
 The heartbeat alarm is the one that fires when something stops: if the watchdog's schedule rule is disabled or stalls, or the function is never invoked, its `Errors` alarm stays `OK` while missed-schedule, SLA, cutoff, stale-run and post-run checks stop. Its name has the `{environment}-interlock-` prefix, so its change to `ALARM` reaches Slack as an `INFRA_ALARM` like the others, and the `critical` SNS topics when they are set. It returns to `OK` once the watchdog runs again.
+
+On a first deploy, expect one heartbeat `ALARM` and its alert: the periods before the watchdog's first run have no invocations, and missing data counts as breaching. It clears within about `watchdog_heartbeat_minutes` (15 by default), once the watchdog has run. This is expected, not a fault.
 
 ### How It Works
 
