@@ -99,6 +99,13 @@ func fullInput(name string) *scheduler.CreateScheduleInput {
 			Arn:     aws.String("arn:aws:lambda:us-east-1:000000000000:function:sla-monitor"),
 			RoleArn: aws.String("arn:aws:iam::000000000000:role/scheduler"),
 			Input:   aws.String(`{"mode":"fire-alert"}`),
+			DeadLetterConfig: &schedulertypes.DeadLetterConfig{
+				Arn: aws.String("arn:aws:sqs:us-east-1:000000000000:sla-schedule-dlq"),
+			},
+			RetryPolicy: &schedulertypes.RetryPolicy{
+				MaximumEventAgeInSeconds: aws.Int32(3600),
+				MaximumRetryAttempts:     aws.Int32(185),
+			},
 		},
 	}
 }
@@ -153,6 +160,10 @@ func TestTableScheduler_ConflictOnDuplicate(t *testing.T) {
 			"input":      &ddbtypes.AttributeValueMemberS{Value: `{"mode":"fire-alert"}`},
 			"roleArn":    &ddbtypes.AttributeValueMemberS{Value: "arn:aws:iam::000000000000:role/scheduler"},
 			"state":      &ddbtypes.AttributeValueMemberS{Value: "ENABLED"},
+			"deadLetterArn": &ddbtypes.AttributeValueMemberS{
+				Value: "arn:aws:sqs:us-east-1:000000000000:sla-schedule-dlq",
+			},
+			"maximumEventAgeInSeconds": &ddbtypes.AttributeValueMemberN{Value: "3600"},
 		}
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("stored item = %#v, want %#v", got, want)
@@ -166,7 +177,7 @@ func TestTableScheduler_ConflictOnDuplicate(t *testing.T) {
 		}
 	})
 
-	t.Run("minimal input omits timezone and keeps empty group", func(t *testing.T) {
+	t.Run("minimal input omits timezone, DLQ and retry age and keeps empty group", func(t *testing.T) {
 		fake := newCondDynamo()
 		ts := NewTableScheduler(fake, testTable)
 		in := &scheduler.CreateScheduleInput{
@@ -177,8 +188,10 @@ func TestTableScheduler_ConflictOnDuplicate(t *testing.T) {
 			t.Fatalf("create: %v", err)
 		}
 		got, _ := fake.item(testTable, "bare")
-		if _, has := got["timezone"]; has {
-			t.Error("timezone stored although input had none")
+		for _, attr := range []string{"timezone", "deadLetterArn", "maximumEventAgeInSeconds"} {
+			if _, has := got[attr]; has {
+				t.Errorf("%s stored although input had none", attr)
+			}
 		}
 		if g, ok := got["group"].(*ddbtypes.AttributeValueMemberS); !ok || g.Value != "" {
 			t.Errorf("group = %#v, want empty string", got["group"])

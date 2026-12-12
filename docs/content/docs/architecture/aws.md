@@ -152,6 +152,8 @@ Publishes the SLA alerts. The watchdog creates the one-time EventBridge Schedule
 | A Scheduler entry fires | Publishes `SLA_WARNING` or `SLA_BREACH`, unless the run has finished (the trigger row is `COMPLETED` or `FAILED_FINAL`; without a trigger row, the date's newest job result decides). Entries auto-delete after firing. |
 | The run ends without starting a retry (state machine) | Cancels unfired Scheduler entries. Publishes `SLA_MET` if the run completed before the breach time (by the `status` the state machine passes for its own run, or the trigger row's when it passes none), and `SLA_BREACH` once the breach time has passed, then records it as `slaVerdict` on the trigger row (UpdateItem, only when the row exists and has none). A date whose row already has a verdict gets none. |
 
+**Error handling**: each schedule retries the invoke for up to an hour, then sends the alert to the SLA schedule DLQ. Scheduler invokes the function asynchronously, and an alert the function fails on every try goes to the same queue through its on-failure destination. See [Undelivered SLA Alerts](../../deployment/terraform/#undelivered-sla-alerts).
+
 
 ### watchdog
 
@@ -296,7 +298,7 @@ The Terraform module creates CloudWatch alarms across six categories to monitor 
 |---|---|---|---|
 | Lambda errors | 6 (one per function) | `Errors` | `>= 1` per 5-minute period |
 | SFN failures | 1 (pipeline state machine) | `ExecutionsFailed` | `>= 1` per 5-minute period |
-| DLQ depth | 4 (control, joblog, alert and event-sink queues) | `ApproximateNumberOfMessagesVisible` | `>= 1` |
+| DLQ depth | 5 (control, joblog, alert, event-sink and SLA schedule queues) | `ApproximateNumberOfMessagesVisible` | `>= 1` |
 | Stream iterator age | 1 (stream-router, covers the control and joblog streams) | `IteratorAge` | `>= 300,000ms` (5 min) |
 | Alert rule delivery | 2 (`alert_events` and `cw_alarm_alert` rules to the alert queue), plus one per level rule of `alert_sns_topic_arns` | `FailedInvocations` | `>= 1` per 5-minute period |
 | Watchdog heartbeat | 1 (watchdog function, fires when it stops running) | `Invocations` | `< 1` per 5-minute period for `watchdog_heartbeat_minutes` (default 15); no data counts as breaching |
@@ -330,7 +332,7 @@ Each Lambda function has its own IAM role with least-privilege policies:
 |---|---|---|---|
 | stream-router | Read/write control, joblog, rerun + stream access | PutEvents | `states:StartExecution`, SQS SendMessage (DLQs) |
 | orchestrator | Read/write control, joblog, rerun | PutEvents | `states:StartExecution` (failure retries), conditional trigger permissions (Glue, EMR, etc.) |
-| sla-monitor | Read control, joblog; `PutItem` (`PROBLEM#` rows) and `UpdateItem` (`slaVerdict` on `TRIGGER#` rows) in control only | PutEvents | `scheduler:CreateSchedule`, `scheduler:DeleteSchedule` |
+| sla-monitor | Read control, joblog; `PutItem` (`PROBLEM#` rows) and `UpdateItem` (`slaVerdict` on `TRIGGER#` rows) in control only | PutEvents | `scheduler:CreateSchedule`, `scheduler:DeleteSchedule`, SQS SendMessage (SLA schedule DLQ) |
 | watchdog | Read control, joblog (no Scan); write and delete in control only | PutEvents | `states:StartExecution` (reconciliation), `scheduler:CreateSchedule` (SLA schedules) |
 | event-sink | Write events table | -- | SQS SendMessage (its DLQ) |
 | alert-dispatcher | Read/write events table (thread storage) | -- | SQS ReceiveMessage/DeleteMessage/ChangeMessageVisibility, conditional `secretsmanager:GetSecretValue` |

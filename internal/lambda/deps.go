@@ -24,6 +24,7 @@ type Deps struct {
 	SLAMonitorARN      string // target ARN for Scheduler to invoke
 	SchedulerRoleARN   string // execution role for Scheduler
 	SchedulerGroupName string // EventBridge Scheduler group name
+	SchedulerDLQARN    string // queue for SLA alerts Scheduler could not deliver
 	AlertQueueURL      string // queue the alert-dispatcher reads
 	SlackBotToken      string
 	SlackChannelID     string

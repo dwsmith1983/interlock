@@ -234,7 +234,8 @@ func assertNothingFires(t *testing.T, pipeline string, at time.Time) {
 // the watchdog schedules nothing for it and it gets no alerts. The mapping row
 // gives sla-same-day the level high, so every event of it (stream-router,
 // orchestrator and sla-monitor) is high, and every event of the unmapped
-// sla-met is critical.
+// sla-met is critical. Every schedule the watchdog creates names the SLA
+// schedule DLQ and a maximum event age of one hour.
 func TestScenarioSLAMet(t *testing.T) {
 	const metID, sameDayID, noRowID = "sla-met", "sla-same-day", "sla-no-row"
 	start, date := startDay(t)
@@ -262,6 +263,9 @@ func TestScenarioSLAMet(t *testing.T) {
 		got := map[string]time.Time{}
 		for _, s := range all {
 			got[s.Name] = s.at
+			if s.DLQArn != slaScheduleDLQ || s.MaxAge != 3600 {
+				t.Fatalf("schedule %s has DLQ %q and maximum event age %d, want %q and 3600", s.Name, s.DLQArn, s.MaxAge, slaScheduleDLQ)
+			}
 		}
 		want := map[string]time.Time{
 			id + "-stream-" + date + "-sla-warning": breachAt.Add(-time.Hour),

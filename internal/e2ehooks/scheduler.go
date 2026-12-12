@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
@@ -61,6 +62,14 @@ func (s *TableScheduler) CreateSchedule(ctx context.Context, in *scheduler.Creat
 		item["targetArn"] = str(aws.ToString(in.Target.Arn))
 		item["input"] = str(aws.ToString(in.Target.Input))
 		item["roleArn"] = str(aws.ToString(in.Target.RoleArn))
+		if dlq := in.Target.DeadLetterConfig; dlq != nil && dlq.Arn != nil {
+			item["deadLetterArn"] = str(aws.ToString(dlq.Arn))
+		}
+		if rp := in.Target.RetryPolicy; rp != nil && rp.MaximumEventAgeInSeconds != nil {
+			item["maximumEventAgeInSeconds"] = &ddbtypes.AttributeValueMemberN{
+				Value: strconv.Itoa(int(aws.ToInt32(rp.MaximumEventAgeInSeconds))),
+			}
+		}
 	}
 
 	_, err := s.client.PutItem(ctx, &dynamodb.PutItemInput{

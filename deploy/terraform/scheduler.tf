@@ -37,6 +37,29 @@ resource "aws_iam_role_policy" "scheduler_invoke_sla" {
   })
 }
 
+# Scheduler sends an alert it could not deliver to the queue as this role, so
+# with a customer managed key the role must also encrypt with it, through SQS
+# only.
+resource "aws_iam_role_policy" "scheduler_sla_dlq" {
+  name = "sqs-dlq"
+  role = aws_iam_role.scheduler_sla.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = concat([{
+      Effect   = "Allow"
+      Action   = ["sqs:SendMessage"]
+      Resource = [aws_sqs_queue.sla_schedule_dlq.arn]
+      }], var.kms_key == null ? [] : [{
+      Effect   = "Allow"
+      Action   = ["kms:Decrypt", "kms:GenerateDataKey"]
+      Resource = [local.kms_key_arn]
+      Condition = {
+        StringEquals = { "kms:ViaService" = "sqs.${data.aws_region.current.name}.amazonaws.com" }
+      }
+    }])
+  })
+}
+
 # IAM policy for sla-monitor Lambda to manage Scheduler schedules
 data "aws_iam_policy_document" "scheduler_manage" {
   statement {

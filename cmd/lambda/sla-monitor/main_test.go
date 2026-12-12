@@ -18,6 +18,7 @@ func TestValidateEnv_MissingVars(t *testing.T) {
 	assert.Contains(t, err.Error(), "SLA_MONITOR_ARN")
 	assert.Contains(t, err.Error(), "SCHEDULER_ROLE_ARN")
 	assert.Contains(t, err.Error(), "SCHEDULER_GROUP_NAME")
+	assert.NotContains(t, err.Error(), "SLA_SCHEDULE_DLQ_ARN", "only the watchdog creates SLA schedules")
 }
 
 func TestValidateEnv_AllSet(t *testing.T) {

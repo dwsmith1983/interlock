@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/scheduler"
 	schedulerTypes "github.com/aws/aws-sdk-go-v2/service/scheduler/types"
 	"github.com/stretchr/testify/assert"
@@ -62,6 +63,7 @@ func newSchedulerDeps(sched *recordingScheduler) *lambda.Deps {
 		SLAMonitorARN:      "arn:aws:lambda:us-east-1:123:function:sla-monitor",
 		SchedulerRoleARN:   "arn:aws:iam::123:role/scheduler-role",
 		SchedulerGroupName: "interlock-sla",
+		SchedulerDLQARN:    "arn:aws:sqs:us-east-1:123:sla-schedule-dlq",
 		Logger:             slog.Default(),
 		NowFunc:            func() time.Time { return time.Date(2026, 3, 3, 9, 0, 0, 0, time.UTC) },
 	}
@@ -91,7 +93,8 @@ func TestCreateSLASchedules_NameShape(t *testing.T) {
 
 // TestCreateSLASchedules_Payload pins each one-time schedule the SLA monitor
 // creates: its name, its at() time in UTC, the alert it fires with its
-// deadline, time zone and breach time, and that it deletes itself after firing.
+// deadline, time zone and breach time, that it deletes itself after firing, and
+// that an alert Scheduler could not deliver within an hour goes to the DLQ.
 func TestCreateSLASchedules_Payload(t *testing.T) {
 	t.Setenv("SKIP_SCHEDULER", "")
 	s := &recordingScheduler{}
@@ -116,6 +119,8 @@ func TestCreateSLASchedules_Payload(t *testing.T) {
 		require.NotNil(t, in.Target.Arn)
 		require.NotNil(t, in.Target.RoleArn)
 		require.NotNil(t, in.Target.Input)
+		require.NotNil(t, in.Target.DeadLetterConfig)
+		require.NotNil(t, in.Target.RetryPolicy)
 		assert.Equal(t, want.name, *in.Name)
 		assert.Equal(t, "interlock-sla", *in.GroupName)
 		assert.Equal(t, want.expr, *in.ScheduleExpression)
@@ -125,6 +130,8 @@ func TestCreateSLASchedules_Payload(t *testing.T) {
 		assert.Equal(t, "arn:aws:lambda:us-east-1:123:function:sla-monitor", *in.Target.Arn)
 		assert.Equal(t, "arn:aws:iam::123:role/scheduler-role", *in.Target.RoleArn)
 		assert.Equal(t, want.input, *in.Target.Input)
+		assert.Equal(t, "arn:aws:sqs:us-east-1:123:sla-schedule-dlq", aws.ToString(in.Target.DeadLetterConfig.Arn))
+		assert.Equal(t, int32(3600), aws.ToInt32(in.Target.RetryPolicy.MaximumEventAgeInSeconds))
 	}
 }
 

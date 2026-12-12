@@ -732,6 +732,13 @@ def _lambda_env(
             f"arn:aws:iam::{DUMMY_ACCOUNT_ID}:role/dummy-scheduler-role"
         )
         base["SCHEDULER_GROUP_NAME"] = "default"
+    if handler == "watchdog":
+        # The watchdog creates the SLA schedules, so envcheck requires their
+        # DLQ, e2e or not. Nothing sends to it here (no Scheduler, and the
+        # harness invokes sla-monitor directly), so the queue is not created.
+        base["SLA_SCHEDULE_DLQ_ARN"] = (
+            f"arn:aws:sqs:{REGION}:{DUMMY_ACCOUNT_ID}:{PREFIX}-sla-schedule-dlq"
+        )
     if handler == "alert-dispatcher":
         base["ALERT_QUEUE_URL"] = alert_queue_url
         # Outside e2e there is no Slack token, so the dispatcher runs in
