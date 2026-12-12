@@ -51,6 +51,15 @@ resource "aws_cloudwatch_event_target" "event_sink" {
   event_bus_name = aws_cloudwatch_event_bus.interlock.name
   target_id      = "event-sink-lambda"
   arn            = aws_lambda_function.event_sink.arn
+
+  dead_letter_config {
+    arn = aws_sqs_queue.event_sink_delivery_dlq.arn
+  }
+
+  retry_policy {
+    maximum_event_age_in_seconds = local.sink_delivery_max_event_age
+    maximum_retry_attempts       = local.sink_delivery_max_retries
+  }
 }
 
 resource "aws_lambda_permission" "event_sink_eventbridge" {
@@ -59,6 +68,50 @@ resource "aws_lambda_permission" "event_sink_eventbridge" {
   function_name = aws_lambda_function.event_sink.function_name
   principal     = "events.amazonaws.com"
   source_arn    = aws_cloudwatch_event_rule.all_events.arn
+}
+
+# -----------------------------------------------------------------------------
+# Events EventBridge could not hand to the event-sink (both sink rules). The
+# AWS default keeps retrying for 24 hours; one hour bounds how long a gap in
+# the events table goes unnoticed before the queue's depth alarm fires.
+# Encrypted like the alert queues (alerting.tf), since EventBridge sends as
+# events.amazonaws.com.
+# -----------------------------------------------------------------------------
+
+locals {
+  sink_delivery_max_event_age = 3600
+  sink_delivery_max_retries   = 185
+}
+
+resource "aws_sqs_queue" "event_sink_delivery_dlq" {
+  name                              = "${var.environment}-interlock-event-sink-delivery-dlq"
+  message_retention_seconds         = 1209600 # 14 days
+  kms_master_key_id                 = local.kms_key_arn
+  kms_data_key_reuse_period_seconds = var.kms_key != null ? 300 : null
+  sqs_managed_sse_enabled           = var.kms_key == null ? true : null
+  tags                              = var.tags
+}
+
+resource "aws_sqs_queue_policy" "event_sink_delivery_dlq" {
+  queue_url = aws_sqs_queue.event_sink_delivery_dlq.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Principal = { Service = "events.amazonaws.com" }
+      Action    = "sqs:SendMessage"
+      Resource  = aws_sqs_queue.event_sink_delivery_dlq.arn
+      Condition = {
+        ArnEquals = {
+          "aws:SourceArn" = [
+            aws_cloudwatch_event_rule.all_events.arn,
+            aws_cloudwatch_event_rule.cw_alarm_log.arn,
+          ]
+        }
+      }
+    }]
+  })
 }
 
 # -----------------------------------------------------------------------------
@@ -217,6 +270,15 @@ resource "aws_cloudwatch_event_target" "cw_alarm_event_sink" {
   rule      = aws_cloudwatch_event_rule.cw_alarm_log.name
   target_id = "cw-alarm-event-sink"
   arn       = aws_lambda_function.event_sink.arn
+
+  dead_letter_config {
+    arn = aws_sqs_queue.event_sink_delivery_dlq.arn
+  }
+
+  retry_policy {
+    maximum_event_age_in_seconds = local.sink_delivery_max_event_age
+    maximum_retry_attempts       = local.sink_delivery_max_retries
+  }
 
   input_transformer {
     input_paths = {

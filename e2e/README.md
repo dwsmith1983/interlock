@@ -92,6 +92,12 @@ code path first and assert the exact values it produces.
   Scheduler's delivery and retries, its sends to the DLQ, the sla-monitor's
   on-failure destination and the roles' SQS and KMS permissions do not run:
   deploy.py gives the watchdog a queue ARN and creates no queue.
+- The event-sink delivery DLQ. deploy.py creates the queue and gives the
+  sink rule's target its DLQ and one-hour retry policy, but LocalStack 3.7.2
+  logs an event it could not hand to the function and drops it, without
+  sending it to the target's DLQ. Not run: a real delivery failure, the
+  queue's policy, KMS, and the `cw-alarm-log` target, since the e2e deploy
+  has no alarm rules.
 - Glue, EMR, EMR Serverless, Airflow and Databricks request shapes. Only
   the HTTP, `lambda` and `step-function` triggers run; the `lambda` job is
   interlock's own orchestrator called with a mode it rejects, so the

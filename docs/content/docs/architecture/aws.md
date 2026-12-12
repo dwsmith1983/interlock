@@ -180,7 +180,7 @@ See [Watchdog](../watchdog) for the full algorithm.
 
 Receives EventBridge events via a rule that matches all `source: "interlock"` events. Writes each event to the events table with the pipeline ID as PK and a composite `{tsMillis}#{eventType}#{hash}` as SK, where `hash` is taken from the event's content, and keeps the event's details in the `detail` map. TTL is set based on `EVENTS_TTL_DAYS` (default: 90).
 
-**Error handling**: EventBridge invokes the function asynchronously. An event that fails every try, or exceeds the maximum event age, goes to the event-sink DLQ through the function's on-failure destination. Retries and the maximum event age stay at Lambda's defaults (2 retries, 6 hours). See [Unwritten Events](../../deployment/terraform/#unwritten-events).
+**Error handling**: EventBridge invokes the function asynchronously. An event that fails every try, or exceeds the maximum event age, goes to the event-sink DLQ through the function's on-failure destination. Retries and the maximum event age stay at Lambda's defaults (2 retries, 6 hours). See [Unwritten Events](../../deployment/terraform/#unwritten-events). An event EventBridge could not hand to the function, from either of its two rules, goes to the event-sink delivery DLQ: after up to an hour of retries for a retryable error such as throttling, at once for an error such as a missing permission. See [Undelivered Events](../../deployment/terraform/#undelivered-events).
 
 ### alert-dispatcher
 
@@ -298,7 +298,7 @@ The Terraform module creates CloudWatch alarms across six categories to monitor 
 |---|---|---|---|
 | Lambda errors | 6 (one per function) | `Errors` | `>= 1` per 5-minute period |
 | SFN failures | 1 (pipeline state machine) | `ExecutionsFailed` | `>= 1` per 5-minute period |
-| DLQ depth | 5 (control, joblog, alert, event-sink and SLA schedule queues) | `ApproximateNumberOfMessagesVisible` | `>= 1` |
+| DLQ depth | 6 (control, joblog, alert, event-sink, event-sink delivery and SLA schedule queues) | `ApproximateNumberOfMessagesVisible` | `>= 1` |
 | Stream iterator age | 1 (stream-router, covers the control and joblog streams) | `IteratorAge` | `>= 300,000ms` (5 min) |
 | Alert rule delivery | 2 (`alert_events` and `cw_alarm_alert` rules to the alert queue), plus one per level rule of `alert_sns_topic_arns` | `FailedInvocations` | `>= 1` per 5-minute period |
 | Watchdog heartbeat | 1 (watchdog function, fires when it stops running) | `Invocations` | `< 1` per 5-minute period for `watchdog_heartbeat_minutes` (default 15); no data counts as breaching |
@@ -354,7 +354,7 @@ deploy/
     ├── dynamodb.tf          # 4 tables (control, joblog, rerun, events)
     ├── lambda.tf            # 6 functions, IAM, DLQs, event source mappings
     ├── stepfunctions.tf     # State machine + execution role
-    ├── eventbridge.tf       # Custom bus, watchdog schedule, event-sink, alert and alarm rules
+    ├── eventbridge.tf       # Custom bus, watchdog schedule, event-sink, alert and alarm rules, event-sink delivery DLQ
     ├── alerting.tf          # SQS alert queue, its DLQ and the alert-dispatcher mapping
     ├── cloudwatch.tf        # CloudWatch alarms
     ├── scheduler.tf         # SLA schedule group, Scheduler role, schedule permissions
