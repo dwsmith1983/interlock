@@ -1,6 +1,6 @@
 # -----------------------------------------------------------------------------
 # CloudWatch alarms: Lambda errors, SFN failures, DLQ depth, stream lag,
-# alert rule delivery failures, watchdog heartbeat
+# alert rule delivery failures, watchdog heartbeat, component composites
 # -----------------------------------------------------------------------------
 
 locals {
@@ -12,6 +12,15 @@ locals {
     watchdog         = aws_lambda_function.watchdog
     event_sink       = aws_lambda_function.event_sink
     alert_dispatcher = aws_lambda_function.alert_dispatcher
+  }
+
+  # Each component's Lambda, keyed by component. Its Errors alarm joins the
+  # component's composite alarm; the other Lambdas' Errors alarms notify alone.
+  component_lambdas = {
+    stream    = "stream_router"
+    execution = "orchestrator"
+    watchdog  = "watchdog"
+    alerting  = "alert_dispatcher"
   }
 
   # DLQ resources keyed by a short label.
@@ -77,7 +86,7 @@ resource "aws_cloudwatch_metric_alarm" "lambda_errors" {
     FunctionName = each.value.function_name
   }
 
-  alarm_actions = local.alarm_actions
+  alarm_actions = contains(values(local.component_lambdas), each.key) ? [] : local.alarm_actions
   tags          = var.tags
 }
 
@@ -101,8 +110,7 @@ resource "aws_cloudwatch_metric_alarm" "sfn_failures" {
     StateMachineArn = aws_sfn_state_machine.pipeline.arn
   }
 
-  alarm_actions = local.alarm_actions
-  tags          = var.tags
+  tags = var.tags
 }
 
 # =============================================================================
@@ -151,8 +159,7 @@ resource "aws_cloudwatch_metric_alarm" "stream_iterator_age" {
     FunctionName = aws_lambda_function.stream_router.function_name
   }
 
-  alarm_actions = local.alarm_actions
-  tags          = var.tags
+  tags = var.tags
 }
 
 # =============================================================================
@@ -178,8 +185,7 @@ resource "aws_cloudwatch_metric_alarm" "alert_rule_failed_invocations" {
     each.value.bus == null ? {} : { EventBusName = each.value.bus },
   )
 
-  alarm_actions = local.alarm_actions
-  tags          = var.tags
+  tags = var.tags
 }
 
 # =============================================================================
@@ -205,8 +211,7 @@ resource "aws_cloudwatch_metric_alarm" "watchdog_heartbeat" {
     FunctionName = aws_lambda_function.watchdog.function_name
   }
 
-  alarm_actions = local.alarm_actions
-  tags          = var.tags
+  tags = var.tags
 
   lifecycle {
     precondition {
@@ -217,4 +222,46 @@ resource "aws_cloudwatch_metric_alarm" "watchdog_heartbeat" {
       error_message = "watchdog_heartbeat_minutes must be at least twice the watchdog_schedule interval, or one late run raises the alarm."
     }
   }
+}
+
+# =============================================================================
+# 7. Component Composite Alarms: one notification per fault
+# =============================================================================
+
+locals {
+  # A new aws_cloudwatch_metric_alarm resource must join a component here or
+  # alarms_notifying_alone below, and the alarm list in
+  # tests/composite_alarms.tftest.hcl. The test cannot list resources by type,
+  # so an alarm left out of all three never reaches Slack and the tests pass.
+  #
+  # Alarms that clear by themselves, grouped by component: each component's
+  # Lambda Errors alarm plus the alarms one of its faults raises with it.
+  component_alarms = {
+    for k, others in {
+      stream    = [aws_cloudwatch_metric_alarm.stream_iterator_age.alarm_name]
+      execution = [aws_cloudwatch_metric_alarm.sfn_failures.alarm_name]
+      watchdog  = [aws_cloudwatch_metric_alarm.watchdog_heartbeat.alarm_name]
+      alerting  = [for a in aws_cloudwatch_metric_alarm.alert_rule_failed_invocations : a.alarm_name]
+    } : k => concat([aws_cloudwatch_metric_alarm.lambda_errors[local.component_lambdas[k]].alarm_name], others)
+  }
+
+  # Alarms that notify alone: the dead-letter queue alarms, which stay in ALARM
+  # until the queue is drained and would hide later faults inside a composite,
+  # and the Errors alarms of Lambdas outside any component.
+  alarms_notifying_alone = concat(
+    [for a in aws_cloudwatch_metric_alarm.dlq_messages : a.alarm_name],
+    [for k, a in aws_cloudwatch_metric_alarm.lambda_errors : a.alarm_name if !contains(values(local.component_lambdas), k)],
+  )
+}
+
+# A fault often raises several alarms of one component. The members carry no
+# actions; the composite notifies once when the first of them goes to ALARM.
+resource "aws_cloudwatch_composite_alarm" "component" {
+  for_each = local.component_alarms
+
+  alarm_name        = "${var.environment}-interlock-component-${each.key}"
+  alarm_rule        = join(" OR ", [for name in each.value : "ALARM(\"${name}\")"])
+  alarm_description = "Interlock ${each.key} component: one or more of ${join(", ", each.value)} is in ALARM. The state reason names the alarm that changed."
+  alarm_actions     = local.alarm_actions
+  tags              = var.tags
 }

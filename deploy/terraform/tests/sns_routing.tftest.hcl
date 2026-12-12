@@ -1,5 +1,6 @@
 # Problem events go to the SNS topics given for their criticality, one rule per
-# level with a topic. Every CloudWatch alarm notifies the critical topics.
+# level with a topic. CloudWatch alarms notify the critical topics, through a
+# component's composite alarm or alone.
 
 mock_provider "aws" {
   source = "./tests/mocks"
@@ -86,18 +87,16 @@ run "level_rules_send_problems_to_their_topics" {
   assert {
     condition = alltrue([
       for a in concat(
-        values(aws_cloudwatch_metric_alarm.lambda_errors),
+        values(aws_cloudwatch_composite_alarm.component),
         values(aws_cloudwatch_metric_alarm.dlq_messages),
-        values(aws_cloudwatch_metric_alarm.alert_rule_failed_invocations),
         [
-          aws_cloudwatch_metric_alarm.sfn_failures,
-          aws_cloudwatch_metric_alarm.stream_iterator_age,
-          aws_cloudwatch_metric_alarm.watchdog_heartbeat,
+          aws_cloudwatch_metric_alarm.lambda_errors["sla_monitor"],
+          aws_cloudwatch_metric_alarm.lambda_errors["event_sink"],
         ],
       ) :
       a.alarm_actions == toset(var.alert_sns_topic_arns["critical"]) && try(length(a.ok_actions), 0) == 0
     ])
-    error_message = "Every alarm must notify the critical topics on ALARM and nothing on OK."
+    error_message = "The composites and the alarms that notify alone must notify the critical topics on ALARM and nothing on OK."
   }
 }
 
@@ -113,6 +112,7 @@ run "alarms_notify_nothing_without_critical_topics" {
   assert {
     condition = alltrue([
       for a in concat(
+        values(aws_cloudwatch_composite_alarm.component),
         values(aws_cloudwatch_metric_alarm.lambda_errors),
         values(aws_cloudwatch_metric_alarm.dlq_messages),
         values(aws_cloudwatch_metric_alarm.alert_rule_failed_invocations),

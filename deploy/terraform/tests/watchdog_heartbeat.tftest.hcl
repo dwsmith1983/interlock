@@ -21,7 +21,7 @@ run "heartbeat_alarm_watches_watchdog_invocations" {
 
   assert {
     condition     = aws_cloudwatch_metric_alarm.watchdog_heartbeat.alarm_name == "test-interlock-watchdog-heartbeat"
-    error_message = "The heartbeat alarm must be named with the interlock- prefix, so the alarm rule sends it to Slack."
+    error_message = "The heartbeat alarm must be named with the interlock- prefix, so its changes reach the events table."
   }
 
   assert {
@@ -63,12 +63,16 @@ run "heartbeat_alarm_watches_watchdog_invocations" {
     error_message = "Missing Invocations data must count as breaching."
   }
 
+  # It notifies through the watchdog component, so a stalled watchdog that also
+  # errors pages once.
   assert {
     condition = (
-      aws_cloudwatch_metric_alarm.watchdog_heartbeat.alarm_actions == toset(["arn:aws:sns:eu-west-1:123456789012:ops"]) &&
-      try(length(aws_cloudwatch_metric_alarm.watchdog_heartbeat.ok_actions), 0) == 0
+      try(length(aws_cloudwatch_metric_alarm.watchdog_heartbeat.alarm_actions), 0) == 0 &&
+      try(length(aws_cloudwatch_metric_alarm.watchdog_heartbeat.ok_actions), 0) == 0 &&
+      strcontains(aws_cloudwatch_composite_alarm.component["watchdog"].alarm_rule, "ALARM(\"test-interlock-watchdog-heartbeat\")") &&
+      aws_cloudwatch_composite_alarm.component["watchdog"].alarm_actions == toset(["arn:aws:sns:eu-west-1:123456789012:ops"])
     )
-    error_message = "The heartbeat alarm must notify the critical topics on ALARM only."
+    error_message = "The heartbeat alarm must notify through the watchdog composite, which notifies the critical topics."
   }
 }
 

@@ -303,7 +303,9 @@ The Terraform module creates CloudWatch alarms across six categories to monitor 
 | Alert rule delivery | 2 (`alert_events` and `cw_alarm_alert` rules to the alert queue), plus one per level rule of `alert_sns_topic_arns` | `FailedInvocations` | `>= 1` per 5-minute period |
 | Watchdog heartbeat | 1 (watchdog function, fires when it stops running) | `Invocations` | `< 1` per 5-minute period for `watchdog_heartbeat_minutes` (default 15); no data counts as breaching |
 
-Alarm state changes are reshaped into `INFRA_ALARM` events via EventBridge input transformers. Every state change goes to event-sink; only a change to `ALARM` goes to the alert queue and alert-dispatcher. Alarms also notify the `critical` topics of `alert_sns_topic_arns` on `ALARM`, when set.
+Four composite alarms, `{env}-interlock-component-<component>` for `stream`, `execution`, `watchdog` and `alerting`, group the alarms that clear by themselves, so one fault notifies once. The DLQ depth alarms and the sla-monitor and event-sink `Errors` alarms notify alone.
+
+Alarm state changes are reshaped into `INFRA_ALARM` events via EventBridge input transformers. Every state change of every alarm goes to event-sink; only a change to `ALARM` of a composite or of an alarm that notifies alone goes to the alert queue and alert-dispatcher. The same alarms notify the `critical` topics of `alert_sns_topic_arns` on `ALARM`, when set.
 
 See [Alerting](../../reference/alerting/#cloudwatch-alarms) for details on the event flow and consumer patterns.
 

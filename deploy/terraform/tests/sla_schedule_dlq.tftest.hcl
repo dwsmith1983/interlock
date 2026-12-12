@@ -164,7 +164,7 @@ run "sla_schedule_queue_has_a_depth_alarm" {
     error_message = "The SLA schedule queue must have a depth alarm."
   }
 
-  # The alarm rules match the prefix, so the alarm reaches Slack.
+  # The alarm rules match the name, so the alarm reaches the events table and Slack.
   assert {
     condition     = aws_cloudwatch_metric_alarm.dlq_messages["sla_schedule"].alarm_name == "test-interlock-dlq-sla_schedule-depth"
     error_message = "The SLA schedule queue's alarm must be named like the other queue alarms."
