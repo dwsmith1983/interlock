@@ -94,7 +94,7 @@ run "event_sink_queue_has_a_depth_alarm" {
   }
 
   assert {
-    condition     = toset(keys(aws_cloudwatch_metric_alarm.dlq_messages)) == toset(["sr_control", "sr_joblog", "alert", "event_sink"])
+    condition     = toset(keys(aws_cloudwatch_metric_alarm.dlq_messages)) == toset(["sr_control", "sr_joblog", "alert", "event_sink", "sla_schedule"])
     error_message = "Every dead-letter queue must have a depth alarm."
   }
 }

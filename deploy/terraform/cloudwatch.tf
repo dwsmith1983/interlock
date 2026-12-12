@@ -16,10 +16,11 @@ locals {
 
   # DLQ resources keyed by a short label.
   dlq_queues = {
-    sr_control = aws_sqs_queue.stream_router_control_dlq
-    sr_joblog  = aws_sqs_queue.stream_router_joblog_dlq
-    alert      = aws_sqs_queue.alert_dlq
-    event_sink = aws_sqs_queue.event_sink_dlq
+    sr_control   = aws_sqs_queue.stream_router_control_dlq
+    sr_joblog    = aws_sqs_queue.stream_router_joblog_dlq
+    alert        = aws_sqs_queue.alert_dlq
+    event_sink   = aws_sqs_queue.event_sink_dlq
+    sla_schedule = aws_sqs_queue.sla_schedule_dlq
   }
 
   # Rules that send alerts to the alert queue or SNS, with the bus their metrics carry

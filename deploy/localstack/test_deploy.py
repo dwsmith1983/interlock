@@ -19,6 +19,8 @@ import deploy
 
 SFN_ARN = f"arn:aws:states:{deploy.REGION}:{deploy.DUMMY_ACCOUNT_ID}:stateMachine:{deploy.STATE_MACHINE_NAME}"
 SCHEDULER_VARS = ("SLA_MONITOR_ARN", "SCHEDULER_ROLE_ARN", "SCHEDULER_GROUP_NAME")
+# Only the watchdog creates SLA schedules, so only it names their DLQ.
+SLA_SCHEDULE_DLQ_ARN = f"arn:aws:sqs:{deploy.REGION}:{deploy.DUMMY_ACCOUNT_ID}:{deploy.PREFIX}-sla-schedule-dlq"
 CLOCK_URL = f"{deploy.E2E_MOCK_URL}/clock"
 
 
@@ -33,6 +35,9 @@ class LambdaEnvTest(unittest.TestCase):
         self.assertEqual(deploy._lambda_env("sla-monitor", SFN_ARN)["SKIP_SCHEDULER"], "true")
         watchdog = deploy._lambda_env("watchdog", SFN_ARN)
         self.assertEqual([v for v in SCHEDULER_VARS if v in watchdog], [])
+        # envcheck requires it for the watchdog, which must boot outside e2e too.
+        self.assertEqual(watchdog["SLA_SCHEDULE_DLQ_ARN"], SLA_SCHEDULE_DLQ_ARN)
+        self.assertNotIn("SLA_SCHEDULE_DLQ_ARN", deploy._lambda_env("sla-monitor", SFN_ARN))
 
     def test_lambda_env_scheduler_skipped_outside_e2e(self) -> None:
         # LocalStack Community has no EventBridge Scheduler, so both Lambdas
@@ -84,6 +89,8 @@ class LambdaEnvTest(unittest.TestCase):
                 env = deploy._lambda_env(handler, SFN_ARN, e2e=True)
                 for var in SCHEDULER_VARS:
                     self.assertTrue(env.get(var), f"{handler} missing {var}")
+        self.assertEqual(deploy._lambda_env("watchdog", SFN_ARN, e2e=True)["SLA_SCHEDULE_DLQ_ARN"], SLA_SCHEDULE_DLQ_ARN)
+        self.assertNotIn("SLA_SCHEDULE_DLQ_ARN", deploy._lambda_env("sla-monitor", SFN_ARN, e2e=True))
 
 
 class ParseArgsTest(unittest.TestCase):
@@ -169,7 +176,7 @@ class CmdDeployTest(unittest.TestCase):
         orch = updated[f"{deploy.PREFIX}-orchestrator"]
         self.assertEqual(orch["DISABLE_SSRF_PROTECTION"], "true")
         watchdog = updated[f"{deploy.PREFIX}-watchdog"]
-        for var in (*SCHEDULER_VARS, "E2E_SCHEDULE_TABLE"):
+        for var in (*SCHEDULER_VARS, "SLA_SCHEDULE_DLQ_ARN", "E2E_SCHEDULE_TABLE"):
             self.assertTrue(watchdog.get(var), f"watchdog lost {var}")
 
     def test_ensure_lambdas_e2e_forwards_hooks(self) -> None:

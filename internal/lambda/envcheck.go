@@ -11,7 +11,7 @@ import (
 var requiredEnvVars = map[string][]string{
 	"stream-router":    {"CONTROL_TABLE", "JOBLOG_TABLE", "RERUN_TABLE", "STATE_MACHINE_ARN", "EVENT_BUS_NAME"},
 	"orchestrator":     {"CONTROL_TABLE", "JOBLOG_TABLE", "RERUN_TABLE", "STATE_MACHINE_ARN", "EVENT_BUS_NAME"},
-	"watchdog":         {"CONTROL_TABLE", "JOBLOG_TABLE", "RERUN_TABLE", "EVENT_BUS_NAME"},
+	"watchdog":         {"CONTROL_TABLE", "JOBLOG_TABLE", "RERUN_TABLE", "EVENT_BUS_NAME", "SLA_SCHEDULE_DLQ_ARN"},
 	"sla-monitor":      {"CONTROL_TABLE", "JOBLOG_TABLE", "RERUN_TABLE", "EVENT_BUS_NAME", "SLA_MONITOR_ARN", "SCHEDULER_ROLE_ARN", "SCHEDULER_GROUP_NAME"},
 	"event-sink":       {"EVENTS_TABLE"},
 	"alert-dispatcher": {"EVENTS_TABLE", "EVENTS_TTL_DAYS", "ALERT_QUEUE_URL"},

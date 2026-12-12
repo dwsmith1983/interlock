@@ -15,14 +15,16 @@ func TestValidateEnv_MissingVars(t *testing.T) {
 	assert.Contains(t, err.Error(), "JOBLOG_TABLE")
 	assert.Contains(t, err.Error(), "RERUN_TABLE")
 	assert.Contains(t, err.Error(), "EVENT_BUS_NAME")
+	assert.Contains(t, err.Error(), "SLA_SCHEDULE_DLQ_ARN")
 }
 
 func TestValidateEnv_AllSet(t *testing.T) {
 	envVars := map[string]string{
-		"CONTROL_TABLE":  "ctl",
-		"JOBLOG_TABLE":   "jl",
-		"RERUN_TABLE":    "rr",
-		"EVENT_BUS_NAME": "bus",
+		"CONTROL_TABLE":        "ctl",
+		"JOBLOG_TABLE":         "jl",
+		"RERUN_TABLE":          "rr",
+		"EVENT_BUS_NAME":       "bus",
+		"SLA_SCHEDULE_DLQ_ARN": "arn:aws:sqs:us-east-1:123:sla-schedule-dlq",
 	}
 	for k, v := range envVars {
 		t.Setenv(k, v)

@@ -77,8 +77,20 @@ func SLAScheduleName(pipelineID, scheduleID, date, suffix string) string {
 	return fmt.Sprintf("%s-%s-%s-sla-%s", pipelineID, scheduleID, date, suffix)
 }
 
+// slaScheduleMaxEventAge is how long Scheduler keeps retrying an SLA alert it
+// could not deliver before sending it to the DLQ: a breach alert more than an
+// hour late goes to the queue, whose depth alarm fires.
+const slaScheduleMaxEventAge = 3600
+
+// slaScheduleMaxRetries is the service maximum, set explicitly because AWS does
+// not document Scheduler's default. slaScheduleMaxEventAge is the bound that
+// matters.
+const slaScheduleMaxRetries = 185
+
 // createOneTimeSchedule creates a one-time EventBridge Scheduler entry that
 // invokes the SLA monitor Lambda at the given timestamp with the given payload.
+// An invoke Scheduler could not make within slaScheduleMaxEventAge goes to
+// d.SchedulerDLQARN.
 func createOneTimeSchedule(ctx context.Context, d *Deps, name, timestamp string, payload SLAMonitorInput) error {
 	if SkipScheduler() {
 		d.Logger.InfoContext(ctx, "SKIP_SCHEDULER set, no-op CreateSchedule",
@@ -107,6 +119,13 @@ func createOneTimeSchedule(ctx context.Context, d *Deps, name, timestamp string,
 			Arn:     aws.String(d.SLAMonitorARN),
 			RoleArn: aws.String(d.SchedulerRoleARN),
 			Input:   aws.String(string(payloadJSON)),
+			DeadLetterConfig: &schedulerTypes.DeadLetterConfig{
+				Arn: aws.String(d.SchedulerDLQARN),
+			},
+			RetryPolicy: &schedulerTypes.RetryPolicy{
+				MaximumEventAgeInSeconds: aws.Int32(slaScheduleMaxEventAge),
+				MaximumRetryAttempts:     aws.Int32(slaScheduleMaxRetries),
+			},
 		},
 	})
 	if err != nil {

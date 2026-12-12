@@ -53,6 +53,7 @@ const (
 	alertQueue      = prefix + "-alerts-capture" // the alert rule's second target; the dispatcher consumes the alert queue
 	sinkDLQ         = prefix + "-event-sink-dlq"
 	alertDLQ        = prefix + "-alert-dlq"
+	slaScheduleDLQ  = "arn:aws:sqs:us-east-1:000000000000:" + prefix + "-sla-schedule-dlq"
 	eventBus        = prefix + "-events"
 	snsQueuePrefix  = prefix + "-sns-capture-" // + level, a queue per topic
 	watchdogFn      = prefix + "-watchdog"
@@ -860,6 +861,8 @@ type schedule struct {
 	State      string `dynamodbav:"state"`
 	TargetArn  string `dynamodbav:"targetArn"`
 	Input      string `dynamodbav:"input"`
+	DLQArn     string `dynamodbav:"deadLetterArn"`
+	MaxAge     int    `dynamodbav:"maximumEventAgeInSeconds"`
 	at         time.Time
 }
 

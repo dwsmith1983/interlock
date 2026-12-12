@@ -87,6 +87,11 @@ code path first and assert the exact values it produces.
   and only records the schedules; `fireDueSchedules` invokes sla-monitor for
   the due ones, so a scheduled `SLA_WARNING` or `SLA_BREACH` arrives only in
   a scenario that calls it.
+- The SLA schedule DLQ. `TestScenarioSLAMet` checks that every schedule the
+  watchdog records names the queue and a maximum event age of one hour, but
+  Scheduler's delivery and retries, its sends to the DLQ, the sla-monitor's
+  on-failure destination and the roles' SQS and KMS permissions do not run:
+  deploy.py gives the watchdog a queue ARN and creates no queue.
 - Glue, EMR, EMR Serverless, Airflow and Databricks request shapes. Only
   the HTTP, `lambda` and `step-function` triggers run; the `lambda` job is
   interlock's own orchestrator called with a mode it rejects, so the
