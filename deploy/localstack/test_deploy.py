@@ -309,20 +309,22 @@ class AlertRuleTest(unittest.TestCase):
                 self.assertEqual([(t["Id"], t["Arn"]) for t in targets], list(zip(ids, ["queue-arn", capture])))
 
 
+def _dlq_client() -> mock.MagicMock:
+    """A client whose queues have URL url:<name> and ARN dlq-arn."""
+    client = mock.MagicMock()
+    client.create_queue.side_effect = lambda QueueName, Attributes: {"QueueUrl": f"url:{QueueName}"}
+    client.get_queue_url.side_effect = lambda QueueName: {"QueueUrl": f"url:{QueueName}"}
+    client.get_queue_attributes.return_value = {"Attributes": {"QueueArn": "dlq-arn"}}
+    return client
+
+
 class EventSinkFailureDestinationTest(unittest.TestCase):
     DLQ = f"{deploy.PREFIX}-event-sink-dlq"
-
-    def _client(self) -> mock.MagicMock:
-        client = mock.MagicMock()
-        client.create_queue.side_effect = lambda QueueName, Attributes: {"QueueUrl": f"url:{QueueName}"}
-        client.get_queue_url.side_effect = lambda QueueName: {"QueueUrl": f"url:{QueueName}"}
-        client.get_queue_attributes.return_value = {"Attributes": {"QueueArn": "dlq-arn"}}
-        return client
 
     def test_failed_events_go_to_the_dlq(self) -> None:
         # As lambda.tf: event_sink_dlq keeps 14 days, and the event invoke
         # config sends a failed event there, retries left at Lambda's default.
-        client = self._client()
+        client = _dlq_client()
         with mock.patch.object(deploy, "_client", return_value=client), \
                 contextlib.redirect_stdout(io.StringIO()):
             deploy.ensure_event_sink_failure_destination()
@@ -336,14 +338,36 @@ class EventSinkFailureDestinationTest(unittest.TestCase):
         )
 
     def test_teardown_deletes_the_queues(self) -> None:
-        client = self._client()
+        client = _dlq_client()
         with mock.patch.object(deploy, "_client", return_value=client), \
                 contextlib.redirect_stdout(io.StringIO()):
             deploy.delete_queues()
         self.assertEqual(client.delete_queue.call_args_list, [
             mock.call(QueueUrl=f"url:{name}")
-            for name in (deploy.ALERT_QUEUE_NAME, deploy.ALERT_DLQ_NAME, deploy.ALERT_CAPTURE_QUEUE_NAME, self.DLQ)
+            for name in (
+                deploy.ALERT_QUEUE_NAME, deploy.ALERT_DLQ_NAME, deploy.ALERT_CAPTURE_QUEUE_NAME, self.DLQ,
+                f"{deploy.PREFIX}-event-sink-delivery-dlq",
+            )
         ])
+
+
+class EventSinkDeliveryTest(unittest.TestCase):
+    def test_undelivered_events_go_to_the_delivery_queue(self) -> None:
+        # As eventbridge.tf: the sink target gives up after an hour and sends
+        # the event to a queue that keeps it 14 days.
+        client = _dlq_client()
+        with mock.patch.object(deploy, "_client", return_value=client), \
+                contextlib.redirect_stdout(io.StringIO()):
+            deploy.ensure_event_rule_to_sink("sink-arn")
+        client.create_queue.assert_called_once_with(
+            QueueName=f"{deploy.PREFIX}-event-sink-delivery-dlq", Attributes={"MessageRetentionPeriod": "1209600"}
+        )
+        self.assertEqual(client.put_targets.call_args.kwargs["Targets"], [{
+            "Id": "event-sink-lambda",
+            "Arn": "sink-arn",
+            "DeadLetterConfig": {"Arn": "dlq-arn"},
+            "RetryPolicy": {"MaximumEventAgeInSeconds": 3600, "MaximumRetryAttempts": 185},
+        }])
 
 
 class SnsRoutingTest(unittest.TestCase):

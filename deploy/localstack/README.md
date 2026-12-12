@@ -45,9 +45,9 @@ make -f deploy/localstack/Makefile localstack-down
 | Lambda | `local-interlock-{stream-router,orchestrator,sla-monitor,watchdog,event-sink,alert-dispatcher}` |
 | DynamoDB | `local-interlock-{control,joblog,events,rerun}` (streams on control + joblog; index `live` on control) |
 | EventBridge bus | `local-interlock-events` |
-| EventBridge rule | `local-interlock-events-to-sink` → event-sink Lambda |
+| EventBridge rule | `local-interlock-events-to-sink` → event-sink Lambda (an event it could not deliver goes to `local-interlock-event-sink-delivery-dlq`, after up to an hour of retries for a retryable error) |
 | EventBridge rule | `local-interlock-events-to-alerts` → SQS alerts queue |
-| SQS | `local-interlock-alerts`, `local-interlock-alert-dlq`, `local-interlock-event-sink-dlq`, `local-interlock-alerts-capture` (e2e) |
+| SQS | `local-interlock-alerts`, `local-interlock-alert-dlq`, `local-interlock-event-sink-dlq`, `local-interlock-event-sink-delivery-dlq`, `local-interlock-alerts-capture` (e2e) |
 | SQS redrive | `local-interlock-alerts` → `local-interlock-alert-dlq` after 10 receives |
 | Lambda failure destination | event-sink → `local-interlock-event-sink-dlq` (an event that failed every try) |
 | Step Functions | `local-interlock-pipeline` (from `deploy/statemachine.asl.json`) |
@@ -71,8 +71,9 @@ containers on `interlock-net`, where `localstack` is its network alias.
 - **CloudWatch alarms** and alarm-driven EventBridge rules.
 - **KMS-encrypted SQS** — the LocalStack stubbed KMS is not representative.
 - **Reserved concurrency, the stream DLQs, secrets**: not meaningful for local
-  smoke. The alert DLQ with its redrive, and the event-sink DLQ with its
-  failure destination, are deployed as in Terraform.
+  smoke. The alert DLQ with its redrive, the event-sink DLQ with its
+  failure destination, and the sink rule's delivery DLQ (without a queue
+  policy, which LocalStack does not enforce) are deployed as in Terraform.
 - **Pipeline configs and the mapping file**: `deploy.py` loads neither, so the
   Terraform plan-time checks do not run here. Write the mapping row by hand
   (unchecked) when a config names a calendar:

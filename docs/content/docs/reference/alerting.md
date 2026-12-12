@@ -313,6 +313,8 @@ Records expire after a configurable TTL (default: 90 days via the `events_table_
 
 An event the event-sink could not write is kept for 14 days in the event-sink DLQ, which has its own [alarm](#cloudwatch-alarms). See [Unwritten Events](../../deployment/terraform/#unwritten-events) for what a message holds and how to write the event later.
 
+An event EventBridge could not hand to the event-sink within an hour is kept for 14 days in the event-sink delivery DLQ, which also has an [alarm](#cloudwatch-alarms). See [Undelivered Events](../../deployment/terraform/#undelivered-events).
+
 An SLA warning or breach that Scheduler could not deliver within an hour, or that the sla-monitor failed on, is kept for 14 days in the SLA schedule DLQ, which also has an [alarm](#cloudwatch-alarms). See [Undelivered SLA Alerts](../../deployment/terraform/#undelivered-sla-alerts).
 
 #### Querying Events
@@ -406,7 +408,7 @@ The Terraform module creates CloudWatch alarms that monitor infrastructure healt
 |---|---|---|---|
 | Lambda errors | 6 (one per function) | `Errors` | `>= 1` per 5-minute period |
 | Step Functions failures | 1 | `ExecutionsFailed` | `>= 1` per 5-minute period |
-| DLQ depth | 5 (control, joblog, alert, event-sink, SLA schedule) | `ApproximateNumberOfMessagesVisible` | `>= 1` |
+| DLQ depth | 6 (control, joblog, alert, event-sink, event-sink delivery, SLA schedule) | `ApproximateNumberOfMessagesVisible` | `>= 1` |
 | Stream iterator age | 1 (stream-router, covers the control and joblog streams) | `IteratorAge` | `>= 300,000ms` (5 minutes) |
 | Alert rule delivery | 2 (the `alert_events` and `cw_alarm_alert` rules, which send alerts to the alert queue), plus one per level rule of `alert_sns_topic_arns` | `FailedInvocations` | `>= 1` per 5-minute period |
 | Watchdog heartbeat | 1 (`{environment}-interlock-watchdog-heartbeat`) | watchdog `Invocations` | `< 1` in every 5-minute period for `watchdog_heartbeat_minutes` (default 15); no data counts as breaching |

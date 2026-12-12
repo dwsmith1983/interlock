@@ -117,6 +117,10 @@ ALERT_QUEUE_ATTRIBUTES = {
     "VisibilityTimeout": "180",
 }
 EVENT_SINK_DLQ_NAME = f"{PREFIX}-event-sink-dlq"
+# Events EventBridge could not hand to the event-sink, as event_sink_delivery_dlq
+# and the sink targets' retry policy in deploy/terraform/eventbridge.tf
+EVENT_SINK_DELIVERY_DLQ_NAME = f"{PREFIX}-event-sink-delivery-dlq"
+SINK_RETRY_POLICY = {"MaximumEventAgeInSeconds": 3600, "MaximumRetryAttempts": 185}
 # e2e only: a second target of the alert rule, since the dispatcher consumes
 # the alert queue
 ALERT_CAPTURE_QUEUE_NAME = f"{PREFIX}-alerts-capture"
@@ -465,7 +469,13 @@ def ensure_event_sink_failure_destination() -> None:
 
 
 def delete_queues() -> None:
-    for name in (ALERT_QUEUE_NAME, ALERT_DLQ_NAME, ALERT_CAPTURE_QUEUE_NAME, EVENT_SINK_DLQ_NAME):
+    for name in (
+        ALERT_QUEUE_NAME,
+        ALERT_DLQ_NAME,
+        ALERT_CAPTURE_QUEUE_NAME,
+        EVENT_SINK_DLQ_NAME,
+        EVENT_SINK_DELIVERY_DLQ_NAME,
+    ):
         _delete_queue(name)
 
 
@@ -506,6 +516,8 @@ def ensure_event_bus() -> str:
 
 
 def ensure_event_rule_to_sink(event_sink_arn: str) -> None:
+    # No queue policy: LocalStack does not enforce one.
+    _, dlq_arn = ensure_queue(EVENT_SINK_DELIVERY_DLQ_NAME, DLQ_ATTRIBUTES)
     events = _client("events")
     pattern = {"source": ["interlock"]}
     events.put_rule(
@@ -518,9 +530,14 @@ def ensure_event_rule_to_sink(event_sink_arn: str) -> None:
     events.put_targets(
         Rule=RULE_ALL_EVENTS,
         EventBusName=EVENT_BUS_NAME,
-        Targets=[{"Id": "event-sink-lambda", "Arn": event_sink_arn}],
+        Targets=[{
+            "Id": "event-sink-lambda",
+            "Arn": event_sink_arn,
+            "DeadLetterConfig": {"Arn": dlq_arn},
+            "RetryPolicy": SINK_RETRY_POLICY,
+        }],
     )
-    print(f"  [events] rule {RULE_ALL_EVENTS} -> event-sink")
+    print(f"  [events] rule {RULE_ALL_EVENTS} -> event-sink, undelivered -> {EVENT_SINK_DELIVERY_DLQ_NAME}")
 
 
 def ensure_event_rule_to_alerts(alert_queue_arn: str, capture_queue_arn: str | None) -> None:
