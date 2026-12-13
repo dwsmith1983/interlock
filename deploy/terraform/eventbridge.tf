@@ -310,7 +310,8 @@ resource "aws_lambda_permission" "event_sink_cw_alarm" {
   source_arn    = aws_cloudwatch_event_rule.cw_alarm_log.arn
 }
 
-# Rule: ALARM state only → SQS alert queue (Slack)
+# Rule: ALARM state only → SQS alert queue (Slack). Only the component
+# composites and the alarms that notify alone, so one fault posts once.
 resource "aws_cloudwatch_event_rule" "cw_alarm_alert" {
   name           = "${var.environment}-interlock-cw-alarm-alert"
   description    = "Route interlock CloudWatch ALARM transitions to Slack"
@@ -321,7 +322,10 @@ resource "aws_cloudwatch_event_rule" "cw_alarm_alert" {
     source      = ["aws.cloudwatch"]
     detail-type = ["CloudWatch Alarm State Change"]
     detail = {
-      alarmName = [{ prefix = "${var.environment}-interlock-" }]
+      alarmName = concat(
+        [{ prefix = "${var.environment}-interlock-component-" }],
+        local.alarms_notifying_alone,
+      )
       state = {
         value = ["ALARM"]
       }

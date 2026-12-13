@@ -98,6 +98,10 @@ code path first and assert the exact values it produces.
   sending it to the target's DLQ. Not run: a real delivery failure, the
   queue's policy, KMS, and the `cw-alarm-log` target, since the e2e deploy
   has no alarm rules.
+- CloudWatch alarms, the component composite alarms among them. deploy.py
+  creates no alarms and no alarm rules, and LocalStack stores a composite
+  alarm without evaluating its rule, so which alarms notify, and how often,
+  is checked only by `terraform test`.
 - Glue, EMR, EMR Serverless, Airflow and Databricks request shapes. Only
   the HTTP, `lambda` and `step-function` triggers run; the `lambda` job is
   interlock's own orchestrator called with a mode it rejects, so the

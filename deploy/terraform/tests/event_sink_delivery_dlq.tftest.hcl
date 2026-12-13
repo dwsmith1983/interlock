@@ -127,7 +127,7 @@ run "delivery_queue_has_a_depth_alarm" {
     error_message = "The delivery queue must have a depth alarm."
   }
 
-  # The alarm rules match the prefix, so the alarm reaches Slack.
+  # The alarm rules match the name, so the alarm reaches the events table and Slack.
   assert {
     condition     = aws_cloudwatch_metric_alarm.dlq_messages["sink_delivery"].alarm_name == "test-interlock-dlq-sink_delivery-depth"
     error_message = "The delivery queue's alarm must be named like the other queue alarms."

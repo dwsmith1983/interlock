@@ -400,7 +400,7 @@ Since EventBridge supports many target types, you can build any alert delivery p
 
 ## CloudWatch Alarms
 
-The Terraform module creates CloudWatch alarms that monitor infrastructure health independently of pipeline events. Alarm state changes are reshaped into `INFRA_ALARM` events via EventBridge input transformers. Every state change of an Interlock alarm (to `ALARM`, `OK` or `INSUFFICIENT_DATA`) goes to event-sink; only a change to `ALARM` goes to the alert queue and Slack.
+The Terraform module creates CloudWatch alarms that monitor infrastructure health independently of pipeline events. Alarm state changes are reshaped into `INFRA_ALARM` events via EventBridge input transformers. Every state change of an Interlock alarm (to `ALARM`, `OK` or `INSUFFICIENT_DATA`) goes to event-sink; only a change to `ALARM` of a component composite alarm or of an alarm that notifies alone goes to the alert queue and Slack (see [One Notification per Component](#one-notification-per-component)).
 
 ### Alarm Categories
 
@@ -413,17 +413,30 @@ The Terraform module creates CloudWatch alarms that monitor infrastructure healt
 | Alert rule delivery | 2 (the `alert_events` and `cw_alarm_alert` rules, which send alerts to the alert queue), plus one per level rule of `alert_sns_topic_arns` | `FailedInvocations` | `>= 1` per 5-minute period |
 | Watchdog heartbeat | 1 (`{environment}-interlock-watchdog-heartbeat`) | watchdog `Invocations` | `< 1` in every 5-minute period for `watchdog_heartbeat_minutes` (default 15); no data counts as breaching |
 
-The heartbeat alarm is the one that fires when something stops: if the watchdog's schedule rule is disabled or stalls, or the function is never invoked, its `Errors` alarm stays `OK` while missed-schedule, SLA, cutoff, stale-run and post-run checks stop. Its name has the `{environment}-interlock-` prefix, so its change to `ALARM` reaches Slack as an `INFRA_ALARM` like the others, and the `critical` SNS topics when they are set. It returns to `OK` once the watchdog runs again.
+The heartbeat alarm is the one that fires when something stops: if the watchdog's schedule rule is disabled or stalls, or the function is never invoked, its `Errors` alarm stays `OK` while missed-schedule, SLA, cutoff, stale-run and post-run checks stop. It is a member of the `{environment}-interlock-component-watchdog` composite alarm, so its change to `ALARM` raises that composite, which reaches Slack as an `INFRA_ALARM` and the `critical` SNS topics when they are set. It returns to `OK` once the watchdog runs again.
 
-On a first deploy, expect one heartbeat `ALARM` and its alert: the periods before the watchdog's first run have no invocations, and missing data counts as breaching. It clears within about `watchdog_heartbeat_minutes` (15 by default), once the watchdog has run. This is expected, not a fault.
+On a first deploy, expect one heartbeat `ALARM` and one watchdog composite alert: the periods before the watchdog's first run have no invocations, and missing data counts as breaching. It clears within about `watchdog_heartbeat_minutes` (15 by default), once the watchdog has run. This is expected, not a fault.
 
 ### How It Works
 
 1. CloudWatch changes an alarm's state, for example to `ALARM` when a metric crosses its threshold
 2. The alarm state change publishes to the default EventBridge bus
 3. Two EventBridge rules match the module's alarms (names starting `{environment}-interlock-`), each with an **input transformer** that reshapes the change into an `INFRA_ALARM` event with the standard Interlock event structure
-4. One rule sends every state change to event-sink (→ events table); the other sends only changes to `ALARM` to the SQS alert queue (→ alert-dispatcher → Slack)
+4. One rule sends every state change to event-sink (→ events table); the other sends only changes to `ALARM` of the composites (names starting `{environment}-interlock-component-`) and of the alarms that notify alone, listed by name, to the SQS alert queue (→ alert-dispatcher → Slack)
+
+### One Notification per Component
+
+One fault often raises several alarms of a component, such as the stream-router's `Errors` and iterator age alarms. The alarms that clear by themselves are members of one composite alarm per component, `{environment}-interlock-component-<component>`, which goes to `ALARM` when any member does. Members have no actions and are not sent to Slack; the composite notifies once, and its state reason names the member that changed.
+
+| Component | Members |
+|---|---|
+| `stream` | stream-router `Errors`, stream iterator age |
+| `execution` | orchestrator `Errors`, Step Functions failures |
+| `watchdog` | watchdog `Errors`, watchdog heartbeat |
+| `alerting` | alert-dispatcher `Errors`, every alert rule delivery alarm |
+
+The six DLQ depth alarms notify alone: a queue alarm stays in `ALARM` until the queue is drained, which would hold a composite in `ALARM` and hide later faults. The sla-monitor and event-sink `Errors` alarms notify alone too. CloudWatch notifies on a change of state only, so a second member going to `ALARM` while its composite is in `ALARM` sends nothing new; it is still an `INFRA_ALARM` row in the events table. The [Terraform guide](../../deployment/terraform/#one-notification-per-component) lists the alarm names.
 
 ### SNS Integration
 
-An alarm belongs to no pipeline, so every Interlock alarm notifies the `critical` topics of `alert_sns_topic_arns` (its alarm actions) when it enters `ALARM`, alongside the EventBridge route. A return to `OK` notifies no topic; it is recorded in the events table. With no `critical` topics the alarms have no actions. No EventBridge rule sends `INFRA_ALARM` to SNS, so an alarm pages once. The message is CloudWatch's own alarm notification, not a `summary` line.
+An alarm belongs to no pipeline, so each component composite alarm and each alarm that notifies alone notifies the `critical` topics of `alert_sns_topic_arns` (its alarm actions) when it enters `ALARM`, alongside the EventBridge route. Composite members have no actions. A return to `OK` notifies no topic; it is recorded in the events table. With no `critical` topics the alarms have no actions. No EventBridge rule sends `INFRA_ALARM` to SNS, so a fault pages once. The message is CloudWatch's own alarm notification, not a `summary` line.

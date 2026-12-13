@@ -149,7 +149,7 @@ terraform apply
 | `events_table_ttl_days` | number | `90` | TTL in days for events table records; must be at least 1 |
 | `deletion_protection` | bool | `true` | Deletion protection on all four DynamoDB tables. `terraform destroy` cannot remove a protected table: set it to `false` and apply first (see [Tear Down](#tear-down)) |
 | `lambda_concurrency` | object | See below | Reserved concurrent executions per Lambda function |
-| `alert_sns_topic_arns` | map(list(string)) | `{}` | SNS topic ARNs by level (`critical`, `high`, `low`, `non-critical`), at most 5 per level and no topic twice in one level, all in the deployment's region. Problem events of a level go to its topics, and every CloudWatch alarm goes to the `critical` ones on `ALARM`; see [Paging by Criticality](../../reference/alerting/#paging-by-criticality) and [SNS Topics](#sns-topics). Replaces `sns_alarm_topic_arn` |
+| `alert_sns_topic_arns` | map(list(string)) | `{}` | SNS topic ARNs by level (`critical`, `high`, `low`, `non-critical`), at most 5 per level and no topic twice in one level, all in the deployment's region. Problem events of a level go to its topics, and CloudWatch alarms go to the `critical` ones on `ALARM`, one notification per component; see [Paging by Criticality](../../reference/alerting/#paging-by-criticality) and [SNS Topics](#sns-topics). Replaces `sns_alarm_topic_arn` |
 | `kms_key` | object({ arn = string }) | `null` | Customer managed KMS key for the DynamoDB tables and SQS queues, as `{ arn = <key ARN> }`. A key created in the same apply works. Null = AWS managed keys for the tables, the stream-router DLQs, the event-sink DLQ and the SLA schedule DLQ, SQS-managed encryption for the alert queues and the event-sink delivery DLQ. When set, the key policy must let EventBridge use the key; see [Encryption](#encryption) |
 
 #### Lambda Concurrency Defaults
@@ -208,7 +208,7 @@ When you set `kms_key`, every table and queue uses your key, and its key policy 
 }
 ```
 
-If the key policy does not let EventBridge use the key, the deploy still succeeds and alerts are dropped: the `FailedInvocations` metric of the alert rules rises, their `{env}-interlock-rule-*-failed-invocations` alarms fire, and CloudTrail shows a KMS `AccessDenied` for `events.amazonaws.com`. That alarm's own Slack message is dropped too, because it travels the `cw_alarm_alert` rule to the same queue. It still reaches the events table, since the alarm log rule targets the event-sink Lambda, and it reaches people through the `critical` topics of `alert_sns_topic_arns`, so set one. When the alarm fires, check this statement and its `aws:SourceAccount` condition. Without it, an event EventBridge could not hand to the event-sink is dropped as well, instead of reaching the [delivery DLQ](#undelivered-events).
+If the key policy does not let EventBridge use the key, the deploy still succeeds and alerts are dropped: the `FailedInvocations` metric of the alert rules rises, their `{env}-interlock-rule-*-failed-invocations` alarms fire and raise the `{env}-interlock-component-alerting` composite alarm, and CloudTrail shows a KMS `AccessDenied` for `events.amazonaws.com`. The composite's own Slack message is dropped too, because it travels the `cw_alarm_alert` rule to the same queue. It still reaches the events table, since the alarm log rule targets the event-sink Lambda, and it reaches people through the `critical` topics of `alert_sns_topic_arns`, so set one. When the alarm fires, check this statement and its `aws:SourceAccount` condition. Without it, an event EventBridge could not hand to the event-sink is dropped as well, instead of reaching the [delivery DLQ](#undelivered-events).
 
 The module grants every Lambda role `kms:Decrypt` and `kms:GenerateDataKey` on the key. All six read or write the encrypted tables. The stream-router also reads the table streams and sends to its DLQs, the event-sink sends to its DLQ, the sla-monitor sends to the SLA schedule DLQ, and the alert-dispatcher receives from the alert queue. The Scheduler execution role `{env}-interlock-scheduler-sla` gets the same two actions, through SQS only (`kms:ViaService`), because Scheduler sends to the SLA schedule DLQ as that role. With a key in the same account, its key policy must let IAM policies grant it (the default key policy does, through the account root statement) or name these seven roles. With a key in another account, the key policy must also allow this account or those roles, and the role grants are still needed. Use a key dedicated to this deployment: the Lambda roles can decrypt anything else the key protects.
 
@@ -230,7 +230,7 @@ When `slack_secret_arn` is set, the module automatically grants `secretsmanager:
 
 ## CloudWatch Alarms
 
-The module creates CloudWatch alarms across six categories. Every alarm notifies the `critical` topics of `alert_sns_topic_arns` on `ALARM`, and no topic on `OK`.
+The module creates CloudWatch metric alarms across six categories, and four composite alarms that group them by component. Notifications go to the `critical` topics of `alert_sns_topic_arns` on `ALARM`, and to no topic on `OK`.
 
 | Category | Alarms | Threshold |
 |---|---|---|
@@ -241,11 +241,29 @@ The module creates CloudWatch alarms across six categories. Every alarm notifies
 | Alert rule delivery | One per rule that sends alerts to the alert queue (`alert_events`, `cw_alarm_alert`) or to the SNS topics of a level (`sns_<level>`) | `FailedInvocations >= 1` per 5-minute period |
 | Watchdog heartbeat | One for the watchdog function | `Invocations < 1` in every 5-minute period for `watchdog_heartbeat_minutes` (default 15); no data counts as breaching |
 
-The heartbeat alarm fires when the watchdog stops running, for example when its schedule rule is disabled or stalls after an apply. Its `Errors` alarm cannot show that, since a function that is not invoked has no errors. It fires after about `watchdog_heartbeat_minutes` without an invocation, and up to about 10 minutes more because of how CloudWatch evaluates missing data. To check it on a deployed stack, disable the `{env}-interlock-watchdog` rule: the alarm goes to `ALARM` and its Slack message arrives within that time.
+The heartbeat alarm fires when the watchdog stops running, for example when its schedule rule is disabled or stalls after an apply. Its `Errors` alarm cannot show that, since a function that is not invoked has no errors. It fires after about `watchdog_heartbeat_minutes` without an invocation, and up to about 10 minutes more because of how CloudWatch evaluates missing data. To check it on a deployed stack, disable the `{env}-interlock-watchdog` rule: the alarm goes to `ALARM`, and the Slack message of the `{env}-interlock-component-watchdog` composite arrives within that time.
 
-A first deploy raises one heartbeat `ALARM` before the watchdog's first run, since the new function has no invocations yet. It clears on that run, within about `watchdog_heartbeat_minutes` (15 by default); the change to `OK` goes to the events table only. With `critical` topics set, that `ALARM` pages them and no `OK` notification follows. This is expected on a first deploy, not a fault.
+A first deploy raises one heartbeat `ALARM` before the watchdog's first run, since the new function has no invocations yet. It clears on that run, within about `watchdog_heartbeat_minutes` (15 by default); the change to `OK` goes to the events table only. With `critical` topics set, that `ALARM` pages them and no `OK` notification follows. This is expected on a first deploy, not a fault. The page comes from the `{env}-interlock-component-watchdog` composite, which goes to `ALARM` with the heartbeat alarm.
 
-CloudWatch alarm state changes are reshaped via EventBridge input transformers into `INFRA_ALARM` events. Every state change is written to the events table; a change to `ALARM` is also sent to Slack. Infrastructure alerts appear alongside pipeline lifecycle events.
+### One Notification per Component
+
+One fault often raises several alarms: a failing stream-router raises its `Errors` alarm and its iterator age alarm. The alarms that clear by themselves are grouped by component under a composite alarm, `{env}-interlock-component-<component>`, whose rule is `ALARM("<member>") OR ALARM("<member>") ...`. The members have no actions. The composite notifies the `critical` topics and Slack once, when the first member goes to `ALARM`, and its state reason names that member's ARN.
+
+| Component | Composite alarm | Members |
+|---|---|---|
+| Stream | `{env}-interlock-component-stream` | `{env}-interlock-stream_router-errors`, `{env}-interlock-stream-router-iterator-age` |
+| Execution | `{env}-interlock-component-execution` | `{env}-interlock-orchestrator-errors`, `{env}-interlock-sfn-failures` |
+| Watchdog | `{env}-interlock-component-watchdog` | `{env}-interlock-watchdog-errors`, `{env}-interlock-watchdog-heartbeat` |
+| Alerting | `{env}-interlock-component-alerting` | `{env}-interlock-alert_dispatcher-errors` and every `{env}-interlock-rule-<rule>-failed-invocations` alarm (`alert_events`, `cw_alarm_alert`, and `sns_<level>` for each level with topics) |
+
+The other alarms notify alone, as before:
+
+- the six `{env}-interlock-dlq-<queue>-depth` alarms, because a queue alarm stays in `ALARM` until someone drains the queue, and inside a composite it would hold the composite in `ALARM` and hide later faults of the same component
+- `{env}-interlock-sla_monitor-errors` and `{env}-interlock-event_sink-errors`, whose functions have no second alarm to group with
+
+CloudWatch acts only on a change of state. A second member going to `ALARM` while its composite is already in `ALARM` sends no new notification; check the members of a composite in `ALARM` before treating it as one fault. The member's change is still an `INFRA_ALARM` row in the events table. Each composite alarm costs about 0.50 USD a month, about 2 USD for the four.
+
+CloudWatch alarm state changes are reshaped via EventBridge input transformers into `INFRA_ALARM` events. Every state change of every alarm, members and composites alike, is written to the events table. A change to `ALARM` of a composite or of an alarm that notifies alone is also sent to Slack. Infrastructure alerts appear alongside pipeline lifecycle events.
 
 ```hcl
 module "interlock" {
@@ -337,7 +355,7 @@ The ASL definition is at `deploy/statemachine.asl.json` and uses `templatefile()
 | All-events rule | `{env}-interlock-all-events` | Sends every Interlock event to the event-sink |
 | Alert-events rule | `{env}-interlock-alert-events` | Sends alert events to the alert queue |
 | Alarm log rule | `{env}-interlock-cw-alarm-log` | Sends every alarm state change to the event-sink (default bus) |
-| Alarm alert rule | `{env}-interlock-cw-alarm-alert` | Sends alarm changes to `ALARM` to the alert queue (default bus) |
+| Alarm alert rule | `{env}-interlock-cw-alarm-alert` | Sends changes to `ALARM` of the component composites and the alarms that notify alone to the alert queue (default bus) |
 | Alert queue | `{env}-interlock-alerts` | SQS queue the alert-dispatcher reads to post to Slack |
 | Scheduler group | `{env}-interlock-sla` | EventBridge Scheduler group for the SLA warning and breach entries |
 
