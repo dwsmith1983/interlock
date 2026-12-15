@@ -112,8 +112,14 @@ func processAlertMessage(ctx context.Context, d *lambda.Deps, record events.SQSM
 		return nil
 	}
 
-	sk := threadSK(d, record, detail)
-	threadTs := getThreadTs(ctx, d, detail.PipelineID, sk)
+	// Infrastructure alarms are unrelated to each other, so each one posts in
+	// the channel on its own.
+	isThreaded := envelope.DetailType != string(types.EventInfraAlarm)
+	var sk, threadTs string
+	if isThreaded {
+		sk = threadSK(d, record, detail)
+		threadTs = getThreadTs(ctx, d, detail.PipelineID, sk)
+	}
 
 	ts, err := postToSlack(ctx, d, slackPayload{
 		Channel: d.SlackChannelID,
@@ -127,16 +133,16 @@ func processAlertMessage(ctx context.Context, d *lambda.Deps, record events.SQSM
 			},
 		},
 		ThreadTs: threadTs,
-		// A day thread collects unrelated alerts, and a manual rerun alert may
-		// land in a days-old date thread, so their replies also go to the
-		// channel.
+		// A day thread collects every CONFIG_INVALID alert of a pipeline, and a
+		// manual rerun alert may land in a days-old date thread, so their
+		// replies also go to the channel.
 		ReplyBroadcast: threadTs != "" && (detail.Date == "" || envelope.DetailType == string(types.EventManualRerunRequired)),
 	})
 	if err != nil {
 		return err
 	}
 
-	if threadTs == "" {
+	if isThreaded && threadTs == "" {
 		saveThreadTs(ctx, d, detail.PipelineID, sk, ts)
 	}
 
@@ -189,7 +195,8 @@ func postToSlack(ctx context.Context, d *lambda.Deps, payload slackPayload) (str
 }
 
 // threadSK returns the sort key of the alert's thread row. Alerts with a run
-// date share a thread per schedule and date, the others one per UTC day.
+// date share a thread per schedule and date, the others (CONFIG_INVALID) one
+// per UTC day.
 func threadSK(d *lambda.Deps, record events.SQSMessage, detail types.InterlockEvent) string {
 	if detail.Date != "" {
 		return fmt.Sprintf("THREAD#%s#%s", detail.ScheduleID, detail.Date)
