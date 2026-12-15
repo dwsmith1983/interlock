@@ -366,9 +366,10 @@ func TestProcessAlert_ManualRerunBroadcasts(t *testing.T) {
 	}
 }
 
-// TestHandleAlertDispatcher_DayThreads: alerts without a run date share one
-// thread per pipeline and UTC day, the day SQS received the message, and
-// replies in it are also shown in the channel.
+// TestHandleAlertDispatcher_DayThreads: CONFIG_INVALID alerts, which have no
+// run date, share one thread per pipeline and UTC day, the day SQS received
+// the message, and replies in it are also shown in the channel. Infrastructure
+// alarms post in the channel without a thread.
 func TestHandleAlertDispatcher_DayThreads(t *testing.T) {
 	const daySK = "THREADDAY#2026-03-04"
 	sent := epochMillis(alertNow.Add(-time.Hour))
@@ -433,11 +434,44 @@ func TestHandleAlertDispatcher_DayThreads(t *testing.T) {
 		c := &mockHTTPClient{status: http.StatusOK, postTS: []string{"1.1", "2.2"}}
 		d, _, mem := newAlertDeps(c, "xoxb-test-token")
 
-		assert.Empty(t, dispatch(t, d, datelessRecord(t, "silver-cdr-hour", sent), datelessRecord(t, "INFRASTRUCTURE", sent)))
+		assert.Empty(t, dispatch(t, d, datelessRecord(t, "silver-cdr-hour", sent), datelessRecord(t, "gold-cdr-day", sent)))
 		require.Len(t, c.requests, 2)
 		assertTopLevel(t, slackPayload(t, c, 1))
 		assertThreadRow(t, mem, threadPK, daySK, "1.1")
-		assertThreadRow(t, mem, "PIPELINE#INFRASTRUCTURE", daySK, "2.2")
+		assertThreadRow(t, mem, "PIPELINE#gold-cdr-day", daySK, "2.2")
+	})
+
+	t.Run("infrastructure alarms post in the channel without a thread", func(t *testing.T) {
+		c := &mockHTTPClient{status: http.StatusOK, postTS: []string{"1.1", "2.2"}}
+		d, fake, mem := newAlertDeps(c, "xoxb-test-token")
+		seeded := threadRow(daySK, "9999.1234", "C123456")
+		seeded["PK"] = &ddbtypes.AttributeValueMemberS{Value: "PIPELINE#INFRASTRUCTURE"}
+		mem.Put("events", seeded)
+		gets, puts := 0, 0
+		getItem, putItem := fake.GetItemFn, fake.PutItemFn
+		fake.GetItemFn = func(ctx context.Context, in *dynamodb.GetItemInput) (*dynamodb.GetItemOutput, error) {
+			gets++
+			return getItem(ctx, in)
+		}
+		fake.PutItemFn = func(ctx context.Context, in *dynamodb.PutItemInput) (*dynamodb.PutItemOutput, error) {
+			puts++
+			return putItem(ctx, in)
+		}
+		alarm := func(id string) events.SQSMessage {
+			record := buildSQSRecord(t, id, string(types.EventInfraAlarm), types.InterlockEvent{
+				PipelineID: "INFRASTRUCTURE", Message: "alarm " + id,
+			})
+			record.Attributes = map[string]string{"SentTimestamp": sent}
+			return record
+		}
+
+		assert.Empty(t, dispatch(t, d, alarm("msg-alarm-1"), alarm("msg-alarm-2")))
+		require.Len(t, c.requests, 2)
+		assertTopLevel(t, slackPayload(t, c, 0))
+		assertTopLevel(t, slackPayload(t, c, 1))
+		assert.Zero(t, gets)
+		assert.Zero(t, puts)
+		assert.Equal(t, []map[string]ddbtypes.AttributeValue{seeded}, mem.Items("events"))
 	})
 
 	t.Run("a run date without a schedule has its own thread", func(t *testing.T) {
