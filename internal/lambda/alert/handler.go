@@ -133,9 +133,9 @@ func processAlertMessage(ctx context.Context, d *lambda.Deps, record events.SQSM
 			},
 		},
 		ThreadTs: threadTs,
-		// A day thread collects every CONFIG_INVALID alert of a pipeline, and a
-		// manual rerun alert may land in a days-old date thread, so their
-		// replies also go to the channel.
+		// A day thread collects every undated alert of a pipeline (CONFIG_INVALID,
+		// SENSOR_INVALID), and a manual rerun alert may land in a days-old date
+		// thread, so their replies also go to the channel.
 		ReplyBroadcast: threadTs != "" && (detail.Date == "" || envelope.DetailType == string(types.EventManualRerunRequired)),
 	})
 	if err != nil {
@@ -195,8 +195,8 @@ func postToSlack(ctx context.Context, d *lambda.Deps, payload slackPayload) (str
 }
 
 // threadSK returns the sort key of the alert's thread row. Alerts with a run
-// date share a thread per schedule and date, the others (CONFIG_INVALID) one
-// per UTC day.
+// date share a thread per schedule and date, the others (CONFIG_INVALID,
+// SENSOR_INVALID) one per UTC day.
 func threadSK(d *lambda.Deps, record events.SQSMessage, detail types.InterlockEvent) string {
 	if detail.Date != "" {
 		return fmt.Sprintf("THREAD#%s#%s", detail.ScheduleID, detail.Date)

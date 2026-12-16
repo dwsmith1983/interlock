@@ -154,7 +154,7 @@ func alertEmoji(detailType string) string {
 		string(types.EventValidationExhausted), string(types.EventRetryExhausted),
 		string(types.EventInfraFailure), string(types.EventSFNTimeout),
 		string(types.EventScheduleMissed), string(types.EventDataDrift),
-		string(types.EventConfigInvalid), string(types.EventSensorDeadlineExpired),
+		string(types.EventConfigInvalid), string(types.EventSensorInvalid), string(types.EventSensorDeadlineExpired),
 		string(types.EventRelativeSLABreach), string(types.EventIrregularScheduleMissed),
 		string(types.EventPostRunFailed), string(types.EventPostRunDrift),
 		string(types.EventBaselineCaptureFailed), string(types.EventInfraAlarm),

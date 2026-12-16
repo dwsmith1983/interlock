@@ -32,9 +32,10 @@ func TestSNSTypesMatchTerraform(t *testing.T) {
 	}
 }
 
-// TestJobCancelledRouted: JOB_CANCELLED goes to Slack and to the SNS topics
-// of the pipeline's level, in Terraform and in the e2e stack.
-func TestJobCancelledRouted(t *testing.T) {
+// TestOneShotProblemsRouted: JOB_CANCELLED and SENSOR_INVALID go to Slack
+// and to the SNS topics of the pipeline's level, in Terraform and in the e2e
+// stack.
+func TestOneShotProblemsRouted(t *testing.T) {
 	tf, py := readFile(t, "terraform/eventbridge.tf"), readFile(t, "localstack/deploy.py")
 	for _, l := range []struct {
 		name, src string
@@ -49,8 +50,11 @@ func TestJobCancelledRouted(t *testing.T) {
 		if len(m) < 2 {
 			t.Fatalf("%s: list not found", l.name)
 		}
-		if !extractSet(t, l.name, m[1])["JOB_CANCELLED"] {
-			t.Errorf("%s: JOB_CANCELLED not listed", l.name)
+		set := extractSet(t, l.name, m[1])
+		for _, typ := range []string{"JOB_CANCELLED", "SENSOR_INVALID"} {
+			if !set[typ] {
+				t.Errorf("%s: %s not listed", l.name, typ)
+			}
 		}
 	}
 }

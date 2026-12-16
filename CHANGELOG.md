@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **`JOB_CANCELLED` event and `CANCELLED` failure category.** A job row with category `CANCELLED` publishes `JOB_CANCELLED` in place of `JOB_FAILED`, sent once to Slack (red) and to the SNS topics of the pipeline's level, with no reminders. Glue `STOPPED`, an EMR step `CANCELLED`, EMR Serverless `CANCELLED`, Step Functions `ABORTED` and Databricks `CANCELED` report it, and an `http` job reports a cancel by writing `fail` with category `CANCELLED`. EMR also cancels a step after an earlier step failed or the cluster ended, and EMR Serverless cancels a run at its execution timeout (720 minutes by default), so the messages for those two name those causes. An EMR step in `INTERRUPTED` stays `TRANSIENT`. Add `JOB_CANCELLED` to any EventBridge rule of your own that matches `JOB_FAILED`.
+- **`SENSOR_INVALID` event.** An event for a trigger or post-run sensor row that names no valid run date, sent to Slack (red, one thread per pipeline and UTC day, as it has no date) and to the SNS topics of the pipeline's level, with no reminders. Detail carries `sensorKey`, `role` (`trigger` or `post-run`) and `reason`. A marker row `SENSOR_INVALID#<rule key>#<missing-date, bad-date or bad-hour>` with a 24 h TTL limits it to once a day per rule key and defect, and a failed publish deletes the marker. Add `SENSOR_INVALID` to any EventBridge rule of your own that matches `CONFIG_INVALID`.
 
 ### Changed
 
