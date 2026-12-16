@@ -218,7 +218,7 @@ table.put_item(Item={
     "SK": "SENSOR#upstream-complete",
     "data": {
         "status": "ready",
-        "date": run_date,  # the run date; without it the stream-router uses the current UTC date
+        "date": run_date,  # the run date; a write without it starts nothing (SENSOR_INVALID)
         "updatedAt": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
     },
 })

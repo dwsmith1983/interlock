@@ -205,8 +205,10 @@ func reconcileSensorTriggers(ctx context.Context, d *lambda.Deps) error {
 }
 
 // reconcileDates returns, sorted and once each, the run dates of the
-// pipeline's trigger key sensor rows that pass the trigger condition, are not
-// excluded, and whose cutoff is less than reconcileDaysAfterCutoff days ago.
+// pipeline's trigger key sensor rows that pass the trigger condition, name a
+// valid run date, are not excluded, and whose cutoff is less than
+// reconcileDaysAfterCutoff days ago. A row with no valid run date is logged
+// and skipped; the stream-router reports it.
 // Validation requires a cutoff, so every date has one.
 func reconcileDates(ctx context.Context, d *lambda.Deps, id string, cfg *types.PipelineConfig, now time.Time) ([]string, error) {
 	trigger := cfg.Schedule.Trigger
@@ -221,7 +223,12 @@ func reconcileDates(ctx context.Context, d *lambda.Deps, id string, cfg *types.P
 		if !lambda.SensorKeyMatches(sensorKey, trigger.Key) || !validation.EvaluateRule(rule, sensorData, now).Passed {
 			continue
 		}
-		date := lambda.ResolveExecutionDate(sensorData, now)
+		date, defect := lambda.ResolveExecutionDate(sensorData)
+		if defect != nil {
+			d.Logger.InfoContext(ctx, "sensor names no valid run date, not reconciled",
+				"pipelineId", id, "sensor", sensorKey, "reason", defect.Reason)
+			continue
+		}
 		if lambda.IsExcludedDate(cfg, date) {
 			continue
 		}

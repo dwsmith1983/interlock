@@ -80,9 +80,7 @@ func TestHandleStreamEvent_BatchFailureUsesSequenceNumber(t *testing.T) {
 	}
 }
 
-// testDate is the execution date every REMOVE-guard case uses. It matches
-// testNow so ResolveExecutionDate derives the same date from an absent
-// NewImage (REMOVE records carry no NewImage).
+// testDate is the execution date every REMOVE-guard case uses, testNow's date.
 const testDate = "2026-03-07"
 
 func testNow() time.Time {
@@ -499,7 +497,7 @@ func TestHandleRecord_SensorBesideBadConfig(t *testing.T) {
 						"SK": events.NewStringAttribute(types.SensorSK("upstream")),
 					},
 					NewImage: map[string]events.DynamoDBAttributeValue{
-						"data": events.NewMapAttribute(map[string]events.DynamoDBAttributeValue{"status": events.NewStringAttribute("ready")}),
+						"data": events.NewMapAttribute(map[string]events.DynamoDBAttributeValue{"status": events.NewStringAttribute("ready"), "date": events.NewStringAttribute(testDate)}),
 					},
 				},
 			}
