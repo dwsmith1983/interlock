@@ -98,7 +98,7 @@ schedule:
     cutoff: "23:00"
 ```
 
-When the stream-router Lambda sees a `SENSOR#` record matching this key, it evaluates the trigger condition immediately. If the condition passes, it starts a Step Function execution.
+When the stream-router Lambda sees a `SENSOR#` record matching this key, it evaluates the trigger condition immediately. If the condition passes, it starts a Step Function execution for the run date the record's `date` and `hour` name. A record with no valid run date starts nothing and is reported as `SENSOR_INVALID`: Interlock never dates a run from the clock.
 
 ## Pipeline Lifecycle
 
@@ -167,6 +167,7 @@ All lifecycle events are published to a custom EventBridge event bus. The main t
 | `SFN_TIMEOUT` | Step Function execution timed out (watchdog) |
 | `SCHEDULE_MISSED` | A run date's cron start-by time passed before its job started (watchdog) |
 | `SENSOR_DEADLINE_EXPIRED` | A run date passed its `schedule.trigger.cutoff` without starting and is closed |
+| `SENSOR_INVALID` | A trigger sensor that passed its condition, or a post-run sensor, names no valid run date, so nothing started (once a day per rule key and defect) |
 | `RELATIVE_SLA_WARNING` / `RELATIVE_SLA_BREACH` | A relative SLA (`sla.maxDuration`) is at risk or exceeded (watchdog) |
 | `POST_RUN_PASSED` | Post-run rules pass after job completion, inside the watch window |
 | `POST_RUN_FAILED` | Post-run rules fail (no drift detected), inside the watch window |

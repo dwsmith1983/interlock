@@ -54,10 +54,10 @@ func markerWorld(t *testing.T, runDate, status, now string, dryRun bool) (*lambd
 // COMPLETED date records its arrival as SENSOR#postrun-check#<date> with
 // {"arrived":"true"} and the own-row ttl, inside the watch window (no drift,
 // drift, the first write that seeds the baseline) and after it, before any
-// rerun request. The date is the one the write resolves to (the current UTC
-// date without a date field, so a write for yesterday's completed row needs
-// one), and a period key (dashed, compact or hourly) must name it; a key
-// naming another period records nothing and the rest of the record goes on. A marker already there
+// rerun request. The date is the one the write's date and hour fields name,
+// and a period key (dashed, compact or hourly) must name it; a key naming
+// another period records nothing and the rest of the record goes on. A write
+// with no date field is reported and records nothing. A marker already there
 // (alerted) is left as it was. A RUNNING or FAILED_FINAL date, a dry-run
 // pipeline, the trigger sensor and a sensor no rule names record nothing.
 func TestPostRunSensor_ArrivalMarker(t *testing.T) {
@@ -90,10 +90,10 @@ func TestPostRunSensor_ArrivalMarker(t *testing.T) {
 		{name: "dashed period key", key: "row-count#2026-03-10", want: arrived},
 		{name: "compact period key", key: "row-count#20260310", want: arrived},
 		{name: "hourly period key", key: "row-count#2026-03-10T05", hour: "05", want: arrived},
-		{name: "other day's key, no date field", key: "row-count#2026-03-09", noDate: true, wantEvent: string(types.EventPostRunFailed)},
+		{name: "other day's key", key: "row-count#2026-03-09", wantEvent: string(types.EventPostRunFailed)},
 		{name: "hourly key, no hour field", key: "row-count#2026-03-10T05", wantEvent: string(types.EventPostRunFailed)},
 		{name: "trigger sensor (guard)", key: "upstream", wantRerun: true},
-		{name: "yesterday's row, rule key, no date field", runDate: "2026-03-09", noDate: true},
+		{name: "no date field", noDate: true, wantEvent: string(types.EventSensorInvalid)},
 		{name: "FAILED_FINAL (guard)", status: types.TriggerStatusFailedFinal},
 	}
 	for _, tt := range tests {

@@ -164,6 +164,15 @@ code path first and assert the exact values it produces.
   run: the Glue, EMR, EMR Serverless and Databricks mappings to `CANCELLED`,
   an HTTP job writing `category: CANCELLED`, and the dry-run report. Unit
   tests cover these.
+- Part of `SENSOR_INVALID`. `TestScenarioSensorWithoutDate` writes a passing
+  trigger sensor with no `date`: no trigger row, no launch, one
+  `SENSOR_INVALID` (Slack and the `critical` SNS topic) and its marker row. A
+  second dateless write adds none, and a watchdog pass starts nothing. A
+  dated write then starts the run, which completes, and a dateless post-run
+  sensor is reported under its post-run rule key with no post-run verdict.
+  Not run: the marker expiring after 24 hours (TTL is off), a bad `date` or
+  `hour`, a dry-run pipeline, and a failed publish clearing the marker. Unit
+  tests cover these.
 - Part of `job.maxAutoRerunAge`. `TestScenarioManualRerunRequired` writes a
   trigger sensor twice, 90 minutes after the 06:00 start, with a 2h watch window
   and a 1h age: `LATE_DATA_ARRIVAL` and `MANUAL_RERUN_REQUIRED`, then only

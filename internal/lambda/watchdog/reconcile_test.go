@@ -251,3 +251,39 @@ func TestReconcile_OneAttemptPerDate(t *testing.T) {
 		t.Errorf("start attempts %d in the failing pass and %d in all, events %v; want 1, 2 and %v", firstPass, sfnFake.calls, rec.events, want)
 	}
 }
+
+// TestReconcile_SkipsDatelessRow: a passing trigger key row with no valid run
+// date is skipped with an info log naming the defect, and is not reported
+// (the stream-router reports it). A dated row of the same key still starts.
+func TestReconcile_SkipsDatelessRow(t *testing.T) {
+	d, mem, rec := slaDeps(t, "", "", func(c *types.PipelineConfig) { c.SLA = nil })
+	sfnFake := &countingSFN{}
+	d.SFNClient = sfnFake
+	var logs bytes.Buffer
+	d.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+	ctx := context.Background()
+	for key, data := range map[string]map[string]interface{}{
+		"upstream":            {"complete": true},
+		"upstream#bad-hour":   {"date": "2026-03-08", "hour": "24"},
+		"upstream#2026-03-09": {"date": "2026-03-09"},
+	} {
+		must(t, d.Store.WriteSensor(ctx, "p", key, data))
+	}
+
+	must(t, reconcileSensorTriggers(ctx, d))
+
+	if want := []string{string(types.EventTriggerRecovered)}; sfnFake.calls != 1 || !slices.Equal(rec.events, want) {
+		t.Fatalf("%d starts, events %v; want 1 and %v", sfnFake.calls, rec.events, want)
+	}
+	if mem.Get("control", types.PipelinePK("p"), types.TriggerSK("stream", "2026-03-09")) == nil {
+		t.Error("no trigger row for 2026-03-09")
+	}
+	for _, want := range []string{
+		`level=INFO msg="sensor names no valid run date, not reconciled" pipelineId=p sensor=upstream reason="the row has no date field"`,
+		`level=INFO msg="sensor names no valid run date, not reconciled" pipelineId=p sensor=upstream#bad-hour reason="hour \"24\" is not 00 to 23"`,
+	} {
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("logs lack %s\nlogs: %s", want, logs.String())
+		}
+	}
+}

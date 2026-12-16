@@ -47,8 +47,8 @@ func handleSensorEvent(ctx context.Context, d *lambda.Deps, pk, sk string, recor
 	// Extract sensor data from the stream record's NewImage.
 	sensorData := lambda.ExtractSensorData(record.Change.NewImage)
 
-	// Capture current time once for consistent use across rule evaluation
-	// and execution date resolution.
+	// Capture current time once for consistent use across rule evaluation,
+	// the cutoff and the late-data check.
 	now := d.Now()
 
 	// Build a validation rule from the trigger condition and evaluate it.
@@ -68,9 +68,13 @@ func handleSensorEvent(ctx context.Context, d *lambda.Deps, pk, sk string, recor
 		return nil
 	}
 
-	// Resolve schedule ID and date.
+	// The run date comes from the row alone. A passing row without a valid
+	// one starts nothing, in dry run too, and is reported.
+	date, defect := lambda.ResolveExecutionDate(sensorData)
+	if defect != nil {
+		return lambda.ReportInvalidSensor(ctx, d, pipelineID, trigger.Key, sensorKey, lambda.SensorRoleTrigger, *defect)
+	}
 	scheduleID := lambda.ResolveScheduleID(cfg)
-	date := lambda.ResolveExecutionDate(sensorData, now)
 
 	// Calendar exclusions apply to the run date, in dry run too. An excluded
 	// date never reaches the late-data check.
