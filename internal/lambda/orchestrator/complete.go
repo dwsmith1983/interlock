@@ -19,8 +19,8 @@ const StatusRetrying = "retrying"
 // only place that retries a failed job. Success sets COMPLETED, records the
 // completion time (which starts the post-run watch window) and captures the
 // post-run baseline. A fail or timeout starts the next attempt, or sets
-// FAILED_FINAL when the date is excluded, the job's outcome is unknown or the
-// retry budget is spent.
+// FAILED_FINAL when the date is excluded, the job was cancelled, its outcome
+// is unknown or the retry budget is spent.
 func handleCompleteTrigger(ctx context.Context, d *lambda.Deps, input lambda.OrchestratorInput) (lambda.OrchestratorOutput, error) {
 	if input.Event != types.JobEventSuccess {
 		return handleRunFailure(ctx, d, input)
@@ -69,6 +69,10 @@ func handleRunFailure(ctx context.Context, d *lambda.Deps, input lambda.Orchestr
 		maxRetries = types.IntOrDefault(cfg.Job.MaxCodeRetries, 1)
 	case types.FailureOutcomeUnknown:
 		d.Logger.WarnContext(ctx, "job outcome unknown, not retrying", "pipeline", pipelineID, "runId", input.RunID)
+		return failFinal(ctx, d, input, "", "", nil)
+	case types.FailureCancelled:
+		// JOB_CANCELLED comes from the row through the stream-router.
+		d.Logger.InfoContext(ctx, "job cancelled, not retrying", "pipeline", pipelineID, "runId", input.RunID)
 		return failFinal(ctx, d, input, "", "", nil)
 	}
 	retries := lambda.RetriesSoFar(input.ExecutionName)

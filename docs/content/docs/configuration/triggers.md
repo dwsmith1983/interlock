@@ -103,7 +103,11 @@ named `{environment}-interlock-joblog`):
 | `runId` | `X-Interlock-Run-Id` |
 | `ttl` | recommended: expiry in unix seconds (Interlock's own rows use now + 30 days) |
 | `error` | optional failure message |
-| `category` | optional failure category: `TRANSIENT`, `PERMANENT` or `TIMEOUT` |
+| `category` | optional failure category: `TRANSIENT`, `PERMANENT`, `TIMEOUT` or `CANCELLED` |
+
+A job that was cancelled reports `fail` with category `CANCELLED`. The date
+then ends `FAILED_FINAL` with `JOB_CANCELLED` and is not retried; a rerun
+request runs it again.
 
 ```sh
 aws dynamodb put-item --table-name prod-interlock-joblog --item '{
@@ -533,14 +537,21 @@ After a job executes, the orchestrator Lambda polls for completion using the ret
 
 | Type | SDK Call | Succeeded | Failed (category) |
 |---|---|---|---|
-| `glue` | `GetJobRun` + CloudWatch RCA verification | `SUCCEEDED`, unless the RCA check finds a failure (then failed, `TRANSIENT`) | `FAILED`, `STOPPED`, `ERROR`, `EXPIRED` (`TRANSIENT`); `TIMEOUT` (`TIMEOUT`) |
-| `emr` | `DescribeStep` | `COMPLETED` | `FAILED`, `CANCELLED`, `INTERRUPTED` (`TRANSIENT`) |
-| `emr-serverless` | `GetJobRun` | `SUCCESS` | `FAILED`, `CANCELLED` (`TRANSIENT`) |
-| `step-function` | `DescribeExecution` | `SUCCEEDED` | `FAILED`, `ABORTED` (`TRANSIENT`); `TIMED_OUT` (`TIMEOUT`) |
-| `databricks` | `GET /api/2.1/jobs/runs/get` | life cycle `TERMINATED` with result `SUCCESS` | `TERMINATED` with any other result, `INTERNAL_ERROR` (`TRANSIENT`); `SKIPPED` (`PERMANENT`) |
+| `glue` | `GetJobRun` + CloudWatch RCA verification | `SUCCEEDED`, unless the RCA check finds a failure (then failed, `TRANSIENT`) | `FAILED`, `ERROR`, `EXPIRED` (`TRANSIENT`); `TIMEOUT` (`TIMEOUT`); `STOPPED` (`CANCELLED`) |
+| `emr` | `DescribeStep` | `COMPLETED` | `FAILED`, `INTERRUPTED` (`TRANSIENT`); `CANCELLED` (`CANCELLED`) |
+| `emr-serverless` | `GetJobRun` | `SUCCESS` | `FAILED` (`TRANSIENT`); `CANCELLED` (`CANCELLED`) |
+| `step-function` | `DescribeExecution` | `SUCCEEDED` | `FAILED` (`TRANSIENT`); `TIMED_OUT` (`TIMEOUT`); `ABORTED` (`CANCELLED`) |
+| `databricks` | `GET /api/2.1/jobs/runs/get` | life cycle `TERMINATED` with result `SUCCESS` | `TERMINATED` with result `CANCELED` (`CANCELLED`); `TERMINATED` with any other result, `INTERNAL_ERROR` (`TRANSIENT`); `SKIPPED` (`PERMANENT`) |
 | `airflow` | `GET /api/v1/dags/{dag_id}/dagRuns/{dag_run_id}` (`/api/v2/...` with `apiVersion: 3`) | `success` | `failed` (no category, so `maxRetries` applies) |
 
-Any other state counts as still running, and the next check comes 60 seconds later (a fixed interval: no pipeline field or module variable sets it). A status call that fails (an AWS or HTTP error) is logged and also counts as still running. A `PERMANENT` failure is retried under `maxCodeRetries` and the others under `maxRetries` (see [Retry Budgets](../pipelines/#retry-budgets)).
+Any other state counts as still running, and the next check comes 60 seconds later (a fixed interval: no pipeline field or module variable sets it). A status call that fails (an AWS or HTTP error) is logged and also counts as still running, as does a finished job whose job log row could not be written: the next check reads the state again and writes the row. A write outage that lasts the whole poll window ends the run through the timeout path, so a job that finished can be retried under `maxRetries`. A `PERMANENT` failure is retried under `maxCodeRetries` and `TRANSIENT` and `TIMEOUT` under `maxRetries` (see [Retry Budgets](../pipelines/#retry-budgets)). A `CANCELLED` failure is never retried: the date ends `FAILED_FINAL` with `JOB_CANCELLED`.
+
+A `CANCELLED` state does not always mean a person cancelled the job:
+
+- EMR sets a step `CANCELLED` after `CancelSteps`, and also when an earlier step on the cluster failed or the cluster ended. `INTERRUPTED` stays `TRANSIENT`.
+- EMR Serverless sets a run `CANCELLED` after `CancelJobRun`, and also when the run passes its execution timeout (`executionTimeoutMinutes`, 720 minutes by default).
+- Glue `STOPPED` follows a stop request (`BatchStopJobRun`), Step Functions `ABORTED` follows `StopExecution`, and Databricks `CANCELED` follows a cancel request. The job's own timeout is a separate state on all three (`TIMEOUT`, `TIMED_OUT`, `TIMEDOUT`).
+- Airflow has no cancel state (a run marked failed looks like any other failure), and a `lambda` job cannot be cancelled.
 
 The `airflow` and `databricks` polls send the trigger's configured headers, expanded like the trigger's own. A poll runs only when the run's URL, kept from the trigger call, has the scheme and host of the trigger config, so the headers never go elsewhere: changing a trigger's URL while a run is polling stops the polls for that run. When `job.jobPollWindowSeconds` passes, the run gets a `timeout` row and CompleteTrigger retries it like any other timeout.
 

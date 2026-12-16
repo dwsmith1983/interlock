@@ -163,8 +163,11 @@ func (r *Runner) checkDatabricksStatus(ctx context.Context, metadata map[string]
 	msg = sanitizeBody([]byte(msg), secretValues(headers), maxErrorBodyBytes)
 
 	if lifeCycleState == "TERMINATED" {
-		if resultState == "SUCCESS" {
+		switch resultState {
+		case "SUCCESS":
 			return StatusResult{State: RunCheckSucceeded, Message: msg}, nil
+		case "CANCELED":
+			return StatusResult{State: RunCheckFailed, Message: msg, FailureCategory: types.FailureCancelled}, nil
 		}
 		return StatusResult{State: RunCheckFailed, Message: msg, FailureCategory: types.FailureTransient}, nil
 	}

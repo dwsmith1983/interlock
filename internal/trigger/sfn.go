@@ -77,7 +77,9 @@ func (r *Runner) checkSFNStatus(ctx context.Context, metadata map[string]interfa
 		return StatusResult{State: RunCheckSucceeded, Message: string(state)}, nil
 	case sfntypes.ExecutionStatusTimedOut:
 		return StatusResult{State: RunCheckFailed, Message: string(state), FailureCategory: types.FailureTimeout}, nil
-	case sfntypes.ExecutionStatusFailed, sfntypes.ExecutionStatusAborted:
+	case sfntypes.ExecutionStatusAborted:
+		return StatusResult{State: RunCheckFailed, Message: string(state), FailureCategory: types.FailureCancelled}, nil
+	case sfntypes.ExecutionStatusFailed:
 		return StatusResult{State: RunCheckFailed, Message: string(state), FailureCategory: types.FailureTransient}, nil
 	default:
 		return StatusResult{State: RunCheckRunning, Message: string(state)}, nil

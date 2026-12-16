@@ -15,7 +15,8 @@ import (
 // (input.RunID). Rows of earlier attempts for the same date are ignored, so a
 // rerun is never decided by the previous attempt's result. If the run has no
 // terminal row and a StatusChecker is configured, it polls the trigger API
-// directly and writes terminal results (succeeded/failed) to the job log.
+// directly and writes terminal results (succeeded/failed) to the job log; a
+// result it cannot write is polled again.
 func handleCheckJob(ctx context.Context, d *lambda.Deps, input lambda.OrchestratorInput) (lambda.OrchestratorOutput, error) {
 	record, err := d.Store.GetJobResult(ctx, input.PipelineID, input.ScheduleID, input.Date, input.RunID)
 	if err != nil {
@@ -64,7 +65,7 @@ func handleCheckJob(ctx context.Context, d *lambda.Deps, input lambda.Orchestrat
 	switch result.State {
 	case "succeeded":
 		if err := d.Store.WriteJobEvent(ctx, input.PipelineID, input.ScheduleID, input.Date, types.JobEventSuccess, input.RunID, 0, ""); err != nil {
-			d.Logger.Warn("failed to write polled job success joblog", "error", err, "pipeline", input.PipelineID, "schedule", input.ScheduleID, "date", input.Date)
+			return pollAgain(ctx, d, input, err), nil
 		}
 		// JOB_COMPLETED is published by the stream-router when the JOB#
 		// record arrives via DynamoDB stream (handleJobLogEvent). Publishing
@@ -76,7 +77,7 @@ func handleCheckJob(ctx context.Context, d *lambda.Deps, input lambda.Orchestrat
 			writeOpts = append(writeOpts, store.WithFailureCategory(result.FailureCategory))
 		}
 		if err := d.Store.WriteJobEvent(ctx, input.PipelineID, input.ScheduleID, input.Date, types.JobEventFail, input.RunID, 0, result.Message, writeOpts...); err != nil {
-			d.Logger.Warn("failed to write polled job failure joblog", "error", err, "pipeline", input.PipelineID, "schedule", input.ScheduleID, "date", input.Date)
+			return pollAgain(ctx, d, input, err), nil
 		}
 		// JOB_FAILED comes from the stream-router, like JOB_COMPLETED above.
 		return lambda.OrchestratorOutput{Mode: "check-job", Event: "fail"}, nil
@@ -84,6 +85,17 @@ func handleCheckJob(ctx context.Context, d *lambda.Deps, input lambda.Orchestrat
 		// Still running — return no event so SFN loops back to WaitForJob.
 		return lambda.OrchestratorOutput{Mode: "check-job"}, nil
 	}
+}
+
+// pollAgain is the result for a terminal poll whose job row could not be
+// written: no event, so the run polls again and rewrites the row. A terminal
+// event without the row would lose its JOB_* alert, and CompleteTrigger would
+// read the missing category as TRANSIENT. A Lambda error would instead end
+// the run through the Catch (RecordInfraFailure) after three quick retries.
+func pollAgain(ctx context.Context, d *lambda.Deps, input lambda.OrchestratorInput, err error) lambda.OrchestratorOutput {
+	d.Logger.WarnContext(ctx, "polled job result not written, polling again", "error", err,
+		"pipeline", input.PipelineID, "schedule", input.ScheduleID, "date", input.Date, "runId", input.RunID)
+	return lambda.OrchestratorOutput{Mode: "check-job", Error: "write job result: " + err.Error()}
 }
 
 // pollsConfiguredOrigin reports whether an airflow or databricks status poll

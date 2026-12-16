@@ -286,6 +286,7 @@ func TestRerunRequest_Outcomes(t *testing.T) {
 	}
 	tests := []struct {
 		name, reason, trigger, job string
+		category                   types.FailureCategory // the job row's category, if set
 		updatedAt                  any
 		noSensor                   bool
 		reruns                     []string
@@ -310,6 +311,9 @@ func TestRerunRequest_Outcomes(t *testing.T) {
 			wantEvents: rejected, wantJobs: []string{success}, wantStatus: completed,
 			wantMsg: "rerun rejected for p: previous run succeeded and no sensor data has changed"},
 		{name: "fail, stale sensor", reason: "manual", trigger: types.TriggerStatusFailedFinal, job: fail, updatedAt: stale,
+			wantStarts: 1, wantEvents: accepted, wantJobs: []string{fail, types.JobEventRerunAccepted}, wantReruns: 1, wantStatus: running},
+		// A cancel ends the date FAILED_FINAL; asking for a rerun starts it.
+		{name: "cancelled, stale sensor", reason: "manual", trigger: types.TriggerStatusFailedFinal, job: fail, category: types.FailureCancelled, updatedAt: stale,
 			wantStarts: 1, wantEvents: accepted, wantJobs: []string{fail, types.JobEventRerunAccepted}, wantReruns: 1, wantStatus: running},
 		{name: "first drift", reason: "data-drift", tweak: budgets(1, 1),
 			wantStarts: 1, wantEvents: accepted, wantJobs: []string{success, types.JobEventRerunAccepted}, wantReruns: 1, wantStatus: running},
@@ -386,9 +390,13 @@ func TestRerunRequest_Outcomes(t *testing.T) {
 				mem.Put("control", row)
 			}
 			if tt.job != noJob {
-				mem.Put("joblog", map[string]ddbtypes.AttributeValue{"PK": pk,
+				row := map[string]ddbtypes.AttributeValue{"PK": pk,
 					"SK":    &ddbtypes.AttributeValueMemberS{Value: types.JobSK("stream", date, "1773129600000")},
-					"event": &ddbtypes.AttributeValueMemberS{Value: cmp.Or(tt.job, success)}})
+					"event": &ddbtypes.AttributeValueMemberS{Value: cmp.Or(tt.job, success)}}
+				if tt.category != "" {
+					row["category"] = &ddbtypes.AttributeValueMemberS{Value: string(tt.category)}
+				}
+				mem.Put("joblog", row)
 			}
 			for i, reason := range tt.reruns {
 				mem.Put("rerun", map[string]ddbtypes.AttributeValue{"PK": pk,
