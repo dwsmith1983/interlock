@@ -48,6 +48,9 @@ const (
 	EventDryRunRetryExhausted    EventDetailType = "DRY_RUN_RETRY_EXHAUSTED"
 	EventWatchdogDegraded        EventDetailType = "WATCHDOG_DEGRADED"
 	EventConfigInvalid           EventDetailType = "CONFIG_INVALID"
+	// EventSensorInvalid is a trigger or post-run sensor row that names no
+	// valid run date, once a day per rule key and defect.
+	EventSensorInvalid EventDetailType = "SENSOR_INVALID"
 	// EventManualRerunRequired is the first late data or drift on a completed
 	// date after its automatic reruns ended, once per reason and completion.
 	EventManualRerunRequired EventDetailType = "MANUAL_RERUN_REQUIRED"

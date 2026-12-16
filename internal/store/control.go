@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strconv"
@@ -151,10 +152,58 @@ func configInvalidKey(r RejectedConfig) map[string]ddbtypes.AttributeValue {
 
 // MarkConfigInvalid records that rejection r was reported, one marker per
 // broken config version, expiring at now+ttl. It returns false and writes
-// nothing while an unexpired marker exists; the condition reads the ttl
-// because DynamoDB deletes expired rows only eventually.
+// nothing while an unexpired marker exists.
 func (s *Store) MarkConfigInvalid(ctx context.Context, r RejectedConfig, now time.Time, ttl time.Duration) (bool, error) {
-	item := configInvalidKey(r)
+	won, err := s.putReportMarker(ctx, configInvalidKey(r), now, ttl)
+	if err != nil {
+		return false, fmt.Errorf("mark config invalid for %q: %w", r.PK, err)
+	}
+	return won, nil
+}
+
+// ClearConfigInvalid deletes rejection r's marker, so r is reported again.
+func (s *Store) ClearConfigInvalid(ctx context.Context, r RejectedConfig) error {
+	if _, err := s.Client.DeleteItem(ctx, &dynamodb.DeleteItemInput{TableName: &s.ControlTable, Key: configInvalidKey(r)}); err != nil {
+		return fmt.Errorf("clear config invalid marker for %q: %w", r.PK, err)
+	}
+	return nil
+}
+
+// sensorInvalidKey is the key of the marker for a defect of the pipeline's
+// sensor rows under ruleKey: SK SENSOR_INVALID#<rule key>#<code>, which no
+// SENSOR# read or stream route matches.
+func sensorInvalidKey(pipelineID, ruleKey, code string) map[string]ddbtypes.AttributeValue {
+	return map[string]ddbtypes.AttributeValue{
+		"PK": &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK(pipelineID)},
+		"SK": &ddbtypes.AttributeValueMemberS{Value: "SENSOR_INVALID#" + ruleKey + "#" + code},
+	}
+}
+
+// MarkSensorInvalid records that a sensor row under ruleKey naming no valid
+// run date, for the defect code, was reported, expiring at now+ttl. It
+// returns false and writes nothing while an unexpired marker exists.
+func (s *Store) MarkSensorInvalid(ctx context.Context, pipelineID, ruleKey, code string, now time.Time, ttl time.Duration) (bool, error) {
+	won, err := s.putReportMarker(ctx, sensorInvalidKey(pipelineID, ruleKey, code), now, ttl)
+	if err != nil {
+		return false, fmt.Errorf("mark sensor %s invalid for %q: %w", ruleKey, pipelineID, err)
+	}
+	return won, nil
+}
+
+// ClearSensorInvalid deletes the marker MarkSensorInvalid wrote, so the
+// defect is reported again.
+func (s *Store) ClearSensorInvalid(ctx context.Context, pipelineID, ruleKey, code string) error {
+	if _, err := s.Client.DeleteItem(ctx, &dynamodb.DeleteItemInput{TableName: &s.ControlTable, Key: sensorInvalidKey(pipelineID, ruleKey, code)}); err != nil {
+		return fmt.Errorf("clear sensor %s invalid marker for %q: %w", ruleKey, pipelineID, err)
+	}
+	return nil
+}
+
+// putReportMarker writes the marker row at key, expiring at now+ttl, unless
+// an unexpired one is there; it reports whether it wrote. The condition reads
+// the ttl because DynamoDB deletes expired rows only eventually.
+func (s *Store) putReportMarker(ctx context.Context, key map[string]ddbtypes.AttributeValue, now time.Time, ttl time.Duration) (bool, error) {
+	item := maps.Clone(key)
 	item["ttl"] = &ddbtypes.AttributeValueMemberN{Value: fmt.Sprintf("%d", now.Add(ttl).Unix())}
 	_, err := s.Client.PutItem(ctx, &dynamodb.PutItemInput{
 		TableName:                 &s.ControlTable,
@@ -168,17 +217,9 @@ func (s *Store) MarkConfigInvalid(ctx context.Context, r RejectedConfig, now tim
 		if errors.As(err, &ccfe) {
 			return false, nil
 		}
-		return false, fmt.Errorf("mark config invalid for %q: %w", r.PK, err)
+		return false, err
 	}
 	return true, nil
-}
-
-// ClearConfigInvalid deletes rejection r's marker, so r is reported again.
-func (s *Store) ClearConfigInvalid(ctx context.Context, r RejectedConfig) error {
-	if _, err := s.Client.DeleteItem(ctx, &dynamodb.DeleteItemInput{TableName: &s.ControlTable, Key: configInvalidKey(r)}); err != nil {
-		return fmt.Errorf("clear config invalid marker for %q: %w", r.PK, err)
-	}
-	return nil
 }
 
 // GetConfig retrieves the pipeline configuration from the control table.

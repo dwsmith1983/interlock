@@ -7,6 +7,19 @@ import (
 	"time"
 )
 
+// The codes of a DateDefect, one SENSOR_INVALID marker each per rule key.
+const (
+	DateDefectMissingDate = "missing-date"
+	DateDefectBadDate     = "bad-date"
+	DateDefectBadHour     = "bad-hour"
+)
+
+// DateDefect is why a sensor row names no run date: Code is one of the
+// DateDefect constants, Reason the text the SENSOR_INVALID event carries.
+type DateDefect struct {
+	Code, Reason string
+}
+
 // ResolveExecutionDate builds the execution date from sensor data fields.
 // If both "date" and "hour" are present, returns "YYYY-MM-DDThh".
 // If only "date", returns "YYYY-MM-DD". Falls back to today's date.

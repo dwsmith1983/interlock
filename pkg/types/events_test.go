@@ -32,6 +32,7 @@ func TestEventDetailTypeConstants(t *testing.T) {
 		{types.EventLateDataArrival, "LATE_DATA_ARRIVAL"},
 		{types.EventRerunRejected, "RERUN_REJECTED"},
 		{types.EventWatchdogDegraded, "WATCHDOG_DEGRADED"},
+		{types.EventSensorInvalid, "SENSOR_INVALID"},
 	}
 
 	for _, tt := range tests {
