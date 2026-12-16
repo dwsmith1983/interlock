@@ -309,10 +309,11 @@ func reminderDeps(t *testing.T) (*lambda.Deps, *slaRecorder, *storetest.Mem) {
 	return d, rec, mem
 }
 
-// putConfig writes a valid sensor-triggered CONFIG row for id, changed by edit.
+// putConfig writes a valid sensor-triggered glue CONFIG row for id, changed by edit.
 func putConfig(t *testing.T, mem *storetest.Mem, id string, edit func(*types.PipelineConfig)) {
 	t.Helper()
 	cfg := types.PipelineConfig{Pipeline: types.PipelineIdentity{ID: id},
+		Job:      types.JobConfig{Type: types.TriggerGlue, Config: map[string]interface{}{"jobName": "etl"}},
 		Schedule: types.ScheduleConfig{Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59"}}}
 	if edit != nil {
 		edit(&cfg)

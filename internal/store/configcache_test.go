@@ -16,10 +16,14 @@ import (
 )
 
 // seedConfig inserts a CONFIG row into the mock for the given pipeline, with
-// a trigger that has a cutoff when cfg has none, so the row passes validation.
+// a trigger that has a cutoff and a glue job when cfg has none, so the row
+// passes validation.
 func seedConfig(mock *mockDDB, cfg types.PipelineConfig) {
 	if cfg.Schedule.Trigger == nil {
 		cfg.Schedule.Trigger = &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}
+	}
+	if cfg.Job.Type == "" {
+		cfg.Job = types.JobConfig{Type: types.TriggerGlue, Config: map[string]interface{}{"jobName": "etl"}}
 	}
 	data, _ := json.Marshal(cfg)
 	mock.putRaw("control", map[string]ddbtypes.AttributeValue{

@@ -144,7 +144,7 @@ func TestMem_QueryBetween(t *testing.T) {
 
 func TestMem_ScanAndDelete(t *testing.T) {
 	fake, mem := storetest.NewMem()
-	mem.Put("control", storetest.ConfigRow("PIPELINE#p", `{"pipeline":{"id":"p"},"schedule":{"trigger":{"key":"upstream","check":"exists","cutoff":"23:59","cutoffDayOffset":7}}}`))
+	mem.Put("control", storetest.ConfigRow("PIPELINE#p", `{"pipeline":{"id":"p"},"job":{"type":"glue","config":{"jobName":"etl"}},"schedule":{"trigger":{"key":"upstream","check":"exists","cutoff":"23:59","cutoffDayOffset":7}}}`))
 	mem.Put("control", map[string]ddbtypes.AttributeValue{"PK": s("PIPELINE#p"), "SK": s("TRIGGER#s#d")})
 	configs, _, err := storetest.NewStore(fake).ListConfigs(context.Background())
 	if err != nil || len(configs) != 1 || configs["p"] == nil {

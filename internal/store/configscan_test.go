@@ -38,7 +38,7 @@ func configRow(pk string, config ddbtypes.AttributeValue) map[string]ddbtypes.At
 
 // validConfig is a CONFIG attribute that passes validation for pipeline id.
 func validConfig(id string) string {
-	return `{"pipeline":{"id":"` + id + `"},"schedule":{"trigger":{"key":"upstream","check":"exists","cutoff":"23:59","cutoffDayOffset":7}}}`
+	return `{"pipeline":{"id":"` + id + `"},"job":{"type":"glue","config":{"jobName":"etl"}},"schedule":{"trigger":{"key":"upstream","check":"exists","cutoff":"23:59","cutoffDayOffset":7}}}`
 }
 
 func shortSHA(s string) string {
@@ -160,12 +160,14 @@ func TestListConfigs_Pages(t *testing.T) {
 // set of pipelines.
 func TestConfigCache_RejectsInvalidConfig(t *testing.T) {
 	fake, mem := storetest.NewMem()
-	invalid := strings.Replace(validConfig("bad"), `"pipeline":{"id":"bad"}`, `"pipeline":{"id":"bad"},"job":{"maxRetries":11}`, 1)
-	noCutoff := `{"pipeline":{"id":"no-cutoff"},"schedule":{"trigger":{"key":"upstream","check":"exists"}}}`
-	noTrigger := `{"pipeline":{"id":"no-trigger"}}`
+	invalid := strings.Replace(validConfig("bad"), `"job":{`, `"job":{"maxRetries":11,`, 1)
+	noCutoff := `{"pipeline":{"id":"no-cutoff"},"job":{"type":"glue","config":{"jobName":"etl"}},"schedule":{"trigger":{"key":"upstream","check":"exists"}}}`
+	noJobType := `{"pipeline":{"id":"no-job-type"},"schedule":{"trigger":{"key":"upstream","check":"exists","cutoff":"23:59","cutoffDayOffset":7}}}`
+	noTrigger := `{"pipeline":{"id":"no-trigger"},"job":{"type":"glue","config":{"jobName":"etl"}}}`
 	mem.Put("control", configRow(types.PipelinePK("good"), sAttr(validConfig("good"))))
 	mem.Put("control", configRow(types.PipelinePK("bad"), sAttr(invalid)))
 	mem.Put("control", configRow(types.PipelinePK("no-cutoff"), sAttr(noCutoff)))
+	mem.Put("control", configRow(types.PipelinePK("no-job-type"), sAttr(noJobType)))
 	mem.Put("control", configRow(types.PipelinePK("no-trigger"), sAttr(noTrigger)))
 	cache := store.NewConfigCache(storetest.NewStore(fake), time.Minute)
 	ctx := context.Background()
@@ -181,6 +183,7 @@ func TestConfigCache_RejectsInvalidConfig(t *testing.T) {
 	want := []store.RejectedConfig{
 		{PK: types.PipelinePK("bad"), PipelineID: "bad", Reason: "job.maxRetries 11 out of range [0,10]", Hash: shortSHA(invalid)},
 		{PK: types.PipelinePK("no-cutoff"), PipelineID: "no-cutoff", Reason: "schedule.trigger.cutoff is required", Hash: shortSHA(noCutoff)},
+		{PK: types.PipelinePK("no-job-type"), PipelineID: "no-job-type", Reason: "job.type is required", Hash: shortSHA(noJobType)},
 		{PK: types.PipelinePK("no-trigger"), PipelineID: "no-trigger", Reason: "schedule.trigger is required", Hash: shortSHA(noTrigger)},
 	}
 	if err != nil || !slices.Equal(rejected, want) {
@@ -280,6 +283,7 @@ func TestConfigCache_LogsRejectionsAndHoldsWithNoneAccepted(t *testing.T) {
 func TestListConfigs_CutsLongReason(t *testing.T) {
 	cfg := types.PipelineConfig{
 		Pipeline: types.PipelineIdentity{ID: "long"},
+		Job:      types.JobConfig{Type: types.TriggerGlue, Config: map[string]interface{}{"jobName": "etl"}},
 		Schedule: types.ScheduleConfig{Include: &types.InclusionConfig{Dates: []string{"x" + strings.Repeat("é", 600)}},
 			Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}},
 	}

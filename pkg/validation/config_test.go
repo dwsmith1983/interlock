@@ -24,11 +24,16 @@ func containsSubstr(ss []string, sub string) bool {
 func intPtr(v int) *int { return &v }
 
 // validate runs ValidatePipelineConfig after giving cfg a valid
-// schedule.trigger when it has none, so a test sees only the errors it is about.
-// Its cutoff is the latest there is, after any SLA breach.
+// schedule.trigger and a glue job when it has none, so a test sees only the
+// errors it is about. The trigger's cutoff is the latest there is, after any
+// SLA breach.
 func validate(cfg *types.PipelineConfig) []string {
 	if cfg.Schedule.Trigger == nil {
 		cfg.Schedule.Trigger = &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}
+	}
+	if cfg.Job.Type == "" {
+		cfg.Job.Type = types.TriggerGlue
+		cfg.Job.Config = map[string]interface{}{"jobName": "etl"}
 	}
 	return ValidatePipelineConfig(cfg)
 }
@@ -315,15 +320,6 @@ func TestValidatePipelineConfig(t *testing.T) {
 		},
 		// --- dry-run validation ---
 		{
-			name: "dryRun without job.type",
-			cfg: types.PipelineConfig{
-				DryRun: true,
-				Job:    types.JobConfig{Type: ""},
-			},
-			wantCount:  1,
-			wantSubstr: "dryRun requires job.type",
-		},
-		{
 			name: "dryRun fully configured",
 			cfg: types.PipelineConfig{
 				DryRun: true,
@@ -515,6 +511,7 @@ func TestValidate_CutoffAfterBreach(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg := types.PipelineConfig{
 				Pipeline: types.PipelineIdentity{ID: "orders"},
+				Job:      types.JobConfig{Type: types.TriggerGlue, Config: map[string]interface{}{"jobName": "etl"}},
 				Schedule: types.ScheduleConfig{Timezone: tt.scheduleZone, Trigger: &types.TriggerCondition{
 					Key: "upstream", Check: types.CheckExists, Cutoff: tt.cutoff, CutoffDayOffset: tt.cutoffOffset,
 				}},
@@ -533,9 +530,9 @@ func TestValidate_CutoffAfterBreach(t *testing.T) {
 func TestValidate_TriggerRequired(t *testing.T) {
 	glue := types.JobConfig{Type: types.TriggerGlue, Config: map[string]interface{}{"jobName": "etl"}}
 	noTrigger := []types.PipelineConfig{
-		{},
+		{Job: glue},
 		{DryRun: true, Job: glue},
-		{SLA: &types.SLAConfig{MaxDuration: "2h"}},
+		{SLA: &types.SLAConfig{MaxDuration: "2h"}, Job: glue},
 	}
 	for _, cfg := range noTrigger {
 		cfg.Pipeline.ID = "orders"
@@ -544,11 +541,41 @@ func TestValidate_TriggerRequired(t *testing.T) {
 	for _, offset := range []int{0, 1} {
 		cfg := types.PipelineConfig{
 			Pipeline: types.PipelineIdentity{ID: "orders"},
+			Job:      glue,
 			Schedule: types.ScheduleConfig{Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, CutoffDayOffset: offset}},
 		}
 		assert.Equal(t, []string{"schedule.trigger.cutoff is required"}, ValidatePipelineConfig(&cfg), "cutoffDayOffset %d", offset)
 		cfg.Schedule.Trigger.Cutoff = "14:00"
 		assert.Empty(t, ValidatePipelineConfig(&cfg), "cutoffDayOffset %d", offset)
+	}
+}
+
+// TestValidate_JobTypeRequired: every pipeline names the trigger that launches
+// its job, so a config without job.type is rejected when it loads rather than
+// when its job starts.
+func TestValidate_JobTypeRequired(t *testing.T) {
+	tests := []struct {
+		name     string
+		dryRun   bool
+		job      types.JobConfig
+		wantErrs []string
+	}{
+		{name: "no job block", wantErrs: []string{"job.type is required"}},
+		{name: "config without type", job: types.JobConfig{Config: map[string]interface{}{"jobName": "etl"}}, wantErrs: []string{"job.type is required"}},
+		{name: "dry run without type", dryRun: true, wantErrs: []string{"job.type is required"}},
+		{name: "glue job", job: types.JobConfig{Type: types.TriggerGlue, Config: map[string]interface{}{"jobName": "etl"}}},
+		{name: "dry run glue job", dryRun: true, job: types.JobConfig{Type: types.TriggerGlue, Config: map[string]interface{}{"jobName": "etl"}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := types.PipelineConfig{
+				Pipeline: types.PipelineIdentity{ID: "orders"},
+				DryRun:   tt.dryRun,
+				Job:      tt.job,
+				Schedule: types.ScheduleConfig{Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "14:00"}},
+			}
+			assert.Equal(t, tt.wantErrs, ValidatePipelineConfig(&cfg))
+		})
 	}
 }
 
