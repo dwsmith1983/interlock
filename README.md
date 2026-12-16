@@ -28,10 +28,10 @@ Sensor data → DynamoDB Stream → stream-router Lambda → Step Functions
                                            EventBridge ──────────────────┐
                                            (all events)                  │
                                                │                         │
-                                    ┌──────────┼──────────┐              │
-                                    ▼                     ▼              ▼
-                               event-sink          SQS alert queue  CloudWatch
-                               (→ events table)    (→ alert-dispatcher → Slack)
+                    ┌──────────────────────────┼──────────┐              │
+                    ▼                          ▼          ▼              ▼
+                event-sink              SNS topics   SQS alert queue  CloudWatch
+                (→ events table)    (by criticality) (→ alert-dispatcher → Slack)
 ```
 
 ### Safety Model (STAMP)
@@ -110,7 +110,7 @@ EventBridge rate rule ──► watchdog ──► EventBridge Scheduler ──�
 | `stream-router` | Routes DynamoDB Stream events, starts Step Function executions, evaluates post-run drift |
 | `orchestrator` | Multi-mode handler: evaluate rules, trigger jobs, check status, complete triggers |
 | `sla-monitor` | Publishes SLA alerts when the watchdog's Scheduler entries fire; cancels unfired entries and records the verdict when a run ends |
-| `watchdog` | Runs on an EventBridge rate rule (every 5 minutes by default), outside Step Functions. Detects stale triggers, missed start-by times, passed cutoffs and missing post-run sensors; schedules SLA alerts for `RUN#` dates |
+| `watchdog` | Runs on an EventBridge rate rule (every 5 minutes by default), outside Step Functions. Detects stale triggers, missed start-by times, passed cutoffs and missing post-run sensors; schedules SLA alerts for `RUN#` dates; reminds about open problems at their level's interval and clears them once resolved |
 | `event-sink` | Writes all EventBridge events to the events table for centralized logging |
 | `alert-dispatcher` | Delivers Slack notifications from SQS alert queue with message threading |
 
@@ -218,6 +218,10 @@ Dry-run publishes observation events, among them:
 
 No Step Function executions, no job triggers, no rerun requests. Remove `dryRun: true` to switch to live mode — `DRY_RUN#` markers have a 7-day TTL and don't interfere with `TRIGGER#` rows.
 
+## Alerting
+
+Alert events go to Slack when `slack_secret_arn` and `slack_channel_id` are set. Problem events (failures, SLA breaches, missed schedules and the like) also go to SNS topics by the pipeline's criticality level from the mapping file, set with `alert_sns_topic_arns`, so a critical pipeline can page while a low one only posts. An open problem repeats as `ALERT_REMINDER` at its level's interval until it clears, and a breaker row (`STOP_REMINDERS#`) stops the reminders for one problem. See the [alerting reference](https://dwsmith1983.github.io/interlock/docs/reference/alerting/) and the [stopping reminders guide](https://dwsmith1983.github.io/interlock/docs/guides/stopping-reminders/).
+
 ## Trigger Types
 
 | Type | SDK/Protocol | Use Case |
@@ -305,7 +309,7 @@ validation:
 Upstream pipeline handlers write success sensors directly to the downstream pipeline's control table entry (`PK = PIPELINE#<downstream-id>`). No special cross-pipeline machinery — it's just a sensor write to the right partition key:
 
 ```yaml
-# silver-daily pipeline — waits for all 24 hourly runs to complete
+# daily pipeline: waits for all 24 hourly runs to complete
 schedule:
   trigger:
     key: daily-status
@@ -323,7 +327,7 @@ validation:
       value: true
 ```
 
-See [interlock-aws-example](https://github.com/dwsmith1983/interlock-aws-example) for the full bronze → silver-hourly → silver-daily dependency chain.
+Each hourly run's job, or a small function listening for the hourly pipeline's `JOB_COMPLETED` events, records its hour in the daily pipeline's `daily-status` row and sets `all_hours_complete` once all 24 hours are in.
 
 ### Ad-Hoc / Irregular Schedule
 
@@ -370,7 +374,7 @@ The module creates all required infrastructure: DynamoDB tables, Lambda function
 
 ## Example
 
-See [interlock-aws-example](https://github.com/dwsmith1983/interlock-aws-example) for a complete telecom ETL deployment with a bronze/silver medallion architecture.
+See [interlock-aws-example](https://github.com/dwsmith1983/interlock-aws-example) for a demo stack that writes files for five feeds on a planned mix of on-time, slow, missing and late deliveries and a failing job, runs 15 pipelines of Lambda rollups through Interlock, and checks the events Interlock recorded against that plan.
 
 ## Project Structure
 

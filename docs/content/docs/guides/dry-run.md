@@ -57,7 +57,7 @@ postRun:
   driftField: "count"
 ```
 
-Deploy the config the same way as any live pipeline: put the file in the module's `pipelines_path` directory, named after its `pipeline.id` (here `bronze-hourly-dryrun.yaml`). The module writes it to the control table as the pipeline's `CONFIG` row.
+Deploy the config the same way as any live pipeline: put the file in the module's `pipelines_path` directory, named after its `pipeline.id` (here `bronze-hourly-dryrun.yaml`), and give it a level in the [mapping file](../../configuration/mapping/), or the plan fails. The module writes it to the control table as the pipeline's `CONFIG` row.
 
 ## What Happens
 
@@ -66,7 +66,7 @@ When the pipeline's trigger sensor is written, the stream-router Lambda checks i
 ```
 Trigger sensor write → stream-router
   → Trigger condition fails: no action
-  → Current day excluded by the calendar: publish PIPELINE_EXCLUDED
+  → Run date excluded by a calendar: publish PIPELINE_EXCLUDED
   → DRY_RUN# marker for the date exists: publish DRY_RUN_LATE_DATA
   → Otherwise record the date's first sensor arrival (dry-run-first-sensor-arrival#<date>), unless one is recorded or the cutoff has passed
   → Evaluate the validation rules once

@@ -76,8 +76,12 @@ This provisions:
 - 1 Step Functions state machine
 - 1 EventBridge custom event bus
 - EventBridge schedule for the watchdog
+- EventBridge Scheduler group for the SLA schedules
+- EventBridge rules that send problem events to SNS topics by criticality, one per level that has topics in `alert_sns_topic_arns`
 - IAM roles with least-privilege policies
+- SQS alert queue for the alert-dispatcher
 - SQS dead-letter queues for stream processing, undelivered alerts and unwritten events
+- CloudWatch metric alarms, and four composite alarms (stream, execution, watchdog, alerting) that notify once per component
 - CloudWatch log groups
 
 ## What Gets Deployed
@@ -89,7 +93,7 @@ This provisions:
 | stream-router | Processes DynamoDB Stream events, starts Step Function executions |
 | orchestrator | Evaluates validation rules, triggers jobs, checks job status |
 | sla-monitor | Fires SLA_WARNING and SLA_BREACH alerts, and cancels SLA schedules when a run ends, recording SLA_MET or SLA_BREACH |
-| watchdog | Runs the safety checks on an EventBridge timer: stale triggers, start-by times, cutoffs, SLA schedules, post-run sensors, invalid configs |
+| watchdog | Runs the safety checks on an EventBridge timer: stale triggers, start-by times, missed inclusion dates, sensor reconciliation, cutoffs, SLA schedules, post-run sensors, relative SLAs, invalid configs, open problem reminders and clearing |
 | event-sink | Writes every event to the events table |
 | alert-dispatcher | Sends alert events to Slack, or logs them when Slack is not configured |
 
@@ -97,7 +101,7 @@ This provisions:
 
 | Table | Purpose |
 |---|---|
-| control | Pipeline configs, sensor data, evaluation state |
+| control | Pipeline configs, sensor data, evaluation state, the mapping row and open problems |
 | joblog | Run history and job tracking |
 | rerun | Rerun request tracking |
 | events | Event log and Slack thread records |

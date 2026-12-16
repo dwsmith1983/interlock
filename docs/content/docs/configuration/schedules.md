@@ -28,7 +28,7 @@ schedule:
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `cron` | string | no | Five-field cron expression (minute, hour, day of month, month, day of week), evaluated in `timezone` |
-| `timezone` | string | no | IANA time zone name (for example `America/New_York`) for cron and deadline interpretation. Empty means `UTC`. An unknown name, or `Local`, rejects the config as `CONFIG_INVALID` |
+| `timezone` | string | no | IANA time zone name (for example `America/New_York`) for the cron, the cutoff, exclusions and inclusion dates; `sla.deadline` uses `sla.timezone`. Empty means `UTC`, except that the cutoff then uses `sla.timezone` when that is set. An unknown name, or `Local`, rejects the config as `CONFIG_INVALID` |
 | `trigger` | object | yes | Condition that activates the evaluation loop, with the [cutoff](#cutoff) for its latest automatic start (see below). A config without one is rejected as `CONFIG_INVALID` |
 | `evaluation` | object | no | Window and interval settings for the evaluation loop |
 | `exclude` | object | no | Dates the pipeline does not run (see [Calendar Exclusions](#calendar-exclusions)) |
@@ -318,7 +318,10 @@ Example event:
       "breachAt": "2026-03-01T10:00:00Z",
       "deadline": "10:00",
       "timezone": "UTC"
-    }
+    },
+    "criticality": "high",
+    "summary": "HIGH gold-revenue SLA_BREACH 2026-03-01 key=gold-revenue#2026-03-01#SLA_BREACH",
+    "problemKey": "gold-revenue#2026-03-01#SLA_BREACH"
   }
 }
 ```

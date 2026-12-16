@@ -149,7 +149,7 @@ The Step Functions state machine has 33 states:
 
 ## Event System
 
-All lifecycle events are published to a custom EventBridge event bus.
+All lifecycle events are published to a custom EventBridge event bus. The main types:
 
 | Event Type | When Published |
 |---|---|
@@ -173,8 +173,11 @@ All lifecycle events are published to a custom EventBridge event bus.
 | `POST_RUN_BASELINE_CAPTURED` | Baseline sensor snapshot captured on job success |
 | `POST_RUN_SENSOR_MISSING` | Post-run sensor not received within `sensorTimeout` of completion (watchdog; every completed daily or hourly run date in the last 8 days and up to 2 ahead, at most 24h after the deadline) |
 | `INFRA_FAILURE` | Unrecoverable infrastructure error |
+| `MANUAL_RERUN_REQUIRED` | A completed date needs a manual rerun: late data or drift arrived past `job.maxAutoRerunAge`, after the watch window, or with `job.maxDriftReruns` spent |
+| `ALERT_REMINDER` | A problem is still open after the reminder interval of the pipeline's level (watchdog) |
+| `REMINDERS_STOPPED` | A breaker row stopped one open problem's reminders (watchdog) |
 
-See [Alerting](../../reference/alerting/) for every event type and which ones alert.
+The table is a selection. See [Alerting](../../reference/alerting/#detail-types) for every event type and which ones alert.
 
 ### Event Payload
 
@@ -189,7 +192,10 @@ All events share a common payload structure:
     "scheduleId": "stream",
     "date": "2026-03-01",
     "message": "triggered http job",
-    "timestamp": "2026-03-01T09:15:00Z"
+    "timestamp": "2026-03-01T09:15:00Z",
+    "criticality": "high",
+    "summary": "HIGH silver-orders JOB_TRIGGERED 2026-03-01 key=silver-orders#2026-03-01#JOB_TRIGGERED",
+    "problemKey": "silver-orders#2026-03-01#JOB_TRIGGERED"
   }
 }
 ```

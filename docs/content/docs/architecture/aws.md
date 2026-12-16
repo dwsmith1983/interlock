@@ -256,7 +256,7 @@ Evaluate, ValidationExhausted or CheckJob fails after its retries
 
 1. **SetRunStatus**: copy CompleteTrigger's status (`COMPLETED` or `FAILED_FINAL`) to `runStatus`, then CheckCancelSLA
 2. **SetRunStatusFailedFinal**: set `runStatus` to `FAILED_FINAL` after TriggerRetryExhausted, then CheckCancelSLA
-3. **CheckCancelSLA**: if SLA was scheduled, cancel unfired entries
+3. **CheckCancelSLA**: if the config has an `sla` block (a `deadline`, a `maxDuration` or both), go to CancelSLASchedules; otherwise Done
 4. **CancelSLASchedules**: invoke sla-monitor to delete Scheduler entries and record final SLA outcome. It passes `runStatus` as `status`, and `SLA_MET` needs `COMPLETED` there, whatever the trigger row says: a rerun accepted between the run's completion and this step has already set the row `RUNNING`
 5. **CheckSLAForCompleteTriggerFailure**: if SLA was configured, go to CancelSLAOnCompleteTriggerFailure; otherwise CompleteTriggerFailed
 6. **CancelSLAOnCompleteTriggerFailure**: best-effort SLA cancellation, then CompleteTriggerFailed. It passes no `status`, so the trigger row decides
@@ -277,7 +277,7 @@ Evaluate, ValidationExhausted or CheckJob fails after its retries
 Every Task state includes Retry and Catch blocks:
 
 - **Throttle Retry**: `IntervalSeconds: 2`, `MaxAttempts: 7`, `BackoffRate: 2`, `MaxDelaySeconds: 60` (waits of 2, 4, 8, 16, 32, 60 and 60 seconds) for `Lambda.TooManyRequestsException`, first on every Task state and counted apart from the retries below, so a throttled orchestrator call on Trigger uses none of `trigger_max_attempts`. Its 182 seconds outlast the orchestrator's 120-second timeout. The delays are not randomised, since random ones could total less than that timeout, so executions throttled at the same moment retry together
-- **Default Retry**: `IntervalSeconds: 2`, `MaxAttempts: 3`, `BackoffRate: 2` for Lambda service errors
+- **Default Retry**: `IntervalSeconds: 2`, `MaxAttempts: 3`, `BackoffRate: 2` for Lambda service errors and errors the function returns (`States.TaskFailed`)
 - **Trigger Retry**: `IntervalSeconds: 30`, `MaxAttempts: trigger_max_attempts` (default 3), `BackoffRate: 2`: failures to start the job (e.g., Glue concurrency limits, a `lambda` job that could not be invoked) get a longer retry budget. `MaxAttempts` counts retries, so the default allows four attempts. A job that started and then failed is not retried here: CompleteTrigger applies `job.maxRetries`
 - **Catch**: unrecoverable errors in Evaluate, ValidationExhausted and CheckJob route to `RecordInfraFailure`, then `InfraFailure` (Fail state). Trigger exhaustion routes through `SetRunStatusFailedFinal` to `CheckCancelSLA` for graceful SLA cleanup before termination.
 
@@ -334,12 +334,14 @@ Each Lambda function has its own IAM role with least-privilege policies:
 |---|---|---|---|
 | stream-router | Read/write control, joblog, rerun + stream access | PutEvents | `states:StartExecution`, SQS SendMessage (DLQs) |
 | orchestrator | Read/write control, joblog, rerun | PutEvents | `states:StartExecution` (failure retries), conditional trigger permissions (Glue, EMR, etc.) |
-| sla-monitor | Read control, joblog; `PutItem` (`PROBLEM#` rows) and `UpdateItem` (`slaVerdict` on `TRIGGER#` rows) in control only | PutEvents | `scheduler:CreateSchedule`, `scheduler:DeleteSchedule`, SQS SendMessage (SLA schedule DLQ) |
-| watchdog | Read control, joblog (no Scan); write and delete in control only | PutEvents | `states:StartExecution` (reconciliation), `scheduler:CreateSchedule` (SLA schedules) |
+| sla-monitor | Read control, joblog; `PutItem` (`PROBLEM#` rows) and `UpdateItem` (`slaVerdict` on `TRIGGER#` rows) in control only | PutEvents | `scheduler:CreateSchedule`, `scheduler:DeleteSchedule`, `scheduler:GetSchedule`, `iam:PassRole` on the Scheduler role, SQS SendMessage (SLA schedule DLQ) |
+| watchdog | Read control, joblog (no Scan); write and delete in control only | PutEvents | `states:StartExecution` (reconciliation), `scheduler:CreateSchedule` (SLA schedules), `iam:PassRole` on the Scheduler role |
 | event-sink | Write events table | -- | SQS SendMessage (its DLQ) |
-| alert-dispatcher | Read/write events table (thread storage) | -- | SQS ReceiveMessage/DeleteMessage/ChangeMessageVisibility, conditional `secretsmanager:GetSecretValue` |
+| alert-dispatcher | Read/write events table (thread storage) | -- | SQS ReceiveMessage/DeleteMessage/GetQueueAttributes/ChangeMessageVisibility, conditional `secretsmanager:GetSecretValue` |
 
 Trigger permissions for the orchestrator are opt-in: each AWS job type has an `enable_*_trigger` flag and an ARN list that scopes it (`enable_glue_trigger` with `glue_job_arns`, `enable_emr_trigger` with `emr_cluster_arns`, and so on). A flag set with an empty list fails the plan.
+
+With `kms_key` set, every Lambda role also gets `kms:Decrypt` and `kms:GenerateDataKey` on that key.
 
 ## Terraform Module
 
@@ -356,13 +358,17 @@ deploy/
     ├── dynamodb.tf          # 4 tables (control, joblog, rerun, events)
     ├── lambda.tf            # 6 functions, IAM, DLQs, event source mappings
     ├── stepfunctions.tf     # State machine + execution role
-    ├── eventbridge.tf       # Custom bus, watchdog schedule, event-sink, alert and alarm rules, event-sink delivery DLQ
+    ├── eventbridge.tf       # Custom bus, watchdog schedule, event-sink, alert and alarm rules, sns-<level> rules and their SNS targets, event-sink delivery DLQ
     ├── alerting.tf          # SQS alert queue, its DLQ and the alert-dispatcher mapping
     ├── cloudwatch.tf        # CloudWatch alarms
     ├── scheduler.tf         # SLA schedule group, Scheduler role, schedule permissions
-    ├── config_loader.tf     # Pipeline YAML loading
+    ├── config_loader.tf     # Pipeline YAML loading, mapping file checks and the mapping row
     ├── variables.tf         # Input variables
-    └── outputs.tf           # Table names and ARNs, bus, state machine, schedule group, sla-monitor ARN
+    ├── outputs.tf           # Table names and ARNs, bus, state machine, schedule group, sla-monitor ARN
+    ├── modules/
+    │   ├── pipeline/        # One team-owned pipeline's CONFIG row, written from the team's own Terraform
+    │   └── pipeline-checks/ # The checks a pipeline file must pass, shared by config_loader.tf and modules/pipeline
+    └── tests/               # terraform test suites (*.tftest.hcl)
 ```
 
 ### Key Variables
