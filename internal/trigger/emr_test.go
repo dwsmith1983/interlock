@@ -107,7 +107,7 @@ func TestCheckEMRStatus(t *testing.T) {
 	}{
 		{"completed", emrtypes.StepStateCompleted, RunCheckSucceeded, ""},
 		{"failed", emrtypes.StepStateFailed, RunCheckFailed, types.FailureTransient},
-		{"cancelled", emrtypes.StepStateCancelled, RunCheckFailed, types.FailureTransient},
+		{"cancelled", emrtypes.StepStateCancelled, RunCheckFailed, types.FailureCancelled},
 		{"interrupted", emrtypes.StepStateInterrupted, RunCheckFailed, types.FailureTransient},
 		{"running", emrtypes.StepStateRunning, RunCheckRunning, ""},
 		{"pending", emrtypes.StepStatePending, RunCheckRunning, ""},

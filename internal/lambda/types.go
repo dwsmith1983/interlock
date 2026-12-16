@@ -59,7 +59,7 @@ type HTTPDoer interface {
 type StatusResult struct {
 	State           string // "succeeded", "failed", "running"
 	Message         string
-	FailureCategory types.FailureCategory // TRANSIENT, PERMANENT, TIMEOUT, or empty
+	FailureCategory types.FailureCategory // TRANSIENT, PERMANENT, TIMEOUT, CANCELLED, or empty
 }
 
 // OrchestratorInput is the input to the orchestrator Lambda from Step Functions.

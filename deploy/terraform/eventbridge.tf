@@ -131,6 +131,7 @@ resource "aws_cloudwatch_event_rule" "alert_events" {
       "SLA_BREACH",
       "SLA_MET",
       "JOB_FAILED",
+      "JOB_CANCELLED",
       "VALIDATION_EXHAUSTED",
       "RETRY_EXHAUSTED",
       "INFRA_FAILURE",
@@ -183,6 +184,7 @@ locals {
   # Events that page. POST_RUN_DRIFT pages only as MANUAL_RERUN_REQUIRED.
   sns_problem_types = [
     "JOB_FAILED",
+    "JOB_CANCELLED",
     "INFRA_FAILURE",
     "SFN_TIMEOUT",
     "POST_RUN_FAILED",

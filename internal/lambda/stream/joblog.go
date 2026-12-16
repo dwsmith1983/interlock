@@ -12,15 +12,16 @@ import (
 	"github.com/dwsmith1983/interlock/pkg/types"
 )
 
-// maxReportedErrorBytes caps a row's error text in JOB_FAILED, so a job
-// cannot push an oversized message into events and Slack.
+// maxReportedErrorBytes caps a row's error text in JOB_FAILED and
+// JOB_CANCELLED, so a job cannot push an oversized message into events and
+// Slack.
 const maxReportedErrorBytes = 2048
 
 // handleJobLogEvent processes a JOB# stream record: success publishes
-// JOB_COMPLETED, fail and timeout publish JOB_FAILED. Retries are decided by
-// the run's CompleteTrigger, not here. Only a new row (INSERT) with a valid
-// date for a configured pipeline is reported; anything else is logged and
-// dropped.
+// JOB_COMPLETED, fail and timeout publish JOB_FAILED, or JOB_CANCELLED when
+// the row's category is CANCELLED. Retries are decided by the run's
+// CompleteTrigger, not here. Only a new row (INSERT) with a valid date for a
+// configured pipeline is reported; anything else is logged and dropped.
 func handleJobLogEvent(ctx context.Context, d *lambda.Deps, pk, sk string, record events.DynamoDBEventRecord) error {
 	pipelineID := strings.TrimPrefix(pk, "PIPELINE#")
 	if pipelineID == pk {
@@ -75,9 +76,10 @@ func parseJobSK(sk string) (schedule, date string, err error) {
 	return parts[0], parts[1], nil
 }
 
-// handleJobFailure publishes JOB_FAILED for a fail or timeout row. It starts
-// nothing and writes nothing: the run's CompleteTrigger owns the retry, and a
-// row that arrives after its execution ended is only reported. Dry-run
+// handleJobFailure publishes JOB_FAILED for a fail or timeout row, or
+// JOB_CANCELLED when its category is CANCELLED. It starts nothing and writes
+// nothing: the run's CompleteTrigger owns the retry, and a row that arrives
+// after its execution ended is only reported. Dry-run
 // pipelines have no execution, so the stream reports what CompleteTrigger
 // would decide.
 func handleJobFailure(ctx context.Context, d *lambda.Deps, cfg *types.PipelineConfig, pipelineID, schedule, date, jobEvent string, image map[string]events.DynamoDBAttributeValue) error {
@@ -105,11 +107,27 @@ func handleJobFailure(ctx context.Context, d *lambda.Deps, cfg *types.PipelineCo
 	if category := str("category"); category != "" {
 		detail["category"] = category
 	}
-	msg := fmt.Sprintf("job %s for %s", jobEvent, pipelineID)
+	eventType, msg := types.EventJobFailed, fmt.Sprintf("job %s for %s", jobEvent, pipelineID)
+	if types.FailureCategory(str("category")) == types.FailureCancelled {
+		eventType, msg = types.EventJobCancelled, cancelledMessage(cfg.Job.Type, pipelineID)
+	}
 	if errMsg != "" {
 		msg += ": " + errMsg
 	}
-	return reportJob(ctx, d, types.EventJobFailed, pipelineID, schedule, date, msg, detail)
+	return reportJob(ctx, d, eventType, pipelineID, schedule, date, msg, detail)
+}
+
+// cancelledMessage says who can have cancelled the job. EMR and EMR
+// Serverless also cancel on their own, so their messages name those causes.
+func cancelledMessage(jobType types.TriggerType, pipelineID string) string {
+	switch jobType {
+	case types.TriggerEMR:
+		return fmt.Sprintf("job cancelled for %s (by an operator, or by EMR after another step failed or the cluster ended), not retried", pipelineID)
+	case types.TriggerEMRServerless:
+		return fmt.Sprintf("job for %s cancelled by an operator, or ended by EMR Serverless at its execution timeout, not retried", pipelineID)
+	default:
+		return fmt.Sprintf("job cancelled for %s, not retried", pipelineID)
+	}
 }
 
 // reportJob publishes a job event only when the schedule and date have a

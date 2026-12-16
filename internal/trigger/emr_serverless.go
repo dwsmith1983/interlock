@@ -101,7 +101,9 @@ func (r *Runner) checkEMRServerlessStatus(ctx context.Context, metadata map[stri
 	switch state {
 	case emrtypes.JobRunStateSuccess:
 		return StatusResult{State: RunCheckSucceeded, Message: string(state)}, nil
-	case emrtypes.JobRunStateFailed, emrtypes.JobRunStateCancelled:
+	case emrtypes.JobRunStateCancelled: // CancelJobRun, or the run's own execution timeout
+		return StatusResult{State: RunCheckFailed, Message: string(state), FailureCategory: types.FailureCancelled}, nil
+	case emrtypes.JobRunStateFailed:
 		return StatusResult{State: RunCheckFailed, Message: string(state), FailureCategory: types.FailureTransient}, nil
 	default:
 		return StatusResult{State: RunCheckRunning, Message: string(state)}, nil

@@ -17,6 +17,7 @@ const (
 	EventJobTriggered            EventDetailType = "JOB_TRIGGERED"
 	EventJobCompleted            EventDetailType = "JOB_COMPLETED"
 	EventJobFailed               EventDetailType = "JOB_FAILED"
+	EventJobCancelled            EventDetailType = "JOB_CANCELLED"
 	EventValidationPassed        EventDetailType = "VALIDATION_PASSED"
 	EventInfraFailure            EventDetailType = "INFRA_FAILURE"
 	EventLateDataArrival         EventDetailType = "LATE_DATA_ARRIVAL"

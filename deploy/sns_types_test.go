@@ -31,3 +31,26 @@ func TestSNSTypesMatchTerraform(t *testing.T) {
 			onlyTF, onlyPy)
 	}
 }
+
+// TestJobCancelledRouted: JOB_CANCELLED goes to Slack and to the SNS topics
+// of the pipeline's level, in Terraform and in the e2e stack.
+func TestJobCancelledRouted(t *testing.T) {
+	tf, py := readFile(t, "terraform/eventbridge.tf"), readFile(t, "localstack/deploy.py")
+	for _, l := range []struct {
+		name, src string
+		re        *regexp.Regexp
+	}{
+		{"eventbridge.tf alert_events", alertRuleBlock.FindString(tf), tfDetailTypes},
+		{"eventbridge.tf sns_problem_types", tf, tfSNSTypes},
+		{"deploy.py ALERT_DETAIL_TYPES", py, pyAlertTypes},
+		{"deploy.py SNS_DETAIL_TYPES", py, pySNSTypes},
+	} {
+		m := l.re.FindStringSubmatch(l.src)
+		if len(m) < 2 {
+			t.Fatalf("%s: list not found", l.name)
+		}
+		if !extractSet(t, l.name, m[1])["JOB_CANCELLED"] {
+			t.Errorf("%s: JOB_CANCELLED not listed", l.name)
+		}
+	}
+}

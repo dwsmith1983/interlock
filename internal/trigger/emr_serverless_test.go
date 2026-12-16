@@ -143,7 +143,7 @@ func TestCheckEMRServerlessStatus(t *testing.T) {
 	}{
 		{"success", emrtypes.JobRunStateSuccess, RunCheckSucceeded, ""},
 		{"failed", emrtypes.JobRunStateFailed, RunCheckFailed, types.FailureTransient},
-		{"cancelled", emrtypes.JobRunStateCancelled, RunCheckFailed, types.FailureTransient},
+		{"cancelled", emrtypes.JobRunStateCancelled, RunCheckFailed, types.FailureCancelled},
 		{"running", emrtypes.JobRunStateRunning, RunCheckRunning, ""},
 		{"pending", emrtypes.JobRunStatePending, RunCheckRunning, ""},
 		{"submitted", emrtypes.JobRunStateSubmitted, RunCheckRunning, ""},

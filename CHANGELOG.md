@@ -7,8 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`JOB_CANCELLED` event and `CANCELLED` failure category.** A job row with category `CANCELLED` publishes `JOB_CANCELLED` in place of `JOB_FAILED`, sent once to Slack (red) and to the SNS topics of the pipeline's level, with no reminders. Glue `STOPPED`, an EMR step `CANCELLED`, EMR Serverless `CANCELLED`, Step Functions `ABORTED` and Databricks `CANCELED` report it, and an `http` job reports a cancel by writing `fail` with category `CANCELLED`. EMR also cancels a step after an earlier step failed or the cluster ended, and EMR Serverless cancels a run at its execution timeout (720 minutes by default), so the messages for those two name those causes. An EMR step in `INTERRUPTED` stays `TRANSIENT`. Add `JOB_CANCELLED` to any EventBridge rule of your own that matches `JOB_FAILED`.
+
+### Changed
+
+- **A cancelled job ends the date without a retry.** CompleteTrigger sets `FAILED_FINAL` for a `CANCELLED` row whatever `maxRetries` and `maxCodeRetries` allow, and publishes no `RETRY_EXHAUSTED`. A `RERUN_REQUEST` runs the date again under `maxManualReruns`. A dry-run pipeline reports `DRY_RUN_RETRY_EXHAUSTED` with `reason: cancelled`. Before, these states were `TRANSIENT` and retried under `maxRetries`.
+
 ### Fixed
 
+- **A polled job result that could not be written ended the run without its row.** When CheckJob saw a finished job but the job log write failed, it logged a warning and still ended the poll. The date then had no `JOB_COMPLETED`, `JOB_FAILED` or `JOB_CANCELLED`, and CompleteTrigger read the missing category as `TRANSIENT`, so a cancelled job could be relaunched. CheckJob reports no result in that case, and the next poll checks the job again and writes the row, repeating until `jobPollWindowSeconds` closes.
 - **A Glue run in `EXPIRED` was polled as running.** The status check read `EXPIRED` as still running until `jobPollWindowSeconds` closed, then handled the date as a poll timeout. It is reported as failed (`TRANSIENT`, message `EXPIRED`) at the next poll. LocalStack does not run Glue, so unit tests cover it.
 
 ## [0.12.0] - 2026-12-16

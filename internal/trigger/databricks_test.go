@@ -258,7 +258,7 @@ func TestCheckDatabricksStatus(t *testing.T) {
 		{"terminated_success", "TERMINATED", "SUCCESS", RunCheckSucceeded, ""},
 		{"terminated_failure", "TERMINATED", "FAILED", RunCheckFailed, types.FailureTransient},
 		{"terminated_timedout", "TERMINATED", "TIMEDOUT", RunCheckFailed, types.FailureTransient},
-		{"terminated_cancelled", "TERMINATED", "CANCELED", RunCheckFailed, types.FailureTransient},
+		{"terminated_cancelled", "TERMINATED", "CANCELED", RunCheckFailed, types.FailureCancelled},
 		{"internal_error", "INTERNAL_ERROR", "", RunCheckFailed, types.FailureTransient},
 		{"skipped", "SKIPPED", "", RunCheckFailed, types.FailurePermanent},
 		{"running", "RUNNING", "", RunCheckRunning, ""},

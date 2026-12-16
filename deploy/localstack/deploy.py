@@ -138,6 +138,7 @@ ALERT_DETAIL_TYPES = [
     "SLA_BREACH",
     "SLA_MET",
     "JOB_FAILED",
+    "JOB_CANCELLED",
     "VALIDATION_EXHAUSTED",
     "RETRY_EXHAUSTED",
     "INFRA_FAILURE",
@@ -182,6 +183,7 @@ SNS_LEVELS = ("critical", "high")
 # deploy/terraform/eventbridge.tf (deploy/sns_types_test.go checks this).
 SNS_DETAIL_TYPES = [
     "JOB_FAILED",
+    "JOB_CANCELLED",
     "INFRA_FAILURE",
     "SFN_TIMEOUT",
     "POST_RUN_FAILED",

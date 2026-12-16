@@ -159,6 +159,7 @@ All lifecycle events are published to a custom EventBridge event bus. The main t
 | `JOB_TRIGGERED` | A normal run publishes two: the stream-router's when it starts the execution, and the orchestrator's when it launches the job. The watchdog's reconciliation also publishes one when it restarts a date whose evaluation was released |
 | `JOB_COMPLETED` | Triggered job finished successfully |
 | `JOB_FAILED` | Triggered job failed |
+| `JOB_CANCELLED` | Triggered job was cancelled; the date ends without a retry |
 | `SLA_WARNING` | SLA warning deadline reached |
 | `SLA_BREACH` | SLA breach deadline reached |
 | `SLA_MET` | Run completed before the SLA breach time |
@@ -204,14 +205,14 @@ Consumers subscribe to events by creating EventBridge rules that match on `sourc
 
 ## Automatic Retries
 
-When a triggered job fails or times out (including a closed job poll window), the run's own CompleteTrigger step decides whether to retry. It is the only actor that does; the stream-router just publishes `JOB_FAILED` for the `fail` or `timeout` row.
+When a triggered job fails or times out (including a closed job poll window), the run's own CompleteTrigger step decides whether to retry. It is the only actor that does; the stream-router just publishes `JOB_FAILED` for the `fail` or `timeout` row, or `JOB_CANCELLED` when the row's category is `CANCELLED`.
 
 1. If the date is excluded by the calendar, publish `PIPELINE_EXCLUDED` and mark the trigger as `FAILED_FINAL`; an excluded date is never retried
-2. Read the number of retries so far from the execution name's `-r{N}` suffix (none means 0), and the failure category from the run's own job log row (`PERMANENT` uses `job.maxCodeRetries`, default 1; `OUTCOME_UNKNOWN` has no budget, see step 3; anything else, or no row, uses `job.maxRetries`)
-3. If the category is `OUTCOME_UNKNOWN` (a `lambda` job still running at the end of the orchestrator's wait), mark the trigger as `FAILED_FINAL` without a `RETRY_EXHAUSTED`; the row's `JOB_FAILED` is the alert. If at the limit, mark the trigger as `FAILED_FINAL` and publish a `RETRY_EXHAUSTED` event
+2. Read the number of retries so far from the execution name's `-r{N}` suffix (none means 0), and the failure category from the run's own job log row (`PERMANENT` uses `job.maxCodeRetries`, default 1; `OUTCOME_UNKNOWN` and `CANCELLED` have no budget, see step 3; anything else, or no row, uses `job.maxRetries`)
+3. If the category is `OUTCOME_UNKNOWN` (a `lambda` job still running at the end of the orchestrator's wait), mark the trigger as `FAILED_FINAL` without a `RETRY_EXHAUSTED`; the row's `JOB_FAILED` is the alert. If the category is `CANCELLED` (the job was cancelled, see [Status Polling](../../configuration/triggers/#status-polling)), mark the trigger as `FAILED_FINAL` the same way; the row's `JOB_CANCELLED` is the alert. If at the limit, mark the trigger as `FAILED_FINAL` and publish a `RETRY_EXHAUSTED` event
 4. Otherwise write a re-run record, start the next execution (which keeps the SLA schedules and [waits](../../configuration/pipelines/#retry-budgets) 60 seconds, doubled per retry, at most 15 minutes, before it evaluates) and give the trigger row a fresh stale deadline (`staleAt`) while it is still `RUNNING`. If the execution cannot be started, mark the trigger as `FAILED_FINAL` and publish `INFRA_FAILURE`
 
-A dry-run pipeline, one without a valid config, or a job whose outcome is unknown (`OUTCOME_UNKNOWN`) is never retried: the trigger goes to `FAILED_FINAL`.
+A dry-run pipeline, one without a valid config, a job whose outcome is unknown (`OUTCOME_UNKNOWN`) or a cancelled job (`CANCELLED`) is never retried: the trigger goes to `FAILED_FINAL`.
 
 The budget belongs to one execution chain. A requested rerun or a reconciler start begins a new chain with a fresh `maxRetries`, and any execution whose name ends in `-r{N}` counts as attempt N, so do not end a hand-started execution's name that way.
 

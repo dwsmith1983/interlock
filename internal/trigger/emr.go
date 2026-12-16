@@ -98,7 +98,9 @@ func (r *Runner) checkEMRStatus(ctx context.Context, metadata map[string]interfa
 	switch state {
 	case emrtypes.StepStateCompleted:
 		return StatusResult{State: RunCheckSucceeded, Message: string(state)}, nil
-	case emrtypes.StepStateFailed, emrtypes.StepStateCancelled, emrtypes.StepStateInterrupted:
+	case emrtypes.StepStateCancelled: // CancelSteps, or an earlier step failed or the cluster ended
+		return StatusResult{State: RunCheckFailed, Message: string(state), FailureCategory: types.FailureCancelled}, nil
+	case emrtypes.StepStateFailed, emrtypes.StepStateInterrupted:
 		return StatusResult{State: RunCheckFailed, Message: string(state), FailureCategory: types.FailureTransient}, nil
 	default:
 		return StatusResult{State: RunCheckRunning, Message: string(state)}, nil

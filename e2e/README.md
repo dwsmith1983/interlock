@@ -106,7 +106,8 @@ code path first and assert the exact values it produces.
   the HTTP, `lambda` and `step-function` triggers run; the `lambda` job is
   interlock's own orchestrator called with a mode it rejects, so the
   function error path runs but a successful function does not, and the
-  `step-function` job is a one-state Pass machine the scenario creates.
+  `step-function` job is a one-state machine the scenario creates (a Pass
+  state, or a Wait state the test stops).
 - Terraform. `deploy.py` deploys the stack.
 - Terraform's `filter_criteria` drifting from deploy.py's copy. The e2e deploy
   sets the stream mapping filters from that copy, so the filters themselves run.
@@ -155,6 +156,14 @@ code path first and assert the exact values it produces.
     `JOB_FAILED`, starts nothing).
 
   The retry scenario covers the Step Functions Trigger retry.
+- Part of a cancelled job. `TestScenarioJobCancelled` stops a `step-function`
+  job parked in a Wait state, with `maxRetries: 1`: one launch, one
+  `JOB_CANCELLED` (Slack and the `critical` SNS topic), no `JOB_FAILED`, no
+  `RETRY_EXHAUSTED`, no `-r1` execution and the trigger row `FAILED_FINAL`.
+  A `RERUN_REQUEST` then launches the job again and the date completes. Not
+  run: the Glue, EMR, EMR Serverless and Databricks mappings to `CANCELLED`,
+  an HTTP job writing `category: CANCELLED`, and the dry-run report. Unit
+  tests cover these.
 - Part of `job.maxAutoRerunAge`. `TestScenarioManualRerunRequired` writes a
   trigger sensor twice, 90 minutes after the 06:00 start, with a 2h watch window
   and a 1h age: `LATE_DATA_ARRIVAL` and `MANUAL_RERUN_REQUIRED`, then only

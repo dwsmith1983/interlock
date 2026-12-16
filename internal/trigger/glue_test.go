@@ -86,7 +86,7 @@ func TestCheckGlueStatus(t *testing.T) {
 		{"succeeded", gluetypes.JobRunStateSucceeded, RunCheckSucceeded, ""},
 		{"failed", gluetypes.JobRunStateFailed, RunCheckFailed, types.FailureTransient},
 		{"timeout", gluetypes.JobRunStateTimeout, RunCheckFailed, types.FailureTimeout},
-		{"stopped", gluetypes.JobRunStateStopped, RunCheckFailed, types.FailureTransient},
+		{"stopped", gluetypes.JobRunStateStopped, RunCheckFailed, types.FailureCancelled},
 		{"error", gluetypes.JobRunStateError, RunCheckFailed, types.FailureTransient},
 		{"expired", gluetypes.JobRunStateExpired, RunCheckFailed, types.FailureTransient},
 		{"running", gluetypes.JobRunStateRunning, RunCheckRunning, ""},

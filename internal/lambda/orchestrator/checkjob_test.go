@@ -321,8 +321,10 @@ func TestCheckJob_PolledRowsCarryRunID(t *testing.T) {
 	}
 }
 
-// TestCheckJob_PollWithoutResult: a poll that gives no terminal state, or
-// cannot be made, writes no row and reports no event, so the run waits.
+// TestCheckJob_PollWithoutResult: a poll that gives no terminal state, cannot
+// be made, or whose job row cannot be written, writes no row and reports no
+// event, so the run waits and polls again. CompleteTrigger decides from the
+// row, so a terminal event without one would read as TRANSIENT.
 func TestCheckJob_PollWithoutResult(t *testing.T) {
 	cfg := types.PipelineConfig{
 		Pipeline: types.PipelineIdentity{ID: "p"},
@@ -333,6 +335,7 @@ func TestCheckJob_PollWithoutResult(t *testing.T) {
 		result    lambda.StatusResult
 		checkErr  error
 		configErr error
+		putErr    error
 		noConfig  bool
 		wantError string
 	}{
@@ -341,6 +344,12 @@ func TestCheckJob_PollWithoutResult(t *testing.T) {
 		{name: "status error", result: lambda.StatusResult{State: "succeeded"}, checkErr: errors.New("glue: access denied")},
 		{name: "config read error", configErr: errors.New("dynamodb: internal error"), wantError: "dynamodb: internal error"},
 		{name: "config missing", noConfig: true},
+		{name: "cancelled, row write fails", result: lambda.StatusResult{State: "failed", Message: "STOPPED", FailureCategory: types.FailureCancelled},
+			putErr: errors.New("dynamodb: throttled"), wantError: "write job result: "},
+		{name: "failed, row write fails", result: lambda.StatusResult{State: "failed", Message: "FAILED", FailureCategory: types.FailureTransient},
+			putErr: errors.New("dynamodb: throttled"), wantError: "write job result: "},
+		{name: "succeeded, row write fails", result: lambda.StatusResult{State: "succeeded", Message: "SUCCEEDED"},
+			putErr: errors.New("dynamodb: throttled"), wantError: "write job result: "},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -357,6 +366,13 @@ func TestCheckJob_PollWithoutResult(t *testing.T) {
 				},
 				PutItemFn: joblogPuts(&jobRows),
 			}
+			puts := 0
+			if tt.putErr != nil {
+				fake.PutItemFn = func(context.Context, *dynamodb.PutItemInput) (*dynamodb.PutItemOutput, error) {
+					puts++
+					return nil, tt.putErr
+				}
+			}
 			d := testDeps(fake)
 			d.StatusChecker = &fakeStatusChecker{result: tt.result, err: tt.checkErr}
 
@@ -372,6 +388,13 @@ func TestCheckJob_PollWithoutResult(t *testing.T) {
 			}
 			if tt.wantError == "" && out.Error != "" || !strings.Contains(out.Error, tt.wantError) {
 				t.Errorf("error = %q, want %q", out.Error, tt.wantError)
+			}
+			if tt.putErr != nil {
+				if puts != 1 || !strings.HasPrefix(out.Error, "write job result: ") || !strings.Contains(out.Error, tt.putErr.Error()) {
+					t.Errorf("put attempts %d, error %q; want 1 attempt and an error starting %q that names %q",
+						puts, out.Error, "write job result: ", tt.putErr)
+				}
+				return
 			}
 			if len(jobRows) != 0 {
 				t.Errorf("job log rows = %v, want none", jobRows)

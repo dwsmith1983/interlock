@@ -85,7 +85,7 @@ func TestCheckSFNStatus(t *testing.T) {
 		{"succeeded", sfntypes.ExecutionStatusSucceeded, RunCheckSucceeded, ""},
 		{"failed", sfntypes.ExecutionStatusFailed, RunCheckFailed, types.FailureTransient},
 		{"timed_out", sfntypes.ExecutionStatusTimedOut, RunCheckFailed, types.FailureTimeout},
-		{"aborted", sfntypes.ExecutionStatusAborted, RunCheckFailed, types.FailureTransient},
+		{"aborted", sfntypes.ExecutionStatusAborted, RunCheckFailed, types.FailureCancelled},
 		{"running", sfntypes.ExecutionStatusRunning, RunCheckRunning, ""},
 	}
 

@@ -239,6 +239,27 @@ func TestCompleteTrigger_Failure(t *testing.T) {
 			wantOps: []string{toFinal}, wantTrigger: final,
 		},
 		{
+			// A cancel ends the date whatever either budget allows.
+			name: "CancelledIsFinal", maxRetries: 2, tweak: func(c *types.PipelineConfig) { c.Job.MaxCodeRetries = &one },
+			rows:    []map[string]ddbtypes.AttributeValue{categorizedRow("200", ctExec, types.FailureCancelled)},
+			calls:   []ctCall{failCall(ctExec, final, "")},
+			wantOps: []string{toFinal}, wantTrigger: final,
+		},
+		{
+			// The calendar is checked before the category.
+			name: "CancelledOnExcludedDateIsExcluded", maxRetries: 2,
+			tweak:   func(c *types.PipelineConfig) { c.Schedule.Exclude = &types.ExclusionConfig{Dates: []string{ctDate}} },
+			rows:    []map[string]ddbtypes.AttributeValue{categorizedRow("200", ctExec, types.FailureCancelled)},
+			calls:   []ctCall{failCall(ctExec, final, "")},
+			wantOps: []string{toFinal, excluded}, wantTrigger: final,
+		},
+		{
+			name: "CancelledRetryAttemptIsFinal", maxRetries: 2,
+			rows:    []map[string]ddbtypes.AttributeValue{categorizedRow("200", r1, types.FailureCancelled)},
+			calls:   []ctCall{failCall(r1, final, "")},
+			wantOps: []string{toFinal}, wantTrigger: final,
+		},
+		{
 			name: "RetriedLambdaDoesNotDoubleStart", maxRetries: 2,
 			calls:   []ctCall{failCall(ctExec, retrying, r1), failCall(ctExec, retrying, r1)},
 			wantOps: []string{"rerun " + r1, "start " + r1, "start " + r1}, wantTrigger: running, wantStaleAt: true, wantReruns: []string{r1},

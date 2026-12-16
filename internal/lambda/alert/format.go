@@ -150,7 +150,7 @@ func capText(text string) string {
 
 func alertEmoji(detailType string) string {
 	switch detailType {
-	case string(types.EventSLABreach), string(types.EventJobFailed),
+	case string(types.EventSLABreach), string(types.EventJobFailed), string(types.EventJobCancelled),
 		string(types.EventValidationExhausted), string(types.EventRetryExhausted),
 		string(types.EventInfraFailure), string(types.EventSFNTimeout),
 		string(types.EventScheduleMissed), string(types.EventDataDrift),

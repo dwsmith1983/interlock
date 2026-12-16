@@ -108,3 +108,55 @@ func TestStreamJobFail_TruncatesError(t *testing.T) {
 		t.Errorf("message = %d bytes ending %q, want the cut error at its end", len(msg), msg[max(0, len(msg)-20):])
 	}
 }
+
+// TestStreamJobCancelled: a fail row with category CANCELLED publishes one
+// JOB_CANCELLED and no JOB_FAILED. For EMR and EMR Serverless the message
+// names the causes other than an operator; no message claims an operator.
+func TestStreamJobCancelled(t *testing.T) {
+	tests := []struct {
+		name     string
+		jobType  types.TriggerType
+		conf     map[string]interface{}
+		ebFail   int
+		wantMsg  string
+		wantErr  bool
+		wantNone bool
+	}{
+		{name: "http", jobType: types.TriggerHTTP, conf: httpJobConfig,
+			wantMsg: "job cancelled for p, not retried: boom"},
+		{name: "emr", jobType: types.TriggerEMR, conf: map[string]interface{}{"clusterId": "j-1", "stepName": "etl", "command": "s3://bucket/etl.jar"},
+			wantMsg: "job cancelled for p (by an operator, or by EMR after another step failed or the cluster ended), not retried: boom"},
+		{name: "emr-serverless", jobType: types.TriggerEMRServerless, conf: map[string]interface{}{"applicationId": "app-1", "jobName": "etl",
+			"executionRoleArn": "arn:aws:iam::1:role/r", "entryPoint": "s3://bucket/etl.py"},
+			wantMsg: "job for p cancelled by an operator, or ended by EMR Serverless at its execution timeout, not retried: boom"},
+		{name: "publish fails", jobType: types.TriggerHTTP, conf: httpJobConfig, ebFail: 1, wantErr: true, wantNone: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			d, mem, _, eb := jobWorld(t, types.PipelineConfig{Pipeline: types.PipelineIdentity{ID: "p"}, Job: types.JobConfig{Type: tt.jobType, Config: tt.conf, MaxRetries: 2},
+				Schedule: types.ScheduleConfig{Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}}})
+			mem.Put("control", map[string]ddbtypes.AttributeValue{
+				"PK": &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK("p")}, "SK": &ddbtypes.AttributeValueMemberS{Value: types.TriggerSK("stream", testDate)},
+			})
+			eb.fail = tt.ebFail
+
+			err := handleRecord(context.Background(), d, jobRecord("INSERT", testDate, types.JobEventFail, types.FailureCancelled))
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("handleRecord error = %v, want an error: %v", err, tt.wantErr)
+			}
+			if tt.wantNone {
+				if len(eb.events) != 0 {
+					t.Errorf("events = %+v, want none", eb.events)
+				}
+				return
+			}
+			want := map[string]interface{}{"event": types.JobEventFail, "error": "boom", "runId": "run-a", "category": string(types.FailureCancelled)}
+			if len(eb.events) != 1 || eb.events[0].Type != string(types.EventJobCancelled) || !maps.Equal(eb.events[0].Detail, want) {
+				t.Fatalf("events = %+v, want one JOB_CANCELLED with detail %v", eb.events, want)
+			}
+			if eb.events[0].Message != tt.wantMsg {
+				t.Errorf("message = %q, want %q", eb.events[0].Message, tt.wantMsg)
+			}
+		})
+	}
+}
