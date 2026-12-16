@@ -261,10 +261,10 @@ func dryRunSensorArrival(ctx context.Context, d *lambda.Deps, pipelineID, date s
 	return triggeredAt.UTC().Format(time.RFC3339), nil
 }
 
-// handleDryRunPostRunSensor handles post-run sensor events for dry-run pipelines.
-func handleDryRunPostRunSensor(ctx context.Context, d *lambda.Deps, cfg *types.PipelineConfig, pipelineID, sensorKey string, sensorData map[string]interface{}) error {
+// handleDryRunPostRunSensor handles post-run sensor events for date on
+// dry-run pipelines.
+func handleDryRunPostRunSensor(ctx context.Context, d *lambda.Deps, cfg *types.PipelineConfig, pipelineID, sensorKey, date string, sensorData map[string]interface{}) error {
 	scheduleID := lambda.ResolveScheduleID(cfg)
-	date := lambda.ResolveExecutionDate(sensorData, d.Now())
 
 	marker, err := d.Store.GetDryRunMarker(ctx, pipelineID, scheduleID, date)
 	if err != nil {

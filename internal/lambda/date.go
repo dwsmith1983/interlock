@@ -1,6 +1,7 @@
 package lambda
 
 import (
+	"fmt"
 	"sort"
 	"strconv"
 	"strings"
@@ -20,33 +21,57 @@ type DateDefect struct {
 	Code, Reason string
 }
 
-// ResolveExecutionDate builds the execution date from sensor data fields.
-// If both "date" and "hour" are present, returns "YYYY-MM-DDThh".
-// If only "date", returns "YYYY-MM-DD". Falls back to today's date.
-func ResolveExecutionDate(sensorData map[string]interface{}, now time.Time) string {
-	dateStr, _ := sensorData["date"].(string)
-	hourStr, _ := sensorData["hour"].(string)
-
-	if dateStr == "" {
-		return now.Format("2006-01-02")
-	}
-
-	normalized := normalizeDate(dateStr)
-	// Validate YYYY-MM-DD format.
-	if _, err := time.Parse("2006-01-02", normalized); err != nil {
-		return now.Format("2006-01-02")
-	}
-
-	if hourStr != "" {
-		// Validate hour is 2-digit 00-23.
-		if len(hourStr) == 2 {
-			if IsValidExecutionDate(normalized + "T" + hourStr) {
-				return normalized + "T" + hourStr
-			}
+// ResolveExecutionDate returns the run date a sensor row names: "YYYY-MM-DD"
+// from its date field (YYYY-MM-DD or YYYYMMDD, a string), and "YYYY-MM-DDThh"
+// when it also has an hour field, a string 00 to 23. An empty or null hour
+// counts as absent. A row with no date, a bad date or a bad hour names no run
+// date: the result is "" and the defect.
+func ResolveExecutionDate(sensorData map[string]interface{}) (string, *DateDefect) {
+	var date string
+	switch v := sensorData["date"].(type) {
+	case nil:
+		return "", &DateDefect{DateDefectMissingDate, "the row has no date field"}
+	case string:
+		if v == "" {
+			return "", &DateDefect{DateDefectMissingDate, "the row has no date field"}
 		}
-		return normalized
+		date = normalizeDate(v)
+		if _, err := time.Parse("2006-01-02", date); err != nil {
+			return "", &DateDefect{DateDefectBadDate, fmt.Sprintf("date %s is not YYYY-MM-DD or YYYYMMDD", quoteSensorValue(v))}
+		}
+	case float64:
+		return "", &DateDefect{DateDefectBadDate, "date is a DynamoDB Number; write date as a string, YYYY-MM-DD or YYYYMMDD"}
+	default:
+		return "", &DateDefect{DateDefectBadDate, "date is not a string; write date as a string, YYYY-MM-DD or YYYYMMDD"}
 	}
-	return normalized
+
+	switch v := sensorData["hour"].(type) {
+	case nil:
+		return date, nil
+	case string:
+		if v == "" {
+			return date, nil
+		}
+		if !IsValidExecutionDate(date + "T" + v) {
+			return "", &DateDefect{DateDefectBadHour, fmt.Sprintf("hour %s is not 00 to 23", quoteSensorValue(v))}
+		}
+		return date + "T" + v, nil
+	default:
+		return "", &DateDefect{DateDefectBadHour, "hour is not a string; write hour as a string, 00 to 23"}
+	}
+}
+
+// maxSensorValueBytes bounds the input bytes a DateDefect reason takes from a
+// sensor value; strconv.Quote may still expand control or invalid bytes.
+const maxSensorValueBytes = 64
+
+// quoteSensorValue quotes v, cut to maxSensorValueBytes and marked with ...
+// when longer; ToValidUTF8 drops a rune the cut splits.
+func quoteSensorValue(v string) string {
+	if len(v) <= maxSensorValueBytes {
+		return strconv.Quote(v)
+	}
+	return strconv.Quote(strings.ToValidUTF8(v[:maxSensorValueBytes], "")) + "..."
 }
 
 // normalizeDate converts YYYYMMDD to YYYY-MM-DD. Already-dashed dates pass through.

@@ -197,16 +197,13 @@ func (r *datedEventBridge) PutEvents(ctx context.Context, in *eventbridge.PutEve
 // date the sensor names, not to the wall-clock date. A run date excluded by
 // the calendar publishes one PIPELINE_EXCLUDED for that date and starts
 // nothing, in dry run too; a T+1 sensor written on an excluded or weekend day
-// for a run date that is not excluded starts its run. A sensor without a date
-// is dated by the current UTC day, whatever schedule.timezone says.
+// for a run date that is not excluded starts its run.
 func TestSensorEvent_ExclusionByRunDate(t *testing.T) {
 	const msg = "sensor trigger suppressed for p: run date 2026-11-29 excluded by calendar"
 	excluded := []string{string(types.EventPipelineExcluded)}
 	tests := []struct {
-		name, now, date string // date: the run date, written to the sensor unless noDate
-		tz              string
+		name, now, date string // date: the run date, written to the sensor
 		weekends, dry   bool
-		noDate          bool
 		wantSFN         int
 		wantEvents      []string
 	}{
@@ -217,9 +214,6 @@ func TestSensorEvent_ExclusionByRunDate(t *testing.T) {
 		{name: "Saturday, Friday run date", now: "2026-11-28T06:00:00Z", date: "2026-11-27", weekends: true,
 			wantSFN: 1, wantEvents: []string{string(types.EventJobTriggered)}},
 		{name: "Sunday run date", now: "2026-11-30T06:00:00Z", date: "2026-11-29", weekends: true, wantEvents: excluded},
-		// Friday 20:00 UTC is Saturday 05:00 in Tokyo; the run date is the UTC Friday.
-		{name: "no date, Saturday in Tokyo", now: "2026-11-27T20:00:00Z", date: "2026-11-27", tz: "Asia/Tokyo", weekends: true, noDate: true,
-			wantSFN: 1, wantEvents: []string{string(types.EventJobTriggered)}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -230,7 +224,7 @@ func TestSensorEvent_ExclusionByRunDate(t *testing.T) {
 			d, mem, sfnFake, inner := jobWorld(t, types.PipelineConfig{
 				Pipeline: types.PipelineIdentity{ID: "p"},
 				Schedule: types.ScheduleConfig{Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7},
-					Exclude: &excl, Timezone: tt.tz},
+					Exclude: &excl},
 				Job:    types.JobConfig{Type: types.TriggerHTTP, Config: httpJobConfig},
 				DryRun: tt.dry,
 			})
@@ -239,11 +233,7 @@ func TestSensorEvent_ExclusionByRunDate(t *testing.T) {
 			now := mustTime(t, tt.now)
 			d.NowFunc = func() time.Time { return now }
 
-			record := sensorRecord(tt.date)
-			if tt.noDate {
-				record = sensorRecordWith("upstream", map[string]events.DynamoDBAttributeValue{})
-			}
-			if err := handleRecord(context.Background(), d, record); err != nil {
+			if err := handleRecord(context.Background(), d, sensorRecord(tt.date)); err != nil {
 				t.Fatalf("handleRecord: %v", err)
 			}
 

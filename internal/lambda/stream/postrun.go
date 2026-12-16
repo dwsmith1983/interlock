@@ -15,15 +15,21 @@ import (
 // handlePostRunSensorEvent evaluates post-run rules reactively when a sensor
 // arrives via DynamoDB Stream; arrivedAt is its stream record's creation
 // time, zero when unknown. A completed date is checked only inside its
-// post-run watch window; after it, drift only asks for a manual rerun.
+// post-run watch window; after it, drift only asks for a manual rerun. A
+// sensor that names no valid run date is reported, keyed on its post-run
+// rule, before any read.
 func handlePostRunSensorEvent(ctx context.Context, d *lambda.Deps, cfg *types.PipelineConfig, pipelineID, sensorKey string, sensorData map[string]interface{}, arrivedAt time.Time) error {
+	date, defect := lambda.ResolveExecutionDate(sensorData)
+	if defect != nil {
+		ruleKey, _ := postRunBaselineEntry(cfg.PostRun.Rules, sensorKey, nil)
+		return lambda.ReportInvalidSensor(ctx, d, pipelineID, ruleKey, sensorKey, lambda.SensorRolePostRun, *defect)
+	}
 	if cfg.DryRun {
-		return handleDryRunPostRunSensor(ctx, d, cfg, pipelineID, sensorKey, sensorData)
+		return handleDryRunPostRunSensor(ctx, d, cfg, pipelineID, sensorKey, date, sensorData)
 	}
 
 	now := d.Now()
 	scheduleID := lambda.ResolveScheduleID(cfg)
-	date := lambda.ResolveExecutionDate(sensorData, now)
 
 	trigger, err := d.Store.GetTrigger(ctx, pipelineID, scheduleID, date)
 	if err != nil {
