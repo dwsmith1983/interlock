@@ -92,6 +92,9 @@ type EMRServerlessTriggerConfig struct {
 type StepFunctionTriggerConfig struct {
 	StateMachineARN string            `yaml:"state_machine_arn" json:"stateMachineArn"`
 	Arguments       map[string]string `yaml:"arguments,omitempty" json:"arguments,omitempty"`
+	// Run identifies the launch. The orchestrator sets it; it is never
+	// configured. Its run ID is the execution name.
+	Run RunIdentity `yaml:"-" json:"-"`
 }
 
 // DatabricksTriggerConfig holds configuration for Databricks triggers. JobID

@@ -552,7 +552,7 @@ func TestHTTPClientRedirectRule(t *testing.T) {
 // with the production client.
 var airflowAndDatabricksCalls = map[string]func(url string) error{
 	"airflow trigger": func(url string) error {
-		_, err := ExecuteAirflow(context.Background(), &types.AirflowTriggerConfig{URL: url, DagID: "d"})
+		_, err := ExecuteAirflow(context.Background(), &types.AirflowTriggerConfig{URL: url, DagID: "d", Run: types.RunIdentity{RunID: "r"}})
 		return err
 	},
 	"airflow status": func(url string) error {

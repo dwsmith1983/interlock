@@ -3,6 +3,7 @@ package trigger
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -37,6 +38,7 @@ func TestExecuteAirflow_Success(t *testing.T) {
 	cfg := &types.AirflowTriggerConfig{
 		URL:   srv.URL,
 		DagID: "my_dag",
+		Run:   types.RunIdentity{RunID: "exec-1"},
 	}
 
 	meta, err := ExecuteAirflow(context.Background(), cfg)
@@ -65,6 +67,7 @@ func TestExecuteAirflow_AuthHeader(t *testing.T) {
 		URL:     srv.URL,
 		DagID:   "test_dag",
 		Headers: map[string]string{"Authorization": "Bearer my-token"},
+		Run:     types.RunIdentity{RunID: "exec-1"},
 	}
 
 	_, err := ExecuteAirflow(context.Background(), cfg)
@@ -86,6 +89,7 @@ func TestExecuteAirflow_ServerError(t *testing.T) {
 	cfg := &types.AirflowTriggerConfig{
 		URL:   srv.URL,
 		DagID: "my_dag",
+		Run:   types.RunIdentity{RunID: "exec-1"},
 	}
 
 	meta, err := ExecuteAirflow(context.Background(), cfg)
@@ -187,6 +191,7 @@ func TestExecuteAirflow_WithBody(t *testing.T) {
 		URL:   srv.URL,
 		DagID: "my_dag",
 		Body:  `{"key": "value"}`,
+		Run:   types.RunIdentity{RunID: "exec-1"},
 	}
 
 	meta, err := ExecuteAirflow(context.Background(), cfg)
@@ -202,6 +207,7 @@ func TestExecuteAirflow_InvalidBodyJSON(t *testing.T) {
 		URL:   "http://example.com",
 		DagID: "my_dag",
 		Body:  `{"t":"${INTERLOCK_X}"}`,
+		Run:   types.RunIdentity{RunID: "exec-1"},
 	}
 	_, err := ExecuteAirflow(context.Background(), cfg)
 	require.EqualError(t, err, "airflow trigger: body is not valid JSON after variable expansion")
@@ -224,6 +230,7 @@ func TestExecuteAirflow_MissingDagRunIDInResponse(t *testing.T) {
 	cfg := &types.AirflowTriggerConfig{
 		URL:   srv.URL,
 		DagID: "my_dag",
+		Run:   types.RunIdentity{RunID: "exec-1"},
 	}
 	_, err := ExecuteAirflow(context.Background(), cfg)
 	assert.Error(t, err)
@@ -247,6 +254,7 @@ func TestExecuteAirflow_CustomTimeout(t *testing.T) {
 		URL:     srv.URL,
 		DagID:   "my_dag",
 		Timeout: 60, // Different from defaultTriggerTimeout (30s)
+		Run:     types.RunIdentity{RunID: "exec-1"},
 	}
 	meta, err := ExecuteAirflow(context.Background(), cfg)
 	require.NoError(t, err)
@@ -314,6 +322,7 @@ func TestExecuteAirflow_EnvExpansionRestricted(t *testing.T) {
 		DagID:   "test_dag",
 		Headers: map[string]string{"Authorization": "Bearer ${INTERLOCK_TEST_VAR}/${SECRET_VAR}"},
 		Body:    `{"safe":"${INTERLOCK_TEST_VAR}","secret":"${SECRET_VAR}"}`,
+		Run:     types.RunIdentity{RunID: "exec-1"},
 	}
 
 	_, err := ExecuteAirflow(context.Background(), cfg)
@@ -420,7 +429,7 @@ func TestExecuteAirflow_RunIdentity(t *testing.T) {
 	})
 	assert.Equal(t, map[string]interface{}{"pipelineId": "a${INTERLOCK_X}", "par_day": "20260301"}, conf)
 
-	conf, _ = postedConf(t, &types.AirflowTriggerConfig{})
+	conf, _ = postedConf(t, &types.AirflowTriggerConfig{Run: types.RunIdentity{RunID: "exec-1"}})
 	assert.Nil(t, conf, "a direct caller with no body sends no conf")
 }
 
@@ -440,7 +449,7 @@ func airflowPost(t *testing.T, cfg *types.AirflowTriggerConfig) (path, body stri
 	defaultHTTPClient = srv.Client()
 	t.Cleanup(func() { defaultHTTPClient = origClient })
 
-	cfg.URL, cfg.DagID = srv.URL, "etl"
+	cfg.URL, cfg.DagID, cfg.Run.RunID = srv.URL, "etl", "exec-1"
 	meta, err := ExecuteAirflow(context.Background(), cfg)
 	require.NoError(t, err)
 	return path, body, meta
@@ -451,11 +460,11 @@ func airflowPost(t *testing.T, cfg *types.AirflowTriggerConfig) (path, body stri
 func TestExecuteAirflow_API3(t *testing.T) {
 	path, body, meta := airflowPost(t, &types.AirflowTriggerConfig{APIVersion: 3, Body: `{"k":"v"}`})
 	assert.Equal(t, "/api/v2/dags/etl/dagRuns", path)
-	assert.JSONEq(t, `{"logical_date":null,"conf":{"k":"v"}}`, body)
+	assert.JSONEq(t, `{"logical_date":null,"dag_run_id":"exec-1","conf":{"k":"v"}}`, body)
 	assert.Equal(t, 3, meta["airflow_api_version"])
 
 	_, body, _ = airflowPost(t, &types.AirflowTriggerConfig{APIVersion: 3})
-	assert.JSONEq(t, `{"logical_date":null}`, body)
+	assert.JSONEq(t, `{"logical_date":null,"dag_run_id":"exec-1"}`, body)
 }
 
 // An unset apiVersion and apiVersion 2 send the Airflow 2 request unchanged
@@ -464,11 +473,11 @@ func TestExecuteAirflow_API2(t *testing.T) {
 	for _, version := range []int{0, 2} {
 		path, body, meta := airflowPost(t, &types.AirflowTriggerConfig{APIVersion: version, Body: `{"k":"v"}`})
 		assert.Equal(t, "/api/v1/dags/etl/dagRuns", path, "apiVersion %d", version)
-		assert.Equal(t, `{"conf":{"k":"v"}}`, body, "apiVersion %d", version)
+		assert.JSONEq(t, `{"dag_run_id":"exec-1","conf":{"k":"v"}}`, body, "apiVersion %d", version)
 		assert.Equal(t, 2, meta["airflow_api_version"], "apiVersion %d", version)
 
 		_, body, _ = airflowPost(t, &types.AirflowTriggerConfig{APIVersion: version})
-		assert.Equal(t, `{}`, body, "apiVersion %d", version)
+		assert.JSONEq(t, `{"dag_run_id":"exec-1"}`, body, "apiVersion %d", version)
 	}
 }
 
@@ -489,6 +498,7 @@ func TestExecuteAirflow_APIVersionFromJobConfig(t *testing.T) {
 	require.NoError(t, err)
 	var tc types.TriggerConfig
 	require.NoError(t, lambda.TriggerUnmarshalers[types.TriggerAirflow](data, &tc))
+	tc.Airflow.Run.RunID = "exec-1"
 
 	_, err = ExecuteAirflow(context.Background(), tc.Airflow)
 	require.NoError(t, err)
@@ -535,7 +545,7 @@ func TestExecuteAirflow_EscapesDagID(t *testing.T) {
 	defaultHTTPClient = srv.Client()
 	t.Cleanup(func() { defaultHTTPClient = origClient })
 
-	_, err := ExecuteAirflow(context.Background(), &types.AirflowTriggerConfig{URL: srv.URL, DagID: dagID})
+	_, err := ExecuteAirflow(context.Background(), &types.AirflowTriggerConfig{URL: srv.URL, DagID: dagID, Run: types.RunIdentity{RunID: "exec-1"}})
 	require.NoError(t, err)
 	assert.Equal(t, "/api/v1/dags/a%2F..%2Fb%3Fx=1%23y/dagRuns", escapedPath)
 	assert.Empty(t, rawQuery)
@@ -600,4 +610,69 @@ func TestAirflow_RejectsDotSegmentIDs(t *testing.T) {
 		require.EqualError(t, err, `airflow status: dag run id "`+id+`" is not a valid path segment`)
 	}
 	assert.False(t, called, "no request may be sent")
+}
+
+// The run ID is the DAG run ID, so a Trigger retry of a start whose response
+// was lost asks for the same DAG run, which Airflow refuses with a 409.
+func TestExecuteAirflow(t *testing.T) {
+	const runID = "p-stream-2026-03-01T05-1772341200-r1"
+	// serve answers the trigger POST with code and resp, and returns a config
+	// for apiVersion version pointing at it and the decoded request body.
+	serve := func(t *testing.T, version, code int, resp string) (*types.AirflowTriggerConfig, *map[string]interface{}) {
+		t.Helper()
+		var body map[string]interface{}
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+			w.WriteHeader(code)
+			_, _ = w.Write([]byte(resp))
+		}))
+		t.Cleanup(srv.Close)
+		origClient := defaultHTTPClient
+		defaultHTTPClient = srv.Client()
+		t.Cleanup(func() { defaultHTTPClient = origClient })
+		return &types.AirflowTriggerConfig{URL: srv.URL, DagID: "etl", APIVersion: version,
+			Run: types.RunIdentity{RunID: runID}}, &body
+	}
+
+	t.Run("SendsDagRunID", func(t *testing.T) {
+		for _, version := range []int{2, 3} {
+			c, sent := serve(t, version, http.StatusOK, `{"dag_run_id":"`+runID+`"}`)
+			meta, err := ExecuteAirflow(context.Background(), c)
+			require.NoError(t, err, "apiVersion %d", version)
+			assert.Equal(t, runID, (*sent)["dag_run_id"], "apiVersion %d", version)
+			assert.Equal(t, runID, meta["airflow_dag_run_id"], "apiVersion %d", version)
+		}
+	})
+
+	t.Run("RunIDRequired", func(t *testing.T) {
+		c := &types.AirflowTriggerConfig{URL: "http://example.com", DagID: "etl"}
+		_, err := ExecuteAirflow(context.Background(), c)
+		require.EqualError(t, err, "airflow trigger: run ID is required for the dag_run_id")
+	})
+
+	t.Run("ConflictCountsAsLaunched", func(t *testing.T) {
+		bodies := map[int]string{
+			2: `{"detail":"DAGRun with DAG ID: 'etl' and DAGRun ID: '` + runID + `' already exists","status":409,"title":"Conflict","type":"about:blank"}`,
+			3: `{"detail":{"reason":"Unique constraint violation","statement":"hidden","orig_error":"hidden","message":"Serious error"}}`,
+		}
+		for version, resp := range bodies {
+			c, _ := serve(t, version, http.StatusConflict, resp)
+			meta, err := ExecuteAirflow(context.Background(), c)
+			require.NoError(t, err, "apiVersion %d", version)
+			assert.Equal(t, map[string]interface{}{
+				"airflow_dag_run_id": runID, "airflow_dag_id": "etl",
+				"airflow_url": c.URL, "airflow_api_version": version,
+			}, meta, "apiVersion %d", version)
+		}
+	})
+
+	t.Run("OtherErrorStillFails", func(t *testing.T) {
+		for _, code := range []int{http.StatusBadRequest, http.StatusNotFound, http.StatusInternalServerError} {
+			c, _ := serve(t, 2, code, `{"detail":"no"}`)
+			meta, err := ExecuteAirflow(context.Background(), c)
+			require.Error(t, err, "status %d", code)
+			assert.Contains(t, err.Error(), fmt.Sprintf("status %d", code))
+			assert.Nil(t, meta)
+		}
+	})
 }

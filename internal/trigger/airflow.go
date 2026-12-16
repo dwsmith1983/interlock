@@ -14,7 +14,9 @@ import (
 	"github.com/dwsmith1983/interlock/pkg/types"
 )
 
-// ExecuteAirflow triggers an Airflow DAG run and returns metadata with the dag_run_id.
+// ExecuteAirflow triggers an Airflow DAG run whose dag_run_id is the run ID
+// and returns metadata with the dag_run_id. A 409 means a DAG run with that ID
+// exists, so a second start of the same run counts as launched.
 func ExecuteAirflow(ctx context.Context, cfg *types.AirflowTriggerConfig) (map[string]interface{}, error) {
 	if cfg.URL == "" {
 		return nil, fmt.Errorf("airflow trigger: url is required")
@@ -31,8 +33,11 @@ func ExecuteAirflow(ctx context.Context, cfg *types.AirflowTriggerConfig) (map[s
 	if err != nil {
 		return nil, fmt.Errorf("airflow trigger: %w", err)
 	}
+	if cfg.Run.RunID == "" {
+		return nil, fmt.Errorf("airflow trigger: run ID is required for the dag_run_id")
+	}
 
-	payload := map[string]interface{}{}
+	payload := map[string]interface{}{"dag_run_id": cfg.Run.RunID}
 	if apiVersion == 3 {
 		// Airflow 3 requires the key. Null lets Airflow pick the date, as the
 		// v1 call does with no execution_date.
@@ -70,6 +75,16 @@ func ExecuteAirflow(ctx context.Context, cfg *types.AirflowTriggerConfig) (map[s
 	}
 	defer func() { _ = resp.Body.Close() }()
 
+	meta := map[string]interface{}{
+		"airflow_dag_run_id":  cfg.Run.RunID,
+		"airflow_dag_id":      cfg.DagID,
+		"airflow_url":         cfg.URL,
+		"airflow_api_version": apiVersion,
+	}
+	if resp.StatusCode == http.StatusConflict {
+		return meta, nil
+	}
+
 	respBody, err := readBounded(resp.Body)
 	if err != nil {
 		return nil, fmt.Errorf("airflow trigger: reading response: %w", err)
@@ -88,13 +103,7 @@ func ExecuteAirflow(ctx context.Context, cfg *types.AirflowTriggerConfig) (map[s
 	if dagRunID == "" {
 		return nil, fmt.Errorf("airflow trigger: response missing dag_run_id")
 	}
-
-	meta := map[string]interface{}{
-		"airflow_dag_run_id":  dagRunID,
-		"airflow_dag_id":      cfg.DagID,
-		"airflow_url":         cfg.URL,
-		"airflow_api_version": apiVersion,
-	}
+	meta["airflow_dag_run_id"] = dagRunID
 	return meta, nil
 }
 

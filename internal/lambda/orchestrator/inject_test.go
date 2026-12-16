@@ -198,7 +198,8 @@ func (r *sfnRecorder) DescribeExecution(context.Context, *sfn.DescribeExecutionI
 
 // The date keys are top-level keys of the step function's execution input.
 func TestInjectDateArgs_StepFunctionInput(t *testing.T) {
-	tc := types.TriggerConfig{Type: types.TriggerStepFunction, StepFunction: &types.StepFunctionTriggerConfig{StateMachineARN: "arn:sm"}}
+	tc := types.TriggerConfig{Type: types.TriggerStepFunction, StepFunction: &types.StepFunctionTriggerConfig{
+		StateMachineARN: "arn:sm", Run: types.RunIdentity{RunID: "exec-1"}}}
 	orchestrator.InjectDateArgs(&tc, "2026-03-03T07")
 	client := &sfnRecorder{}
 	if _, err := trigger.ExecuteSFN(context.Background(), tc.StepFunction, client); err != nil {

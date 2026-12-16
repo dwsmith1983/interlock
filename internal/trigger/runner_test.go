@@ -157,6 +157,7 @@ func TestRunner_Execute_AirflowType(t *testing.T) {
 		Airflow: &types.AirflowTriggerConfig{
 			URL:   srv.URL,
 			DagID: "my_dag",
+			Run:   types.RunIdentity{RunID: "run-1"},
 		},
 	})
 	require.NoError(t, err)
@@ -263,6 +264,7 @@ func TestRunner_Execute_SFNType(t *testing.T) {
 		Type: types.TriggerStepFunction,
 		StepFunction: &types.StepFunctionTriggerConfig{
 			StateMachineARN: "arn:aws:states:us-east-1:123:stateMachine:my-sfn",
+			Run:             types.RunIdentity{RunID: "run-1"},
 		},
 	})
 	require.NoError(t, err)

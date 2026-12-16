@@ -69,6 +69,9 @@ func handleTrigger(ctx context.Context, d *lambda.Deps, input lambda.Orchestrato
 	if triggerCfg.Databricks != nil {
 		triggerCfg.Databricks.Run = run
 	}
+	if triggerCfg.StepFunction != nil {
+		triggerCfg.StepFunction.Run = run
+	}
 	InjectDateArgs(&triggerCfg, input.Date)
 
 	// startedAt marks the launch for the start-by check: set first, as a lambda job runs inside Execute.

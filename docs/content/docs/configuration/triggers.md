@@ -207,6 +207,15 @@ access tokens expire after the lifetime set by Airflow's
 renewed token reaches the orchestrator only once the secret is updated and new
 containers start (see [Setting `INTERLOCK_` values](#setting-interlock_-values)).
 
+The DAG run's `dag_run_id` is the run ID, so when the Trigger state retries a
+start whose response was lost, Airflow refuses the second request with
+`409 Conflict` and Interlock polls the DAG run the first request started. A
+failure retry or a rerun has a new run ID and starts a new DAG run. Airflow
+checks a `dag_run_id` against `[scheduler] allowed_run_id_pattern`, by default
+`^[A-Za-z0-9_.~:+-]+$`. The run ID uses only `A-Za-z0-9_-`, so a narrower
+pattern must still allow those characters, or Airflow rejects every start with
+`400`.
+
 ### `glue`
 
 Starts an AWS Glue job run.
@@ -305,6 +314,19 @@ job:
 | `stateMachineArn` | string | Step Function state machine ARN (required) |
 | `arguments` | map | Top-level string fields of the execution input; Interlock adds `par_day` (`20260301`) and, for hourly dates, `par_hour` (`05`), replacing a configured value of the same key |
 
+The execution name is the run ID, at most 80 characters of `A-Za-z0-9_-`. When
+the Trigger state retries a start whose response was lost, Step Functions gives
+back the execution the first attempt started instead of starting a second one:
+its ARN while it runs with the same input, or `ExecutionAlreadyExists` once it
+has closed or if the config changed between the attempts. Interlock counts
+`ExecutionAlreadyExists` as launched and polls the execution of that name; with
+a version or alias ARN, that is the unqualified execution ARN Step Functions
+gives every execution of the state machine. Only Standard state machines
+deduplicate names this way. An Express state machine reuses a name at once, so
+a retry can start a second execution. A name stays taken for 90 days after its
+execution closes; a failure retry or a rerun has a new run ID and starts a new
+execution.
+
 **Returned metadata**: `sfn_execution_arn` -- used by the orchestrator to poll `DescribeExecution`.
 
 ### `databricks`
@@ -395,6 +417,11 @@ A `lambda` job must finish within the orchestrator's wait: the orchestrator Lamb
 [`step-function`](#step-function) job, which the orchestrator polls instead of waiting on. When the wait
 runs out, the orchestrator stops waiting but the function keeps running to its own timeout, and its result
 is not recorded.
+
+The function can be called twice for one run. When the invoke response is lost,
+or the orchestrator stops after the call started, the Trigger state calls it
+again with the same `runId`. So do the work once per `runId` and answer a repeat
+without doing it again, as an [`http`](#repeated-requests) endpoint does.
 
 ## Template Variables
 
