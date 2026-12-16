@@ -77,7 +77,19 @@ job:
 
 See [Pipeline Configuration](../../configuration/pipelines/) for the full YAML schema, including per-source rerun limits and failure classification.
 
-### 3. Use the Module
+### 3. Write the Mapping File
+
+Give every pipeline a criticality level in a mapping file next to the `pipelines/` directory. Without an entry for `gold-revenue`, `terraform plan` fails with `pipeline gold-revenue has no criticality level; add it to the mapping file`:
+
+```yaml
+# mapping.yaml
+pipelines:
+  gold-revenue: { criticality: high }
+```
+
+The level decides which SNS topics page for the pipeline's problems and how often an open problem reminds. See [Mapping File](../../configuration/mapping/) for calendars, levels and the checks the plan runs.
+
+### 4. Use the Module
 
 Reference the Interlock module from your Terraform configuration, using the clone you built from so the module and the binaries match. The module declares no provider, so configure the AWS provider yourself:
 
@@ -107,7 +119,7 @@ module "interlock" {
 
 Each AWS job type a pipeline uses needs its `enable_*_trigger` flag and its ARN list (see the table below); without them the orchestrator is not allowed to start the job.
 
-### 4. Deploy
+### 5. Deploy
 
 ```bash
 terraform init
@@ -126,7 +138,7 @@ terraform apply
 | `tags` | map(string) | `{}` | Tags to apply to all resources |
 | `lambda_memory_size` | number | `128` | Memory (MB) for stream-router, orchestrator, sla-monitor and watchdog; event-sink and alert-dispatcher stay at 128 |
 | `log_retention_days` | number | `30` | CloudWatch log retention in days |
-| `watchdog_schedule` | string | `rate(5 minutes)` | EventBridge schedule expression for the watchdog Lambda. Keep the interval well under 6 hours: SLA schedules are created at most that long before a date's warning, and passes further apart can miss `SLA_WARNING` and `SLA_BREACH` (see [Deadline Evaluation](../../configuration/schedules/#deadline-evaluation)). The value is checked only against `watchdog_heartbeat_minutes` |
+| `watchdog_schedule` | string | `rate(5 minutes)` | EventBridge schedule expression for the watchdog Lambda. Keep the interval well under 6 hours: SLA schedules are created at most that long before a date's warning, and passes further apart can miss `SLA_WARNING` and `SLA_BREACH` (see [Deadline Evaluation](../../configuration/schedules/#deadline-evaluation)). The value is checked against `watchdog_heartbeat_minutes` and, for a `rate()` schedule, against the shortest reminder interval of a level some pipeline uses (see [Checks](../../configuration/mapping/#checks)) |
 | `watchdog_heartbeat_minutes` | number | `15` | Minutes without a watchdog invocation before the `{env}-interlock-watchdog-heartbeat` alarm fires; a multiple of 5 from 10 to 1440. With a `rate()` schedule the plan fails unless it is at least twice the interval. A `cron()` schedule is not checked: set it above the longest gap between cron runs |
 | `sfn_timeout_seconds` | number | `14400` | Step Functions global execution timeout in seconds (default 4h). A pipeline whose `schedule.evaluation.window` plus `job.jobPollWindowSeconds` plus the longest [retry delay](../../configuration/pipelines/#retry-budgets) it can reach (by the larger of `maxRetries` and `maxCodeRetries`, default 1: 1, 2, 4 or 8 minutes for 1 to 4 retries, 15 minutes from 5 up, nothing when both are 0) exceeds it is rejected as `CONFIG_INVALID`. The sum is a floor: evaluations, status polls, launch retries and throttle retries also take time, so leave headroom. Lowering it can reject existing pipelines on the next config refresh |
 | `trigger_max_attempts` | number | `3` | Retries the Trigger state makes after its first attempt when a job cannot be started (waits start at 30s and double: 30s, 60s, 120s at the default) |
@@ -303,7 +315,7 @@ The module creates 4 tables, all using on-demand billing:
 
 | Table | Name Pattern | Purpose |
 |---|---|---|
-| Control | `{env}-interlock-control` | Pipeline configs, sensor data, locks, evaluation state (index `live`: the `CONFIG` rows) |
+| Control | `{env}-interlock-control` | Pipeline configs, sensor data, locks, evaluation state (index `live`: `CONFIG` rows, `RUNNING` trigger rows and open problem rows) |
 | Job Log | `{env}-interlock-joblog` | Job execution history and run status |
 | Rerun | `{env}-interlock-rerun` | Rerun requests and tracking |
 | Events | `{env}-interlock-events` | Centralized event log for dashboards and audit (GSI1: eventType → timestamp) |
@@ -325,7 +337,7 @@ All Lambdas run on `provided.al2023` (custom runtime) with `arm64` architecture.
 
 ### Pipeline Config Loader
 
-The module reads the `*.yaml` and `*.yml` files directly in `pipelines_path` (not subdirectories) and writes each as a CONFIG row in the control table: the config, converted to JSON, in the `config` attribute, with `live = CONFIG` so the Lambdas find it on the control table's `live` index (the config cache does not load a `CONFIG` row written without it, so its pipeline is not triggered or watched, and the stream-router reports the row as `CONFIG_INVALID`), keyed by `PIPELINE#<file name without extension>` / `CONFIG`. The file name must equal `pipeline.id`, or `terraform plan` fails.
+The module reads the `*.yaml` and `*.yml` files directly in `pipelines_path` (not subdirectories) and writes each as a CONFIG row in the control table: the config, converted to JSON, in the `config` attribute, with `live = CONFIG` so the Lambdas find it on the control table's `live` index (the config cache does not load a `CONFIG` row written without it, so its pipeline is not triggered or watched, and the stream-router reports the row as `CONFIG_INVALID`), keyed by `PIPELINE#<file name without extension>` / `CONFIG`. The file name must equal `pipeline.id`, or `terraform plan` fails. A team can instead write its own pipeline's `CONFIG` row from its own Terraform with `deploy/terraform/modules/pipeline`, marking the pipeline `team: true` in the mapping file (see [Shared Deployment](../../guides/shared-deployment/#from-the-teams-own-terraform)).
 
 It also reads `mapping_file`, checks it against the pipeline files and writes it as the mapping row (`INTERLOCK#MAPPING` / `MAPPING`). Any problem fails the plan with one line per problem; see [Mapping File](../../configuration/mapping/#checks) for the checks.
 
@@ -354,12 +366,13 @@ The ASL definition is at `deploy/statemachine.asl.json` and uses `templatefile()
 | Watchdog schedule | `{env}-interlock-watchdog` | Invokes the watchdog Lambda on a recurring schedule (default bus) |
 | All-events rule | `{env}-interlock-all-events` | Sends every Interlock event to the event-sink |
 | Alert-events rule | `{env}-interlock-alert-events` | Sends alert events to the alert queue |
+| SNS level rules | `{env}-interlock-sns-<level>` | Sends a level's problem events to its SNS topics (one rule per level with topics in `alert_sns_topic_arns`) |
 | Alarm log rule | `{env}-interlock-cw-alarm-log` | Sends every alarm state change to the event-sink (default bus) |
 | Alarm alert rule | `{env}-interlock-cw-alarm-alert` | Sends changes to `ALARM` of the component composites and the alarms that notify alone to the alert queue (default bus) |
 | Alert queue | `{env}-interlock-alerts` | SQS queue the alert-dispatcher reads to post to Slack |
 | Scheduler group | `{env}-interlock-sla` | EventBridge Scheduler group for the SLA warning and breach entries |
 
-Four of the six functions (stream-router, orchestrator, sla-monitor, watchdog) publish events to the custom bus, and only their roles hold `events:PutEvents`, through their role policies; the bus has no resource policy. To let another account publish, add your own `aws_cloudwatch_event_bus_policy` on the bus (the `event_bus_name` output) that names specific accounts or roles, or uses the `aws:PrincipalOrgID` condition, and never `*`: anything allowed to put events can send events with `source: "interlock"` that the module's rules act on. The module already routes every event to the events table and, when `slack_secret_arn` and `slack_channel_id` are set, alert events to Slack; add your own rules on the bus for other targets (SNS, PagerDuty, etc.).
+Four of the six functions (stream-router, orchestrator, sla-monitor, watchdog) publish events to the custom bus, and only their roles hold `events:PutEvents`, through their role policies; the bus has no resource policy. To let another account publish, add your own `aws_cloudwatch_event_bus_policy` on the bus (the `event_bus_name` output) that names specific accounts or roles, or uses the `aws:PrincipalOrgID` condition, and never `*`: anything allowed to put events can send events with `source: "interlock"` that the module's rules act on. The module already routes every event to the events table and, when `slack_secret_arn` and `slack_channel_id` are set, alert events to Slack. To reach SNS topics, set `alert_sns_topic_arns`: the `sns-<level>` rules send each problem event to the topics of its pipeline's level (see [SNS Topics](#sns-topics) and [Paging by Criticality](../../reference/alerting/#paging-by-criticality)). Add your own rules on the bus for other targets (SQS, Lambda, PagerDuty, etc.) or for event types the module does not route to SNS, such as `SLA_WARNING`. A rule of your own that sends a type the module already routes to the same SNS topic delivers it twice.
 
 ### IAM
 
@@ -369,10 +382,10 @@ Each Lambda gets its own execution role with least-privilege policies:
 |---|---|
 | stream-router | DynamoDB read/write (control, joblog, rerun), DynamoDB Streams (control + joblog), Step Functions `StartExecution`, EventBridge `PutEvents`, SQS `SendMessage` (DLQs) |
 | orchestrator | DynamoDB read/write (control, joblog, rerun), Step Functions `StartExecution` (failure retries), EventBridge `PutEvents`, conditional trigger permissions |
-| sla-monitor | DynamoDB read (control, joblog), EventBridge Scheduler create/delete, EventBridge `PutEvents`, SQS `SendMessage` (SLA schedule DLQ) |
-| watchdog | DynamoDB read (control, joblog), DynamoDB write and delete (control only), Step Functions `StartExecution` (reconciliation), EventBridge Scheduler create (SLA schedules), EventBridge `PutEvents` |
+| sla-monitor | DynamoDB read (control, joblog), `PutItem` and `UpdateItem` on control (problem rows, SLA verdict), EventBridge Scheduler create/delete/get with `iam:PassRole` on the Scheduler role, EventBridge `PutEvents`, SQS `SendMessage` (SLA schedule DLQ) |
+| watchdog | DynamoDB read (control, joblog), DynamoDB write and delete (control only), Step Functions `StartExecution` (reconciliation), EventBridge Scheduler create (SLA schedules) with `iam:PassRole` on the Scheduler role, EventBridge `PutEvents` |
 | event-sink | DynamoDB `PutItem` (events), SQS `SendMessage` (its DLQ) |
-| alert-dispatcher | DynamoDB read/write (events, thread records), SQS `ReceiveMessage`, `DeleteMessage` and `ChangeMessageVisibility` (alert queue), conditional `secretsmanager:GetSecretValue` |
+| alert-dispatcher | DynamoDB read/write (events, thread records), SQS `ReceiveMessage`, `DeleteMessage`, `GetQueueAttributes` and `ChangeMessageVisibility` (alert queue), conditional `secretsmanager:GetSecretValue` |
 
 The Step Functions execution role has permission to invoke the orchestrator and sla-monitor Lambdas. The Scheduler execution role `{env}-interlock-scheduler-sla` may invoke the sla-monitor and send to the SLA schedule DLQ (`sqs:SendMessage`, plus `kms:Decrypt` and `kms:GenerateDataKey` on `kms_key` through SQS when set).
 
@@ -425,7 +438,7 @@ Replaying an event more than once is safe: its row's key comes from its content,
 
 The two rules that feed the event-sink, `{env}-interlock-all-events` and `{env}-interlock-cw-alarm-log`, send an event EventBridge could not hand to the function to `{env}-interlock-event-sink-delivery-dlq`. A retryable error, such as throttling, is retried for up to an hour first. An error retrying cannot fix, such as a missing invoke permission or a deleted function, sends the event to the queue at once. The rule's `FailedInvocations` metric counts the event when EventBridge gives up on it. The queue keeps the event for 14 days, and the `{env}-interlock-dlq-sink_delivery-depth` alarm fires when a message is in it. If EventBridge cannot send to the queue, the event is dropped and only the rule's `InvocationsFailedToBeSentToDlq` metric shows it.
 
-Each message carries the attributes `RULE_ARN`, `TARGET_ARN`, `ERROR_CODE`, `ERROR_MESSAGE`, `EXHAUSTED_RETRY_CONDITION` and `RETRY_ATTEMPTS`. `RULE_ARN` tells the two rules apart.
+Each message carries the attributes `RULE_ARN`, `TARGET_ARN`, `ERROR_CODE` and `ERROR_MESSAGE`. `EXHAUSTED_RETRY_CONDITION` and `RETRY_ATTEMPTS` appear when EventBridge retried the event; an error it does not retry, such as `NO_PERMISSIONS`, has neither. `RULE_ARN` tells the two rules apart.
 
 To write the event after fixing the cause, receive the message as for [unwritten events](#unwritten-events), with `--message-attribute-names All` added, and save the event as `event.json`:
 
@@ -454,10 +467,15 @@ Each SLA warning and breach schedule names `{env}-interlock-sla-schedule-dlq` as
 
 The queue holds two kinds of message:
 
-- From Scheduler: message attributes `ERROR_CODE`, `ERROR_MESSAGE`, `EXECUTION_ID`, `EXHAUSTED_RETRY_CONDITION`, `RETRY_ATTEMPTS`, `SCHEDULED_TIME`, `SCHEDULE_ARN` and `TARGET_ARN`. AWS does not document the body for a Lambda target, so inspect it first to find the SLA input.
+- From Scheduler: message attributes `CONTAINS_INVALID_PAYLOAD`, `ERROR_CODE`, `ERROR_MESSAGE`, `EXECUTION_ID`, `IS_PAYLOAD_TRUNCATED`, `RETRY_ATTEMPTS`, `SCHEDULED_TIME`, `SCHEDULE_ARN` and `TARGET_ARN`, plus `EXHAUSTED_RETRY_CONDITION` when Scheduler retried the invoke (an error it does not retry, such as `AccessDeniedException`, has none and `RETRY_ATTEMPTS` is `0`). The body is the Lambda Invoke request, `{"FunctionName": "<sla-monitor ARN>", "InvocationType": "Event", "Payload": "<SLA input>"}`, with the SLA input as a JSON string. The SLA input carries `mode`, `pipelineId`, `scheduleId`, `date`, `alertType`, `deadline`, `timezone` and `breachAt`.
 - From Lambda: the JSON record of the invocation, with the SLA input under `requestPayload`.
 
-To publish the alert after fixing the cause, receive the message as for [unwritten events](#unwritten-events) and save the SLA input as `input.json` (for a Lambda message, `jq -r '.Messages[0].Body' message.json | jq '.requestPayload'`). Before invoking, check that its `mode` is `fire-alert` and that its `pipelineId` and `date` are ones you expect. Then invoke the sla-monitor with it, and delete the message once the output has no `FunctionError`:
+To publish the alert after fixing the cause, receive the message as for [unwritten events](#unwritten-events), with `--message-attribute-names All` added, and save the SLA input as `input.json`:
+
+- From Scheduler: `jq -r '.Messages[0].Body' message.json | jq -r '.Payload' > input.json`
+- From Lambda: `jq -r '.Messages[0].Body' message.json | jq '.requestPayload' > input.json`
+
+Before invoking, check that its `mode` is `fire-alert` and that its `pipelineId` and `date` are ones you expect. Then invoke the sla-monitor with it, and delete the message once the output has no `FunctionError`:
 
 ```bash
 aws lambda invoke --function-name dev-interlock-sla-monitor \

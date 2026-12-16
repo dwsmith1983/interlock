@@ -194,22 +194,24 @@ The LocalStack e2e run creates the `critical` and `high` rules, each with a topi
 
 Subscribe to events by creating EventBridge rules that match on `detail-type`. Route matched events to any supported EventBridge target.
 
-### Route SLA Alerts to SNS
+### Route SLA Warnings to SNS
+
+Problem events, `SLA_BREACH` among them, reach SNS through `alert_sns_topic_arns` (see [Paging by Criticality](#paging-by-criticality)). A rule of your own is for types the module does not route to SNS, such as `SLA_WARNING`. Sending a type the module already routes to the same SNS topic delivers it twice.
 
 ```hcl
-resource "aws_cloudwatch_event_rule" "sla_alerts" {
-  name           = "interlock-sla-alerts"
+resource "aws_cloudwatch_event_rule" "sla_warnings" {
+  name           = "interlock-sla-warnings"
   event_bus_name = module.interlock.event_bus_name
 
   event_pattern = jsonencode({
-    "detail-type" = ["SLA_WARNING", "SLA_BREACH"]
+    "detail-type" = ["SLA_WARNING"]
   })
 }
 
-resource "aws_cloudwatch_event_target" "sla_to_sns" {
-  rule           = aws_cloudwatch_event_rule.sla_alerts.name
+resource "aws_cloudwatch_event_target" "sla_warnings_to_sns" {
+  rule           = aws_cloudwatch_event_rule.sla_warnings.name
   event_bus_name = module.interlock.event_bus_name
-  target_id      = "sla-to-sns"
+  target_id      = "sla-warnings-to-sns"
   arn            = aws_sns_topic.alerts.arn
 }
 ```
@@ -392,7 +394,7 @@ Since EventBridge supports many target types, you can build any alert delivery p
 
 | Pattern | EventBridge Target | Use Case |
 |---|---|---|
-| PagerDuty / Slack | SNS topic with subscription | On-call alerting for SLA breaches |
+| PagerDuty / Slack | SNS topic with subscription | Early notice of types the module does not page on, such as `SLA_WARNING` (problem events reach SNS through `alert_sns_topic_arns`) |
 | Audit log | CloudWatch Logs log group | Compliance and debugging |
 | Custom processing | Lambda function | Enrich, deduplicate, or aggregate events |
 | Queue for batch processing | SQS queue | Downstream systems that process events in batches |

@@ -103,10 +103,12 @@ A 2xx response only means the job was accepted. An `http` job must then write it
 | Section | Purpose |
 |---|---|
 | `pipeline` | Identity: `id`, `owner`, `description` |
-| `schedule` | When to evaluate: `trigger` condition with its `cutoff` (required), `cron`, `timezone`, evaluation `window` and `interval` |
+| `schedule` | When to evaluate: `trigger` condition with its `cutoff` (required), `cron`, `timezone`, evaluation `window` and `interval`, calendar `exclude` and `include`, and `time` for inclusion dates |
 | `sla` | SLA deadlines: `deadline`, `deadlineDayOffset`, `expectedDuration`, `maxDuration` |
 | `validation` | Readiness rules: `trigger` mode (`ALL` or `ANY`), list of `rules` |
 | `job` | What to trigger: `type` (http, airflow, glue, emr, emr-serverless, step-function, databricks, lambda), `config`, `maxRetries` |
+| `postRun` | Checks after completion: `rules`, `evaluation`, `sensorTimeout`, `driftField`, `driftThreshold`, `watchWindow` (see [Post-Run Monitoring](../../configuration/pipelines/#post-run-monitoring)) |
+| `dryRun` | `true` to evaluate the pipeline without triggering its job (see [Dry-Run](../../guides/dry-run/)) |
 
 ### Validation Rule Checks
 
@@ -301,22 +303,26 @@ Without a `RUN#` row the date gets no `SLA_WARNING` and no `SLA_BREACH` ahead of
 
 ## 7. Subscribe to Events
 
-All lifecycle events are published to the custom EventBridge bus. The module already writes every event to the events table and, when `slack_secret_arn` and `slack_channel_id` are set, sends alert events to Slack. Add EventBridge rules on the bus for other targets (SNS, SQS, Lambda, CloudWatch Logs, etc.):
+All lifecycle events are published to the custom EventBridge bus. The module already writes every event to the events table and, when `slack_secret_arn` and `slack_channel_id` are set, sends alert events to Slack.
+
+To page on problems, set `alert_sns_topic_arns` to your SNS topics by criticality level. The module then sends each problem event (`SLA_BREACH`, `JOB_FAILED`, `RETRY_EXHAUSTED` and the others listed in [Paging by Criticality](../../reference/alerting/#paging-by-criticality)) to the topics of its pipeline's level, and CloudWatch alarms to the `critical` topics. Each topic's policy must let EventBridge publish (see [SNS Topics](../../deployment/terraform/#sns-topics)).
+
+Add your own EventBridge rules on the bus for other targets (SQS, Lambda, CloudWatch Logs, etc.) or for event types the module does not page on, such as `SLA_WARNING`. A rule of your own that sends a type the module already routes to the same SNS topic delivers it twice.
 
 ```hcl
-resource "aws_cloudwatch_event_rule" "sla_alerts" {
-  name           = "interlock-sla-alerts"
+resource "aws_cloudwatch_event_rule" "sla_warnings" {
+  name           = "interlock-sla-warnings"
   event_bus_name = module.interlock.event_bus_name
 
   event_pattern = jsonencode({
-    "detail-type" = ["SLA_WARNING", "SLA_BREACH"]
+    "detail-type" = ["SLA_WARNING"]
   })
 }
 
-resource "aws_cloudwatch_event_target" "sla_to_sns" {
-  rule           = aws_cloudwatch_event_rule.sla_alerts.name
+resource "aws_cloudwatch_event_target" "sla_warnings_to_sns" {
+  rule           = aws_cloudwatch_event_rule.sla_warnings.name
   event_bus_name = module.interlock.event_bus_name
-  target_id      = "sla-to-sns"
+  target_id      = "sla-warnings-to-sns"
   arn            = aws_sns_topic.alerts.arn
 }
 ```

@@ -6,7 +6,7 @@ description: Pipeline YAML schema, validation rules DSL, and readiness evaluatio
 
 ## Pipeline Configuration
 
-A pipeline is defined by a single YAML file that declares identity, schedule, SLA, validation rules, and job execution. Pipeline YAML files are loaded by the Terraform module from the `pipelines_path` directory and stored as CONFIG rows in the control DynamoDB table.
+A pipeline is defined by a single YAML file that declares identity, schedule, SLA, validation rules, and job execution. Pipeline YAML files are loaded by the Terraform module from the `pipelines_path` directory and stored as CONFIG rows in the control DynamoDB table. A team can write its own pipeline's row from its own Terraform with `modules/pipeline` (see [Shared Deployment](../../guides/shared-deployment/#from-the-teams-own-terraform)). Every `CONFIG` row must carry `live = CONFIG`, which both write. A row written another way without it is never loaded, so the pipeline is neither triggered nor watched; the stream-router reports it as `CONFIG_INVALID` when the row is written, and the watchdog does not report it (see [Live Index](../../architecture/aws/#live-index)).
 
 ```yaml
 pipeline:

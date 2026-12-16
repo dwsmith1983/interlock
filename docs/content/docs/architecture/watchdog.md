@@ -77,7 +77,10 @@ A dry-run pipeline never takes a trigger lock, so a `RUNNING` row for one is lef
       "source": "watchdog",
       "actionHint": "step function passed its stale deadline: check SFN execution history",
       "staleAt": "2026-03-01T12:25:00Z"
-    }
+    },
+    "criticality": "high",
+    "summary": "HIGH silver-orders SFN_TIMEOUT 2026-03-01 key=silver-orders#2026-03-01#SFN_TIMEOUT",
+    "problemKey": "silver-orders#2026-03-01#SFN_TIMEOUT"
   }
 }
 ```
@@ -134,7 +137,10 @@ The orchestrator writes `startedAt` on the trigger row just before it launches t
       "cron": "0 9 * * *",
       "startBy": "2026-03-01T09:00:00Z",
       "actionHint": "start-by time passed and the job has not started; the SLA is at risk"
-    }
+    },
+    "criticality": "high",
+    "summary": "HIGH gold-revenue SCHEDULE_MISSED 2026-03-01 key=gold-revenue#2026-03-01#SCHEDULE_MISSED",
+    "problemKey": "gold-revenue#2026-03-01#SCHEDULE_MISSED"
   }
 }
 ```
@@ -201,7 +207,10 @@ postRun:
       "ruleKeys": "output-row-count",
       "completedAt": "2026-03-01T12:20:00Z",
       "actionHint": "post-run sensor data has not arrived within the expected timeout"
-    }
+    },
+    "criticality": "high",
+    "summary": "HIGH silver-orders POST_RUN_SENSOR_MISSING 2026-03-01 key=silver-orders#2026-03-01#POST_RUN_SENSOR_MISSING",
+    "problemKey": "silver-orders#2026-03-01#POST_RUN_SENSOR_MISSING"
   }
 }
 ```
@@ -250,6 +259,7 @@ The watchdog reads from the control and joblog tables and writes only to the con
 | DynamoDB write (PutItem, UpdateItem, DeleteItem) | Control table only |
 | Step Functions StartExecution | Pipeline state machine |
 | EventBridge Scheduler CreateSchedule | SLA schedule group |
+| IAM PassRole | Scheduler SLA role (`{env}-interlock-scheduler-sla`) |
 | EventBridge PutEvents | Custom event bus |
 
 ### Terraform Configuration
@@ -272,7 +282,7 @@ If the watchdog stops running (its rule is disabled or stalls, or invocations st
 
 All ten checks run independently in sequence. An error in any check does not prevent the remaining checks from running. Errors are collected into an aggregate error and returned to the Lambda runtime.
 
-When one or more checks fail, the watchdog publishes a `WATCHDOG_DEGRADED` event to EventBridge whose message lists the failed check names. It has no inner `detail`, and `pipelineId` is empty, so the event-sink stores it under the PK `PIPELINE#`. The event-sink records it, but it is not on the module's alert rule, so it does not reach Slack; add a rule on the bus to route it.
+When one or more checks fail, the watchdog publishes a `WATCHDOG_DEGRADED` event to EventBridge whose message lists the failed check names. It has no inner `detail`, and `pipelineId` is empty, so the event-sink stores it under the PK `PIPELINE#`. The event-sink records it. It is not on the module's alert rule, so it does not reach Slack, but an event with no pipeline is `critical`, so it goes to the `critical` SNS topics when `alert_sns_topic_arns` sets them (see [Paging by Criticality](../../reference/alerting/#paging-by-criticality)). Add a rule on the bus only to route it to other targets. It has no `problemKey`, since it names no pipeline or date.
 
 ```json
 {
@@ -281,7 +291,9 @@ When one or more checks fail, the watchdog publishes a `WATCHDOG_DEGRADED` event
   "detail": {
     "pipelineId": "",
     "message": "watchdog checks failed: stale-triggers, sla-scheduling",
-    "timestamp": "2026-03-01T12:30:00Z"
+    "timestamp": "2026-03-01T12:30:00Z",
+    "criticality": "critical",
+    "summary": "CRITICAL interlock WATCHDOG_DEGRADED"
   }
 }
 ```
