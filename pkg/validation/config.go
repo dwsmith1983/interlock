@@ -103,7 +103,10 @@ func ValidatePipelineConfig(cfg *types.PipelineConfig) []string {
 		errs = append(errs, fmt.Sprintf("pipeline.id %q must be 1-%d characters of A-Z, a-z, 0-9, _ and -", id, MaxPipelineIDLen))
 	}
 
-	if t := cfg.Job.Type; t != "" && !triggerTypes[t] {
+	switch t := cfg.Job.Type; {
+	case t == "":
+		errs = append(errs, "job.type is required")
+	case !triggerTypes[t]:
 		errs = append(errs, fmt.Sprintf("job.type %q is not a supported trigger type", t))
 	}
 
@@ -255,10 +258,6 @@ func ValidatePipelineConfig(cfg *types.PipelineConfig) []string {
 
 	if cfg.PostRun != nil {
 		errs = append(errs, validatePostRun(cfg.PostRun)...)
-	}
-
-	if cfg.DryRun && cfg.Job.Type == "" {
-		errs = append(errs, "dryRun requires job.type to be configured")
 	}
 
 	return errs

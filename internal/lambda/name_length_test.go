@@ -110,6 +110,7 @@ func (n *nameSFN) StartExecution(_ context.Context, in *sfn.StartExecutionInput,
 // nameConfig is a valid config for pipeline id.
 func nameConfig(id string) *types.PipelineConfig {
 	return &types.PipelineConfig{Pipeline: types.PipelineIdentity{ID: id},
+		Job:      types.JobConfig{Type: types.TriggerGlue, Config: map[string]interface{}{"jobName": "etl"}},
 		Schedule: types.ScheduleConfig{Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}}}
 }
 

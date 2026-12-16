@@ -148,8 +148,10 @@ func readsFixture(t *testing.T, s *store.Store, mem *storetest.Mem) {
 	must(t, s.OpenProblem(ctx, store.Problem{PipelineID: "relative", Schedule: "stream", Date: "2026-11-30", Type: string(types.EventRelativeSLABreach)}))
 }
 
+// putReadsConfig stores cfg as a CONFIG row with a glue job.
 func putReadsConfig(t *testing.T, mem *storetest.Mem, cfg types.PipelineConfig) {
 	t.Helper()
+	cfg.Job = types.JobConfig{Type: types.TriggerGlue, Config: map[string]interface{}{"jobName": "etl"}}
 	data, err := json.Marshal(cfg)
 	must(t, err)
 	mem.Put("control", storetest.ConfigRow(types.PipelinePK(cfg.Pipeline.ID), string(data)))
