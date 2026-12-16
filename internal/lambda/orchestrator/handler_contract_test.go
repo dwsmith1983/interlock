@@ -372,6 +372,8 @@ func TestTrigger_SuccessAlwaysCarriesRunIDAndMetadata(t *testing.T) {
 				"executionRoleArn": "arn:aws:iam::123456789012:role/emr-job", "entryPoint": "s3://bucket/etl.py"})},
 		{name: "databricks gets the execution name", execName: execName, wantRunID: execName,
 			job: job(types.TriggerDatabricks, map[string]interface{}{"workspaceUrl": "https://dbc.example.com", "jobId": "1"})},
+		{name: "step-function gets the execution name", execName: execName, wantRunID: execName,
+			job: job(types.TriggerStepFunction, map[string]interface{}{"stateMachineArn": "arn:aws:states:us-east-1:123:stateMachine:sm"})},
 	}
 
 	for _, tt := range tests {
@@ -441,6 +443,10 @@ func TestTrigger_SuccessAlwaysCarriesRunIDAndMetadata(t *testing.T) {
 			case types.TriggerDatabricks:
 				if exec.got.Databricks.Run != wantRun {
 					t.Errorf("Databricks.Run = %+v, want %+v", exec.got.Databricks.Run, wantRun)
+				}
+			case types.TriggerStepFunction:
+				if exec.got.StepFunction.Run != wantRun {
+					t.Errorf("StepFunction.Run = %+v, want %+v", exec.got.StepFunction.Run, wantRun)
 				}
 			case types.TriggerGlue:
 				if exec.got.Glue == nil || exec.got.Glue.JobName != "my-etl" {

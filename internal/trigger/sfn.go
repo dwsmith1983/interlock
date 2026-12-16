@@ -3,7 +3,9 @@ package trigger
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/service/sfn"
 	sfntypes "github.com/aws/aws-sdk-go-v2/service/sfn/types"
@@ -17,14 +19,22 @@ type SFNAPI interface {
 	DescribeExecution(ctx context.Context, params *sfn.DescribeExecutionInput, optFns ...func(*sfn.Options)) (*sfn.DescribeExecutionOutput, error)
 }
 
-// ExecuteSFN starts an AWS Step Functions execution.
+// ExecuteSFN starts an AWS Step Functions execution named by the run ID. On a
+// Standard state machine a second start of the same run gets the execution
+// the first one started: the same ARN while it runs with the same input, and
+// ExecutionAlreadyExists once it has closed or when its input differs, which
+// counts as launched.
 func ExecuteSFN(ctx context.Context, cfg *types.StepFunctionTriggerConfig, client SFNAPI) (map[string]interface{}, error) {
 	if cfg.StateMachineARN == "" {
 		return nil, fmt.Errorf("step-function trigger: stateMachineArn is required")
 	}
+	if cfg.Run.RunID == "" {
+		return nil, fmt.Errorf("step-function trigger: run ID is required for the execution name")
+	}
 
 	input := &sfn.StartExecutionInput{
 		StateMachineArn: &cfg.StateMachineARN,
+		Name:            &cfg.Run.RunID,
 	}
 
 	if len(cfg.Arguments) > 0 {
@@ -36,13 +46,19 @@ func ExecuteSFN(ctx context.Context, cfg *types.StepFunctionTriggerConfig, clien
 		input.Input = &s
 	}
 
-	out, err := client.StartExecution(ctx, input)
-	if err != nil {
-		return nil, fmt.Errorf("step-function trigger: StartExecution failed: %w", err)
-	}
-
 	arn := ""
-	if out.ExecutionArn != nil {
+	out, err := client.StartExecution(ctx, input)
+	var exists *sfntypes.ExecutionAlreadyExists
+	switch {
+	case errors.As(err, &exists):
+		var ok bool
+		if arn, ok = executionARN(cfg.StateMachineARN, cfg.Run.RunID); !ok {
+			return nil, fmt.Errorf("step-function trigger: execution %q exists but %q is not a state machine ARN: %w",
+				cfg.Run.RunID, cfg.StateMachineARN, err)
+		}
+	case err != nil:
+		return nil, fmt.Errorf("step-function trigger: StartExecution failed: %w", err)
+	case out.ExecutionArn != nil:
 		arn = *out.ExecutionArn
 	}
 
@@ -50,6 +66,17 @@ func ExecuteSFN(ctx context.Context, cfg *types.StepFunctionTriggerConfig, clien
 		"sfn_execution_arn": arn,
 	}
 	return meta, nil
+}
+
+// executionARN is the ARN of the execution called name of the state machine
+// smARN. An execution started through a version or alias ARN
+// (stateMachine:<name>:<qualifier>) has the unqualified execution ARN.
+func executionARN(smARN, name string) (string, bool) {
+	parts := strings.Split(smARN, ":")
+	if (len(parts) != 7 && len(parts) != 8) || parts[0] != "arn" || parts[5] != "stateMachine" {
+		return "", false
+	}
+	return strings.Join([]string{"arn", parts[1], parts[2], parts[3], parts[4], "execution", parts[6], name}, ":"), true
 }
 
 // checkSFNStatus checks the status of a Step Functions execution.

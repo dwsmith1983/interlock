@@ -880,6 +880,12 @@ func TestScenarioStepFunctionRunDate(t *testing.T) {
 	if err != nil || len(execs.Executions) != 1 {
 		t.Fatalf("job executions = %+v (%v), want one", execs, err)
 	}
+	// The run ID, Interlock's own execution name, names the job execution, so
+	// a Trigger retry after a lost response lands on the same execution.
+	runs := executionNames(t, id+"-")
+	if got := aws.ToString(execs.Executions[0].Name); len(runs) != 1 || got != runs[0] {
+		t.Fatalf("job execution name = %q, want the run ID of the one run %v", got, runs)
+	}
 	out, err := sfnAPI.DescribeExecution(ctx, &sfn.DescribeExecutionInput{ExecutionArn: execs.Executions[0].ExecutionArn})
 	if err != nil {
 		t.Fatalf("describe the job execution: %v", err)

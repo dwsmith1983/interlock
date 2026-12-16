@@ -128,7 +128,7 @@ func TestExecuteRedactsEchoedToken(t *testing.T) {
 		},
 		"airflow": func(url string) *types.TriggerConfig {
 			return &types.TriggerConfig{Type: types.TriggerAirflow, Airflow: &types.AirflowTriggerConfig{
-				URL: url, DagID: "d", Headers: auth, Body: `{"t":"${INTERLOCK_BODY_TOKEN}"}`,
+				URL: url, DagID: "d", Headers: auth, Body: `{"t":"${INTERLOCK_BODY_TOKEN}"}`, Run: types.RunIdentity{RunID: "exec-1"},
 			}}
 		},
 		"databricks": func(url string) *types.TriggerConfig {
@@ -234,7 +234,7 @@ func TestRedactsTokenAtTheCut(t *testing.T) {
 		{"http 4xx", http.StatusBadRequest, func(r *Runner, url string) error { return execute(r, httpCfg(url)) }},
 		{"http 5xx", http.StatusBadGateway, func(r *Runner, url string) error { return execute(r, httpCfg(url)) }},
 		{"airflow", http.StatusBadRequest, func(r *Runner, url string) error {
-			return execute(r, &types.TriggerConfig{Type: types.TriggerAirflow, Airflow: &types.AirflowTriggerConfig{URL: url, DagID: "d", Headers: auth}})
+			return execute(r, &types.TriggerConfig{Type: types.TriggerAirflow, Airflow: &types.AirflowTriggerConfig{URL: url, DagID: "d", Headers: auth, Run: types.RunIdentity{RunID: "exec-1"}}})
 		}},
 		{"databricks", http.StatusBadRequest, func(r *Runner, url string) error {
 			return execute(r, &types.TriggerConfig{Type: types.TriggerDatabricks, Databricks: &types.DatabricksTriggerConfig{WorkspaceURL: url, JobID: "1", Headers: auth, Run: types.RunIdentity{RunID: "exec-1"}}})
