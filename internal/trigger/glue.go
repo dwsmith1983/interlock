@@ -101,7 +101,7 @@ func (r *Runner) checkGlueStatus(ctx context.Context, metadata map[string]interf
 		return StatusResult{State: RunCheckSucceeded, Message: string(state)}, nil
 	case gluetypes.JobRunStateTimeout:
 		return StatusResult{State: RunCheckFailed, Message: string(state), FailureCategory: types.FailureTimeout}, nil
-	case gluetypes.JobRunStateFailed, gluetypes.JobRunStateStopped, gluetypes.JobRunStateError:
+	case gluetypes.JobRunStateFailed, gluetypes.JobRunStateStopped, gluetypes.JobRunStateError, gluetypes.JobRunStateExpired:
 		return StatusResult{State: RunCheckFailed, Message: string(state), FailureCategory: types.FailureTransient}, nil
 	default:
 		return StatusResult{State: RunCheckRunning, Message: string(state)}, nil

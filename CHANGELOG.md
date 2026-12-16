@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **A Glue run in `EXPIRED` was polled as running.** The status check read `EXPIRED` as still running until `jobPollWindowSeconds` closed, then handled the date as a poll timeout. It is reported as failed (`TRANSIENT`, message `EXPIRED`) at the next poll. LocalStack does not run Glue, so unit tests cover it.
+
 ## [0.12.0] - 2026-12-16
 
 ### Upgrading from 0.11.0

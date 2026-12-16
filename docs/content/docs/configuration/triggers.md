@@ -533,7 +533,7 @@ After a job executes, the orchestrator Lambda polls for completion using the ret
 
 | Type | SDK Call | Succeeded | Failed (category) |
 |---|---|---|---|
-| `glue` | `GetJobRun` + CloudWatch RCA verification | `SUCCEEDED`, unless the RCA check finds a failure (then failed, `TRANSIENT`) | `FAILED`, `STOPPED`, `ERROR` (`TRANSIENT`); `TIMEOUT` (`TIMEOUT`) |
+| `glue` | `GetJobRun` + CloudWatch RCA verification | `SUCCEEDED`, unless the RCA check finds a failure (then failed, `TRANSIENT`) | `FAILED`, `STOPPED`, `ERROR`, `EXPIRED` (`TRANSIENT`); `TIMEOUT` (`TIMEOUT`) |
 | `emr` | `DescribeStep` | `COMPLETED` | `FAILED`, `CANCELLED`, `INTERRUPTED` (`TRANSIENT`) |
 | `emr-serverless` | `GetJobRun` | `SUCCESS` | `FAILED`, `CANCELLED` (`TRANSIENT`) |
 | `step-function` | `DescribeExecution` | `SUCCEEDED` | `FAILED`, `ABORTED` (`TRANSIENT`); `TIMED_OUT` (`TIMEOUT`) |
