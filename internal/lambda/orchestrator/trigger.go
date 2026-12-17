@@ -75,16 +75,35 @@ func handleTrigger(ctx context.Context, d *lambda.Deps, input lambda.Orchestrato
 	InjectDateArgs(&triggerCfg, input.Date)
 
 	// startedAt marks the launch for the start-by check: set first, as a lambda job runs inside Execute.
-	if markErr := d.Store.MarkTriggerStarted(ctx, input.PipelineID, input.ScheduleID, input.Date, d.Now()); markErr != nil {
+	// Glue and EMR take no idempotency token, so their mark also names the
+	// launching run, and a retried attempt that finds it does not launch again.
+	launching := ""
+	if cfg.Job.Type == types.TriggerGlue || cfg.Job.Type == types.TriggerEMR {
+		launching = runID
+	}
+	if markErr := d.Store.MarkTriggerStarted(ctx, input.PipelineID, input.ScheduleID, input.Date, d.Now(), launching); markErr != nil {
+		switch {
+		case errors.Is(markErr, store.ErrLaunchInterrupted):
+			return launchInterrupted(ctx, d, input, cfg.Job.Type, runID)
+		case launching != "":
+			return lambda.OrchestratorOutput{}, fmt.Errorf("trigger mark launch: %w", markErr)
+		}
 		d.Logger.WarnContext(ctx, "failed to mark trigger started", "error", markErr,
 			"pipeline", input.PipelineID, "schedule", input.ScheduleID, "date", input.Date, "runId", runID)
 	}
 	metadata, err := d.TriggerRunner.Execute(ctx, &triggerCfg)
-	// A job that ran and failed is the run's result, which CompleteTrigger
-	// decides on; every other error kept the job from starting.
+	// A job that ran and failed, or a launch whose outcome is unknown, is the
+	// run's result, which CompleteTrigger decides on; every other error kept
+	// the job from starting.
 	var jobErr *trigger.JobFailedError
 	if err != nil && !errors.As(err, &jobErr) {
 		errMsg := fmt.Sprintf("trigger execute: %v", err)
+		if launching != "" {
+			if clearErr := d.Store.ClearLaunching(ctx, input.PipelineID, input.ScheduleID, input.Date, runID); clearErr != nil {
+				// The retry then finds the mark and ends the run OUTCOME_UNKNOWN.
+				d.Logger.WarnContext(ctx, "failed to clear launching mark", "error", clearErr, "pipeline", input.PipelineID, "runId", runID)
+			}
+		}
 		// Log infra failure to joblog for audit trail, then return Lambda error
 		// so Step Functions Retry handles exponential backoff.
 		if writeErr := d.Store.WriteJobEvent(ctx, input.PipelineID, input.ScheduleID, input.Date, types.JobEventInfraTriggerFailure, runID, 0, errMsg); writeErr != nil {
@@ -97,22 +116,26 @@ func handleTrigger(ctx context.Context, d *lambda.Deps, input lambda.Orchestrato
 		d.Logger.WarnContext(ctx, "failed to publish event", "type", types.EventJobTriggered, "error", err)
 	}
 
-	switch cfg.Job.Type {
-	case types.TriggerHTTP:
-		// The job reports its own result: the run stays RUNNING until a
-		// JOB# row for runID appears or the poll window closes.
-	case types.TriggerLambda:
+	switch {
+	case jobErr != nil || cfg.Job.Type == types.TriggerLambda:
 		event, msg := types.JobEventSuccess, fmt.Sprintf("%s trigger completed synchronously", cfg.Job.Type)
 		var opts []store.JobEventOption
-		if err != nil {
+		if jobErr != nil {
 			event, msg = types.JobEventFail, err.Error()
 			opts = append(opts, store.WithFailureCategory(cmp.Or(jobErr.Category, types.FailurePermanent)))
 		}
 		if err := d.Store.WriteJobEvent(ctx, input.PipelineID, input.ScheduleID, input.Date, event, runID, 0, msg, opts...); err != nil {
+			if launching != "" {
+				// The retry finds the launching mark and writes the row without launching.
+				return lambda.OrchestratorOutput{}, fmt.Errorf("write job result %q: %w", msg, err)
+			}
 			// This log is then the only record of the job's result.
 			d.Logger.ErrorContext(ctx, "failed to write job result joblog", "error", err, "event", event, "runId", runID,
 				"jobResult", msg, "pipeline", input.PipelineID, "schedule", input.ScheduleID, "date", input.Date)
 		}
+	case cfg.Job.Type == types.TriggerHTTP:
+		// The job reports its own result: the run stays RUNNING until a
+		// JOB# row for runID appears or the poll window closes.
 	default:
 		if id := ExtractRunID(metadata); id != "" {
 			runID = id
@@ -130,6 +153,19 @@ func handleTrigger(ctx context.Context, d *lambda.Deps, input lambda.Orchestrato
 		JobType:  string(cfg.Job.Type),
 		Metadata: metadata,
 	}, nil
+}
+
+// launchInterrupted ends a run whose earlier attempt marked its launch and
+// did not finish: the job may be running, so it is not launched again. The
+// OUTCOME_UNKNOWN row leads CheckJob to CompleteTrigger, which ends the date
+// FAILED_FINAL without a retry.
+func launchInterrupted(ctx context.Context, d *lambda.Deps, input lambda.OrchestratorInput, jobType types.TriggerType, runID string) (lambda.OrchestratorOutput, error) {
+	msg := fmt.Sprintf("%s trigger: an earlier attempt of run %s did not finish its launch and the job may be running, so it is not launched again", jobType, runID)
+	if err := d.Store.WriteJobEvent(ctx, input.PipelineID, input.ScheduleID, input.Date, types.JobEventFail, runID, 0, msg,
+		store.WithFailureCategory(types.FailureOutcomeUnknown)); err != nil {
+		return lambda.OrchestratorOutput{}, fmt.Errorf("write job result: %w", err)
+	}
+	return lambda.OrchestratorOutput{Mode: "trigger", RunID: runID, JobType: string(jobType), Metadata: map[string]interface{}{}}, nil
 }
 
 // BuildTriggerConfig converts a JobConfig into a TriggerConfig by

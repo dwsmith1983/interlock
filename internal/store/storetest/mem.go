@@ -264,7 +264,9 @@ var (
 
 // updateItem supports "[SET a = :x[, b = :y]] [REMOVE c[, d]]", creating the
 // item when it is absent, as DynamoDB does. A SET target may be one field of
-// an existing map attribute ("m.f"); deeper paths are unsupported.
+// an existing map attribute ("m.f"); deeper paths are unsupported. A failed
+// condition returns the item when ReturnValuesOnConditionCheckFailure is
+// ALL_OLD.
 func (m *Mem) updateItem(_ context.Context, in *dynamodb.UpdateItemInput) (*dynamodb.UpdateItemOutput, error) {
 	match := updateRE.FindStringSubmatch(deref(in.UpdateExpression))
 	if len(match) == 0 || match[0] == "" {
@@ -281,6 +283,10 @@ func (m *Mem) updateItem(_ context.Context, in *dynamodb.UpdateItemInput) (*dyna
 	t := m.table(*in.TableName)
 	item := t[key(in.Key)]
 	if err := condition("UpdateItem", in.ConditionExpression, item, in.ExpressionAttributeNames, in.ExpressionAttributeValues); err != nil {
+		var ccfe *ddbtypes.ConditionalCheckFailedException
+		if errors.As(err, &ccfe) && in.ReturnValuesOnConditionCheckFailure == ddbtypes.ReturnValuesOnConditionCheckFailureAllOld {
+			ccfe.Item = clone(item)
+		}
 		return nil, err
 	}
 	next := clone(in.Key)

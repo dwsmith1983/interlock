@@ -20,7 +20,8 @@ type LambdaAPI interface {
 
 // JobFailedError means the job ran and failed, or with category
 // types.FailureOutcomeUnknown may still be running, as opposed to an error
-// that kept it from starting. Only a synchronous trigger may return it.
+// that kept it from starting. Only a synchronous trigger, or a launch without
+// an idempotency token whose outcome is unknown, may return it.
 type JobFailedError struct {
 	Message string
 	// Category is the joblog row's failure category; empty means

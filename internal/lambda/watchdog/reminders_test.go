@@ -257,7 +257,7 @@ func seedClearCase(ctx context.Context, t *testing.T, s *store.Store, c clearCas
 	}
 	if c.startedAt != "" {
 		at, _ := time.Parse(time.RFC3339, c.startedAt)
-		must(t, s.MarkTriggerStarted(ctx, id, "cron", trDate, at))
+		must(t, s.MarkTriggerStarted(ctx, id, "cron", trDate, at, ""))
 	}
 	if c.verdict != "" {
 		must(t, s.RecordSLAVerdict(ctx, id, "cron", trDate, c.verdict))

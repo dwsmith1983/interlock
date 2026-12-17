@@ -143,7 +143,7 @@ func readsFixture(t *testing.T, s *store.Store, mem *storetest.Mem) {
 	ctx := context.Background()
 	_, err := s.AcquireTriggerLock(ctx, "relative", "stream", "2026-11-30", 2*time.Hour)
 	must(t, err)
-	must(t, s.MarkTriggerStarted(ctx, "relative", "stream", "2026-11-30", time.Date(2026, 11, 30, 7, 5, 0, 0, time.UTC)))
+	must(t, s.MarkTriggerStarted(ctx, "relative", "stream", "2026-11-30", time.Date(2026, 11, 30, 7, 5, 0, 0, time.UTC), ""))
 	must(t, s.OpenProblem(ctx, store.Problem{PipelineID: "daily", Schedule: "cron", Date: "2026-11-30", Type: string(types.EventScheduleMissed)}))
 	must(t, s.OpenProblem(ctx, store.Problem{PipelineID: "relative", Schedule: "stream", Date: "2026-11-30", Type: string(types.EventRelativeSLABreach)}))
 }
