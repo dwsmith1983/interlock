@@ -171,7 +171,8 @@ func problemCleared(ctx context.Context, d *lambda.Deps, cfg *types.PipelineConf
 // clearsOnCompletion are the types a COMPLETED run clears, so a RUNNING
 // trigger row for one is a rerun in progress.
 var clearsOnCompletion = map[string]bool{string(types.EventSensorDeadlineExpired): true, string(types.EventRetryExhausted): true,
-	string(types.EventValidationExhausted): true, string(types.EventSFNTimeout): true, string(types.EventInfraFailure): true}
+	string(types.EventValidationExhausted): true, string(types.EventSFNTimeout): true, string(types.EventInfraFailure): true,
+	string(types.EventJobOutcomeUnknown): true}
 
 // reminderGrace: watchdog passes land a little early or late, and without it a
 // 10m reminder on a 5m schedule slips to 15m every other time.

@@ -160,3 +160,24 @@ func TestStreamJobCancelled(t *testing.T) {
 		})
 	}
 }
+
+// TestStreamJobOutcomeUnknown: a fail row with category OUTCOME_UNKNOWN
+// publishes one JOB_OUTCOME_UNKNOWN, with the detail JOB_FAILED carries, and
+// no JOB_FAILED.
+func TestStreamJobOutcomeUnknown(t *testing.T) {
+	d, mem, _, eb := jobWorld(t, types.PipelineConfig{Pipeline: types.PipelineIdentity{ID: "p"}, Job: types.JobConfig{Type: types.TriggerHTTP, Config: httpJobConfig, MaxRetries: 2},
+		Schedule: types.ScheduleConfig{Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}}})
+	mem.Put("control", map[string]ddbtypes.AttributeValue{
+		"PK": &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK("p")}, "SK": &ddbtypes.AttributeValueMemberS{Value: types.TriggerSK("stream", testDate)},
+	})
+
+	err := handleRecord(context.Background(), d, jobRecord("INSERT", testDate, types.JobEventFail, types.FailureOutcomeUnknown))
+	want := map[string]interface{}{"event": types.JobEventFail, "error": "boom", "runId": "run-a", "category": string(types.FailureOutcomeUnknown)}
+	if err != nil || len(eb.events) != 1 || eb.events[0].Type != string(types.EventJobOutcomeUnknown) || !maps.Equal(eb.events[0].Detail, want) {
+		t.Fatalf("handleRecord = %v, events = %+v; want one JOB_OUTCOME_UNKNOWN with detail %v", err, eb.events, want)
+	}
+	const msg = "job outcome unknown for p, not retried: check whether the job ran, then rerun the date or stop the reminders: boom"
+	if eb.events[0].Message != msg {
+		t.Errorf("message = %q, want %q", eb.events[0].Message, msg)
+	}
+}

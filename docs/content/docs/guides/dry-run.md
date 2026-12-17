@@ -105,7 +105,7 @@ Dry-run pipelines emit these event types to EventBridge:
 | `DRY_RUN_LATE_DATA` | Sensor data arrived after the trigger point was already recorded |
 | `DRY_RUN_DRIFT` | Post-run sensor data changed from its baseline |
 | `DRY_RUN_WOULD_RERUN` / `DRY_RUN_RERUN_REJECTED` | What a `RERUN_REQUEST` for the pipeline would do |
-| `DRY_RUN_WOULD_RETRY` / `DRY_RUN_RETRY_EXHAUSTED` | What CompleteTrigger would decide for a `fail` or `timeout` job row; a row with category `CANCELLED` gives `DRY_RUN_RETRY_EXHAUSTED` with `reason: cancelled` |
+| `DRY_RUN_WOULD_RETRY` / `DRY_RUN_RETRY_EXHAUSTED` | What CompleteTrigger would decide for a `fail` or `timeout` job row; a row with category `CANCELLED` gives `DRY_RUN_RETRY_EXHAUSTED` with `reason: cancelled`, and one with category `OUTCOME_UNKNOWN` gives it with `reason: outcome unknown` |
 
 Create an EventBridge rule to capture these events:
 

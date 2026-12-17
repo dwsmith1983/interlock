@@ -14,6 +14,7 @@ import (
 
 	"github.com/dwsmith1983/interlock/internal/lambda"
 	"github.com/dwsmith1983/interlock/internal/lambda/orchestrator"
+	"github.com/dwsmith1983/interlock/internal/store"
 	"github.com/dwsmith1983/interlock/internal/store/storetest"
 	"github.com/dwsmith1983/interlock/internal/trigger"
 	"github.com/dwsmith1983/interlock/pkg/types"
@@ -125,6 +126,50 @@ func TestHandleTrigger(t *testing.T) {
 			t.Fatalf("retry = %+v, %v, executed %v, rows %v; want a result, no launch, one OUTCOME_UNKNOWN row", out, err, exec.got != nil, jobRows(t, mem))
 		}
 		assertEndsFinal(t, d, rec, out)
+	})
+
+	// The first attempt wrote its OUTCOME_UNKNOWN row and its result was lost;
+	// the retry finds the row, writes no second one and returns the run.
+	t.Run("RetryAfterOutcomeRowWritesNoSecond", func(t *testing.T) {
+		exec := &fakeExecutor{}
+		d, mem, rec := setup(t, glueJob, true, exec)
+		setLaunchMark(t, d, ctExec)
+		if err := d.Store.WriteJobEvent(context.Background(), "p", "s", ctDate, types.JobEventFail, ctExec, 0, "earlier attempt",
+			store.WithFailureCategory(types.FailureOutcomeUnknown)); err != nil {
+			t.Fatalf("WriteJobEvent: %v", err)
+		}
+		fake := d.Store.Client.(*storetest.FakeDynamo)
+		put, writes := fake.PutItemFn, 0
+		fake.PutItemFn = func(ctx context.Context, in *dynamodb.PutItemInput) (*dynamodb.PutItemOutput, error) {
+			if *in.TableName == "joblog" {
+				writes++
+			}
+			return put(ctx, in)
+		}
+		out, err := trig(d)
+		if err != nil || exec.got != nil || writes != 0 || len(jobRows(t, mem)) != 1 ||
+			out.Mode != "trigger" || out.RunID != ctExec || out.JobType != string(types.TriggerGlue) {
+			t.Fatalf("retry = %+v, %v, executed %v, joblog writes %d; want the run's trigger result, no launch and no write",
+				out, err, exec.got != nil, writes)
+		}
+		assertEndsFinal(t, d, rec, out)
+	})
+
+	t.Run("OutcomeRowReadFailureWritesNothing", func(t *testing.T) {
+		exec := &fakeExecutor{}
+		d, mem, _ := setup(t, glueJob, true, exec)
+		setLaunchMark(t, d, ctExec)
+		fake := d.Store.Client.(*storetest.FakeDynamo)
+		query := fake.QueryFn
+		fake.QueryFn = func(ctx context.Context, in *dynamodb.QueryInput) (*dynamodb.QueryOutput, error) {
+			if *in.TableName == "joblog" {
+				return nil, errors.New("joblog unavailable")
+			}
+			return query(ctx, in)
+		}
+		if _, err := trig(d); err == nil || !strings.Contains(err.Error(), "joblog unavailable") || exec.got != nil || len(jobRows(t, mem)) != 0 {
+			t.Errorf("trigger error %v, executed %v, rows %v; want the read error, no launch and no row", err, exec.got != nil, jobRows(t, mem))
+		}
 	})
 
 	t.Run("GlueThrottleStillRetries", func(t *testing.T) {

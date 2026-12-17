@@ -266,7 +266,7 @@ func TestFormatAlertText_ManualRerunRequired(t *testing.T) {
 // and everything else info, and the emoji leads the header.
 func TestAlertEmoji(t *testing.T) {
 	for emoji, detailTypes := range map[string][]string{
-		"\xf0\x9f\x94\xb4": {"SLA_BREACH", "JOB_FAILED", "JOB_CANCELLED", "VALIDATION_EXHAUSTED", "RETRY_EXHAUSTED", "INFRA_FAILURE",
+		"\xf0\x9f\x94\xb4": {"SLA_BREACH", "JOB_FAILED", "JOB_CANCELLED", "JOB_OUTCOME_UNKNOWN", "VALIDATION_EXHAUSTED", "RETRY_EXHAUSTED", "INFRA_FAILURE",
 			"SFN_TIMEOUT", "SCHEDULE_MISSED", "DATA_DRIFT", "CONFIG_INVALID", "SENSOR_INVALID", "SENSOR_DEADLINE_EXPIRED",
 			"RELATIVE_SLA_BREACH", "IRREGULAR_SCHEDULE_MISSED", "POST_RUN_FAILED", "POST_RUN_DRIFT",
 			"BASELINE_CAPTURE_FAILED", "INFRA_ALARM", "MANUAL_RERUN_REQUIRED", "ALERT_REMINDER"},

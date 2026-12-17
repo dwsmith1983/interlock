@@ -12,16 +12,17 @@ import (
 	"github.com/dwsmith1983/interlock/pkg/types"
 )
 
-// maxReportedErrorBytes caps a row's error text in JOB_FAILED and
-// JOB_CANCELLED, so a job cannot push an oversized message into events and
-// Slack.
+// maxReportedErrorBytes caps a row's error text in JOB_FAILED, JOB_CANCELLED
+// and JOB_OUTCOME_UNKNOWN, so a job cannot push an oversized message into
+// events and Slack.
 const maxReportedErrorBytes = 2048
 
 // handleJobLogEvent processes a JOB# stream record: success publishes
-// JOB_COMPLETED, fail and timeout publish JOB_FAILED, or JOB_CANCELLED when
-// the row's category is CANCELLED. Retries are decided by the run's
-// CompleteTrigger, not here. Only a new row (INSERT) with a valid date for a
-// configured pipeline is reported; anything else is logged and dropped.
+// JOB_COMPLETED, fail and timeout publish JOB_FAILED, or JOB_CANCELLED or
+// JOB_OUTCOME_UNKNOWN when the row's category is CANCELLED or OUTCOME_UNKNOWN.
+// Retries are decided by the run's CompleteTrigger, not here. Only a new row
+// (INSERT) with a valid date for a configured pipeline is reported; anything
+// else is logged and dropped.
 func handleJobLogEvent(ctx context.Context, d *lambda.Deps, pk, sk string, record events.DynamoDBEventRecord) error {
 	pipelineID := strings.TrimPrefix(pk, "PIPELINE#")
 	if pipelineID == pk {
@@ -77,11 +78,11 @@ func parseJobSK(sk string) (schedule, date string, err error) {
 }
 
 // handleJobFailure publishes JOB_FAILED for a fail or timeout row, or
-// JOB_CANCELLED when its category is CANCELLED. It starts nothing and writes
-// nothing: the run's CompleteTrigger owns the retry, and a row that arrives
-// after its execution ended is only reported. Dry-run
-// pipelines have no execution, so the stream reports what CompleteTrigger
-// would decide.
+// JOB_CANCELLED or JOB_OUTCOME_UNKNOWN when its category is CANCELLED or
+// OUTCOME_UNKNOWN. It starts nothing and writes nothing: the run's
+// CompleteTrigger owns the retry, and a row that arrives after its execution
+// ended is only reported. Dry-run pipelines have no execution, so the stream
+// reports what CompleteTrigger would decide.
 func handleJobFailure(ctx context.Context, d *lambda.Deps, cfg *types.PipelineConfig, pipelineID, schedule, date, jobEvent string, image map[string]events.DynamoDBAttributeValue) error {
 	str := func(attr string) string {
 		if v, ok := image[attr]; ok && v.DataType() == events.DataTypeString {
@@ -108,8 +109,12 @@ func handleJobFailure(ctx context.Context, d *lambda.Deps, cfg *types.PipelineCo
 		detail["category"] = category
 	}
 	eventType, msg := types.EventJobFailed, fmt.Sprintf("job %s for %s", jobEvent, pipelineID)
-	if types.FailureCategory(str("category")) == types.FailureCancelled {
+	switch types.FailureCategory(str("category")) {
+	case types.FailureCancelled:
 		eventType, msg = types.EventJobCancelled, cancelledMessage(cfg.Job.Type, pipelineID)
+	case types.FailureOutcomeUnknown:
+		eventType = types.EventJobOutcomeUnknown
+		msg = fmt.Sprintf("job outcome unknown for %s, not retried: check whether the job ran, then rerun the date or stop the reminders", pipelineID)
 	}
 	if errMsg != "" {
 		msg += ": " + errMsg

@@ -412,9 +412,9 @@ func handleDryRunRerunRequest(ctx context.Context, d *lambda.Deps, cfg *types.Pi
 }
 
 // handleDryRunJobFailure says what CompleteTrigger would decide for a
-// dry-run pipeline's failure: an excluded date and a cancelled job are never
-// retried, the failed row's own category picks the budget, and with no
-// executions there are no retries so far.
+// dry-run pipeline's failure: an excluded date, a cancelled job and a job
+// whose outcome is unknown are never retried, the failed row's own category
+// picks the budget, and with no executions there are no retries so far.
 func handleDryRunJobFailure(ctx context.Context, d *lambda.Deps, cfg *types.PipelineConfig, pipelineID, schedule, date string, category types.FailureCategory) error {
 	maxRetries := cfg.Job.MaxRetries
 	if category == types.FailurePermanent {
@@ -430,6 +430,9 @@ func handleDryRunJobFailure(ctx context.Context, d *lambda.Deps, cfg *types.Pipe
 	case category == types.FailureCancelled:
 		detail["reason"] = "cancelled"
 		eventType, msg = types.EventDryRunRetryExhausted, fmt.Sprintf("dry-run: retry skipped for %s: job cancelled", pipelineID)
+	case category == types.FailureOutcomeUnknown:
+		detail["reason"] = "outcome unknown"
+		eventType, msg = types.EventDryRunRetryExhausted, fmt.Sprintf("dry-run: retry skipped for %s: job outcome unknown", pipelineID)
 	case maxRetries <= 0: // retries so far (0) >= maxRetries, as CompleteTrigger checks
 		eventType, msg = types.EventDryRunRetryExhausted, fmt.Sprintf("dry-run: retry limit reached (0/0) for %s", pipelineID)
 	}

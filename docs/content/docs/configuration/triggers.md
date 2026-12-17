@@ -247,13 +247,15 @@ be written, the attempt fails before the call.
   with its waits and `trigger_max_attempts`, not the SDK's quick retries.
 - Any other failure (a timeout, a reset connection, a 5xx, Glue's
   `OperationTimeoutException`) may follow a run Glue started. The run gets a
-  `fail` row with category `OUTCOME_UNKNOWN`, its `JOB_FAILED` alert carries the
+  `fail` row with category `OUTCOME_UNKNOWN`, its `JOB_OUTCOME_UNKNOWN` alert carries the
   error, and CompleteTrigger sets `FAILED_FINAL` without a retry.
 - An attempt that finds its own run's mark, because the attempt before it
   stopped during the launch, ends the same way without calling Glue.
 
 After an `OUTCOME_UNKNOWN`, look for the date's run in the job's run history and
-send a [rerun request](../pipelines/#retry-and-rerun-policy) only if none started. The job's
+send a [rerun request](../pipelines/#retry-and-rerun-policy) only if none started. The
+`JOB_OUTCOME_UNKNOWN` problem reminds until a run of the date completes, so after a run that did
+succeed, rerun the date or [stop the reminders](../../guides/stopping-reminders/). The job's
 `MaxConcurrentRuns` is a second guard against overlapping runs.
 
 **Returned metadata**: `glue_job_name`, `glue_job_run_id` -- used by the orchestrator to poll `GetJobRun`.
@@ -439,8 +441,8 @@ The call's outcome is the job's result, written to the joblog under the run ID:
   `RETRY_EXHAUSTED` and the date ends `FAILED_FINAL`; submit a `RERUN_REQUEST` to run it.
 - The function is still running when the orchestrator's wait runs out: the orchestrator writes a `fail`
   row with category `OUTCOME_UNKNOWN`, and CompleteTrigger sets `FAILED_FINAL` without a retry under
-  either budget, since a second call could run the job twice. The row's `JOB_FAILED` alert carries the
-  message; no `RETRY_EXHAUSTED` is published.
+  either budget, since a second call could run the job twice. The row's `JOB_OUTCOME_UNKNOWN` alert carries
+  the message and reminds until a run of the date completes; no `RETRY_EXHAUSTED` is published.
 
 A `lambda` job must finish within the orchestrator's wait: the orchestrator Lambda's remaining time less
 15 seconds, about 100 seconds with the module's 120-second timeout. Longer work belongs in a

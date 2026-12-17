@@ -160,12 +160,25 @@ func handleTrigger(ctx context.Context, d *lambda.Deps, input lambda.Orchestrato
 // OUTCOME_UNKNOWN row leads CheckJob to CompleteTrigger, which ends the date
 // FAILED_FINAL without a retry.
 func launchInterrupted(ctx context.Context, d *lambda.Deps, input lambda.OrchestratorInput, jobType types.TriggerType, runID string) (lambda.OrchestratorOutput, error) {
+	out := lambda.OrchestratorOutput{Mode: "trigger", RunID: runID, JobType: string(jobType), Metadata: map[string]interface{}{}}
+	// An earlier attempt may have written the row and lost its result; a
+	// second row would send a second alert. Any terminal row for runID counts:
+	// for glue and emr the only one a launch that never got a run ID can have
+	// is the OUTCOME_UNKNOWN row this path writes, as polled rows carry the
+	// vendor's run ID.
+	existing, err := d.Store.GetJobResult(ctx, input.PipelineID, input.ScheduleID, input.Date, runID)
+	if err != nil {
+		return lambda.OrchestratorOutput{}, fmt.Errorf("read job result: %w", err)
+	}
+	if existing != nil {
+		return out, nil
+	}
 	msg := fmt.Sprintf("%s trigger: an earlier attempt of run %s did not finish its launch and the job may be running, so it is not launched again", jobType, runID)
 	if err := d.Store.WriteJobEvent(ctx, input.PipelineID, input.ScheduleID, input.Date, types.JobEventFail, runID, 0, msg,
 		store.WithFailureCategory(types.FailureOutcomeUnknown)); err != nil {
 		return lambda.OrchestratorOutput{}, fmt.Errorf("write job result: %w", err)
 	}
-	return lambda.OrchestratorOutput{Mode: "trigger", RunID: runID, JobType: string(jobType), Metadata: map[string]interface{}{}}, nil
+	return out, nil
 }
 
 // BuildTriggerConfig converts a JobConfig into a TriggerConfig by

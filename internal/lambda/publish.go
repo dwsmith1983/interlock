@@ -27,6 +27,7 @@ var repeatingTypes = map[string]bool{
 	string(types.EventRelativeSLABreach):       true,
 	string(types.EventSFNTimeout):              true,
 	string(types.EventInfraFailure):            true,
+	string(types.EventJobOutcomeUnknown):       true,
 }
 
 // IsRepeatingType reports whether eventType opens a problem row.

@@ -164,6 +164,15 @@ code path first and assert the exact values it produces.
   run: the Glue, EMR, EMR Serverless and Databricks mappings to `CANCELLED`,
   an HTTP job writing `category: CANCELLED`, and the dry-run report. Unit
   tests cover these.
+- Part of an unknown job outcome. `TestScenarioOutcomeUnknown` seeds a
+  `FAILED_FINAL` trigger row and writes the run's `fail` row with category
+  `OUTCOME_UNKNOWN`: one `JOB_OUTCOME_UNKNOWN` (Slack and the `critical` SNS
+  topic), no `JOB_FAILED`, its `PROBLEM#` row, one `ALERT_REMINDER` on a
+  watchdog pass 10m30s after the row opened, and the row deleted once the trigger row is
+  `COMPLETED`. Not run: the orchestrator writing that row (the `lambda` wait
+  running out, a Glue or EMR launch with an unknown result, an attempt that
+  finds the row already written) and the dry-run report. Unit tests cover
+  these.
 - Part of `SENSOR_INVALID`. `TestScenarioSensorWithoutDate` writes a passing
   trigger sensor with no `date`: no trigger row, no launch, one
   `SENSOR_INVALID` (Slack and the `critical` SNS topic) and its marker row. A
