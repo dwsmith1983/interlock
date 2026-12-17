@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 
 	"github.com/dwsmith1983/interlock/internal/lambda"
 	"github.com/dwsmith1983/interlock/internal/lambda/sink"
+	"github.com/dwsmith1983/interlock/internal/store"
 	"github.com/dwsmith1983/interlock/internal/store/storetest"
 	"github.com/dwsmith1983/interlock/pkg/types"
 )
@@ -210,4 +212,108 @@ func TestHandleEventSink(t *testing.T) {
 		err := sink.HandleEventSink(context.Background(), d, in)
 		require.EqualError(t, err, "write event to events table (pipeline=test-pipe type=JOB_COMPLETED): dynamodb: provisioned throughput exceeded")
 	})
+}
+
+// problemRows is the store's open problem rows.
+func problemRows(t *testing.T, d *lambda.Deps) []store.Problem {
+	t.Helper()
+	rows, err := d.Store.ListOpenProblems(context.Background())
+	require.NoError(t, err)
+	return rows
+}
+
+// TestSinkOpensProblemRow: an event marked as a problem opens its row, with
+// the event's pipeline, schedule, date and type and a manual rerun's
+// completedAt, and keeps a row already open as it is. An unmarked event, or a
+// marked one of a type that does not repeat, opens none.
+func TestSinkOpensProblemRow(t *testing.T) {
+	ctx := context.Background()
+	marked := func(e types.InterlockEvent) types.InterlockEvent { e.Problem = true; return e }
+	opened := sinkNow.Format(time.RFC3339)
+
+	t.Run("marked event opens its row", func(t *testing.T) {
+		d, _, mem := newSinkDeps(90)
+		d.Store.Now = func() time.Time { return sinkNow }
+		require.NoError(t, sink.HandleEventSink(ctx, d, sinkInput(t, "SLA_BREACH", marked(breach(sinkNow)))))
+
+		assert.Equal(t, []store.Problem{{PipelineID: "silver-cdr-hour", Schedule: "hourly", Date: "2026-03-04T10", Type: "SLA_BREACH",
+			FirstSeen: opened, LastSent: opened, Count: 1}}, problemRows(t, d))
+		assert.Len(t, mem.Items("events"), 1)
+	})
+
+	t.Run("manual rerun row keeps its completedAt", func(t *testing.T) {
+		d, _, _ := newSinkDeps(90)
+		d.Store.Now = func() time.Time { return sinkNow }
+		evt := marked(breach(sinkNow))
+		evt.Detail = map[string]interface{}{"completedAt": "2026-03-04T09:00:00Z"}
+		require.NoError(t, sink.HandleEventSink(ctx, d, sinkInput(t, "MANUAL_RERUN_REQUIRED", evt)))
+
+		assert.Equal(t, []store.Problem{{PipelineID: "silver-cdr-hour", Schedule: "hourly", Date: "2026-03-04T10", Type: "MANUAL_RERUN_REQUIRED",
+			FirstSeen: opened, LastSent: opened, CompletedAt: "2026-03-04T09:00:00Z", Count: 1}}, problemRows(t, d))
+	})
+
+	t.Run("row already open is kept", func(t *testing.T) {
+		d, _, mem := newSinkDeps(90)
+		mem.Put("control", map[string]ddbtypes.AttributeValue{
+			"PK":        &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK("silver-cdr-hour")},
+			"SK":        &ddbtypes.AttributeValueMemberS{Value: types.ProblemSK("2026-03-04T10", "SLA_BREACH")},
+			"schedule":  &ddbtypes.AttributeValueMemberS{Value: "hourly"},
+			"firstSeen": &ddbtypes.AttributeValueMemberS{Value: "2026-03-04T09:00:00Z"},
+			"lastSent":  &ddbtypes.AttributeValueMemberS{Value: "2026-03-04T10:00:00Z"},
+			"count":     &ddbtypes.AttributeValueMemberN{Value: "3"},
+			"live":      &ddbtypes.AttributeValueMemberS{Value: types.LiveProblem},
+		})
+		require.NoError(t, sink.HandleEventSink(ctx, d, sinkInput(t, "SLA_BREACH", marked(breach(sinkNow)))))
+
+		assert.Equal(t, []store.Problem{{PipelineID: "silver-cdr-hour", Schedule: "hourly", Date: "2026-03-04T10", Type: "SLA_BREACH",
+			FirstSeen: "2026-03-04T09:00:00Z", LastSent: "2026-03-04T10:00:00Z", Count: 3}}, problemRows(t, d))
+	})
+
+	withKey := func(pipeline, date string) lambda.EventBridgeInput {
+		e := marked(breach(sinkNow))
+		e.PipelineID, e.Date = pipeline, date
+		return sinkInput(t, "SLA_BREACH", e)
+	}
+	for _, tt := range []struct {
+		name     string
+		in       lambda.EventBridgeInput
+		wantWarn bool
+	}{
+		{name: "unmarked event", in: sinkInput(t, "SLA_BREACH", breach(sinkNow))},
+		{name: "marked type that is no problem", in: sinkInput(t, "JOB_FAILED", marked(breach(sinkNow)))},
+		{name: "no pipeline", in: withKey("", "2026-03-04T10"), wantWarn: true},
+		{name: "no date", in: withKey("silver-cdr-hour", ""), wantWarn: true},
+		{name: "date with a suffix", in: withKey("silver-cdr-hour", "2026-12-01#X"), wantWarn: true},
+		{name: "date that is no date", in: withKey("silver-cdr-hour", "bad"), wantWarn: true},
+	} {
+		t.Run(tt.name+" opens no row", func(t *testing.T) {
+			d, _, mem := newSinkDeps(90)
+			var logs bytes.Buffer
+			d.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+			require.NoError(t, sink.HandleEventSink(ctx, d, tt.in))
+			assert.Empty(t, mem.Items("control"))
+			assert.Len(t, mem.Items("events"), 1)
+			assert.Equal(t, tt.wantWarn, strings.Contains(logs.String(), "level=WARN"), logs.String())
+		})
+	}
+}
+
+// TestSinkProblemRowFailureIsError: a problem row that cannot be written fails
+// the delivery, after the event row is written, so the delivery is retried.
+func TestSinkProblemRowFailureIsError(t *testing.T) {
+	d, fake, mem := newSinkDeps(90)
+	put := fake.PutItemFn
+	fake.PutItemFn = func(ctx context.Context, in *dynamodb.PutItemInput) (*dynamodb.PutItemOutput, error) {
+		if *in.TableName == "control" {
+			return nil, errors.New("dynamodb: provisioned throughput exceeded")
+		}
+		return put(ctx, in)
+	}
+	evt := breach(sinkNow)
+	evt.Problem = true
+
+	err := sink.HandleEventSink(context.Background(), d, sinkInput(t, "SLA_BREACH", evt))
+	require.ErrorContains(t, err, "open problem row (pipeline=silver-cdr-hour type=SLA_BREACH)")
+	require.ErrorContains(t, err, "provisioned throughput exceeded")
+	assert.Len(t, mem.Items("events"), 1)
 }

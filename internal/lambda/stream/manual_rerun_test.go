@@ -217,23 +217,22 @@ func TestManualRerunRequired_AlertsOncePerCompletion(t *testing.T) {
 // automatic late-data request), a date whose latest outcome failed, or with
 // no completedAt, gets no manual-rerun event and no marker. A late sensor for
 // a calendar-excluded run date publishes PIPELINE_EXCLUDED only, with no
-// LATE_DATA_ARRIVAL; a publish that fails writes no marker, so the next arrival alerts (at the
-// sensor, fail 2 fails LATE_DATA_ARRIVAL and MANUAL_RERUN_REQUIRED). A marker
-// that cannot be read alerts as if absent.
+// LATE_DATA_ARRIVAL; a publish that fails writes no marker and fails the
+// record, so its redelivery alerts. A marker that cannot be read alerts as if
+// absent.
 func TestManualRerunRequired_Skips(t *testing.T) {
 	for _, tt := range []struct {
 		name, outcome  string
 		request        bool // an automatic late-data request, not a sensor write
 		noCompletedAt  bool
 		excluded       bool // the execution date is calendar-excluded
-		fail           int
+		fail           int  // failed publishes, each failing the first arrival
 		failMarkerRead bool
 		wantFirst      []string // events of the first arrival; a marker exactly when it has REQUIRED
 		wantSecond     []string // events of the second arrival
 	}{
 		{name: "not success", outcome: types.JobEventFail},
 		{name: "no completion time", outcome: types.JobEventSuccess, noCompletedAt: true},
-		{name: "publish fails", outcome: types.JobEventSuccess, fail: 2, wantSecond: []string{evLate, evManual}},
 		{name: "excluded date", outcome: types.JobEventSuccess, excluded: true, wantFirst: []string{evExcluded}, wantSecond: []string{evExcluded}},
 		{name: "request, not success", request: true, outcome: types.JobEventFail},
 		{name: "request, no completion time", request: true, outcome: types.JobEventSuccess, noCompletedAt: true},
@@ -265,7 +264,9 @@ func TestManualRerunRequired_Skips(t *testing.T) {
 				record = rerunRequestRecord("late-data", "2026-03-11T12:30:00Z")
 			}
 			eb.fail = tt.fail
-			handleRecords(t, d, record)
+			if err := handleRecord(context.Background(), d, record); (err != nil) != (tt.fail > 0) {
+				t.Fatalf("first arrival = %v, want an error: %v", err, tt.fail > 0)
+			}
 			if got, marker := publishedTypes(eb), markerCompletedAt(mem, "late-data"); !slices.Equal(got, tt.wantFirst) || (marker != "") != slices.Contains(tt.wantFirst, evManual) {
 				t.Fatalf("first arrival: events %v, marker %q; want %v", got, marker, tt.wantFirst)
 			}

@@ -44,14 +44,14 @@ type manualRerunInput struct {
 // later time is only logged, and the open problem row's reminders repeat the
 // alert. A date whose latest job outcome is not a success, tr without a
 // completion time, or a calendar-excluded date (a manual rerun of it is
-// refused) gets nothing, and false is returned; otherwise true, even when the
-// publish failed. The marker manual-rerun-alert-<reason>#<date> keeps the
-// completion alerted for and is written only after a publish succeeds.
-// Failures are logged.
+// refused) gets nothing, and false is returned; otherwise true. A failed
+// publish is returned so the record is retried. The marker
+// manual-rerun-alert-<reason>#<date> keeps the completion alerted for and is
+// written only after a publish succeeds. Other failures are logged.
 func recordManualRerunRequired(ctx context.Context, d *lambda.Deps, cfg *types.PipelineConfig, pipelineID, schedule, date string,
-	tr *types.ControlRecord, job *types.JobLogRecord, in manualRerunInput) bool {
+	tr *types.ControlRecord, job *types.JobLogRecord, in manualRerunInput) (bool, error) {
 	if lambda.AutoRerunEnd(cfg, tr).IsZero() || job == nil || job.Event != types.JobEventSuccess || lambda.IsExcludedDate(cfg, date) {
-		return false
+		return false, nil
 	}
 	markerKey := "manual-rerun-alert-" + in.reason + "#" + date
 	marker, err := d.Store.GetSensorData(ctx, pipelineID, markerKey)
@@ -63,7 +63,7 @@ func recordManualRerunRequired(ctx context.Context, d *lambda.Deps, cfg *types.P
 		d.Logger.InfoContext(ctx, "manual rerun already required for this completion",
 			"pipelineId", pipelineID, "schedule", schedule, "date", date, "reason", in.reason,
 			"source", in.source, "blockedBy", in.blockedBy)
-		return true
+		return true, nil
 	}
 	cause := fmt.Sprintf(" after automatic reruns ended (%s)", in.blockedBy)
 	if in.blockedBy == blockedByDriftBudget {
@@ -72,14 +72,13 @@ func recordManualRerunRequired(ctx context.Context, d *lambda.Deps, cfg *types.P
 	msg := fmt.Sprintf("manual rerun required for %s: %s%s", pipelineID, in.reason, cause)
 	if err := lambda.PublishEvent(ctx, d, string(types.EventManualRerunRequired), pipelineID, schedule, date, msg,
 		manualRerunDetail(d, cfg, pipelineID, schedule, date, tr, job, in)); err != nil {
-		d.Logger.WarnContext(ctx, "failed to publish event", "type", types.EventManualRerunRequired, "error", err)
-		return true
+		return true, fmt.Errorf("publish %s for %q/%s: %w", types.EventManualRerunRequired, pipelineID, date, err)
 	}
 	if err := d.Store.WriteSensor(ctx, pipelineID, markerKey, map[string]interface{}{
 		"completedAt": tr.CompletedAt, "alertedAt": in.now.UTC().Format(time.RFC3339)}); err != nil {
 		d.Logger.WarnContext(ctx, "failed to write manual rerun alert marker", "pipelineId", pipelineID, "date", date, "error", err)
 	}
-	return true
+	return true, nil
 }
 
 // manualRerunDetail is the detail of a manual-rerun event: why and how the
@@ -133,8 +132,8 @@ func manualRerunDetail(d *lambda.Deps, cfg *types.PipelineConfig, pipelineID, sc
 // request (in, with its reason and blockedBy set) that was skipped because
 // automatic reruns ended or the drift rerun budget is spent, reading the
 // date's latest job outcome for it. It reports whether the date asks for a
-// manual rerun (recordManualRerunRequired). A failed read is returned
-// so the stream retries the request.
+// manual rerun (recordManualRerunRequired). A failed read or publish is
+// returned so the stream retries the request.
 func requireManualRerunOnRequest(ctx context.Context, d *lambda.Deps, cfg *types.PipelineConfig, pipelineID, schedule, date string,
 	tr *types.ControlRecord, in manualRerunInput, record events.DynamoDBEventRecord) (bool, error) {
 	job, err := d.Store.GetLatestJobOutcome(ctx, pipelineID, schedule, date)
@@ -145,13 +144,13 @@ func requireManualRerunOnRequest(ctx context.Context, d *lambda.Deps, cfg *types
 	if r, ok := record.Change.NewImage["requestedAt"]; ok && r.DataType() == events.DataTypeString {
 		in.requestedAt = r.String()
 	}
-	return recordManualRerunRequired(ctx, d, cfg, pipelineID, schedule, date, tr, job, in), nil
+	return recordManualRerunRequired(ctx, d, cfg, pipelineID, schedule, date, tr, job, in)
 }
 
 // requireManualRerunOnDrift records a manual rerun for a drifted post-run
 // write (write, with its drift, baseline and blockedBy set), reading the
-// date's latest job outcome for it. A failed read is returned so the stream
-// retries the record.
+// date's latest job outcome for it. A failed read or publish is returned so
+// the stream retries the record.
 func requireManualRerunOnDrift(ctx context.Context, d *lambda.Deps, cfg *types.PipelineConfig, pipelineID, schedule, date string,
 	tr *types.ControlRecord, write manualRerunInput) error {
 	job, err := d.Store.GetLatestJobOutcome(ctx, pipelineID, schedule, date)
@@ -159,8 +158,8 @@ func requireManualRerunOnDrift(ctx context.Context, d *lambda.Deps, cfg *types.P
 		return fmt.Errorf("get latest job outcome for %q/%s/%s: %w", pipelineID, schedule, date, err)
 	}
 	write.reason, write.source = "data-drift", "sensor"
-	recordManualRerunRequired(ctx, d, cfg, pipelineID, schedule, date, tr, job, write)
-	return nil
+	_, err = recordManualRerunRequired(ctx, d, cfg, pipelineID, schedule, date, tr, job, write)
+	return err
 }
 
 // jobIdentifiers names the job a pipeline launches with an allowlist of its

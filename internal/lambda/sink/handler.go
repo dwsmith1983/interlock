@@ -26,7 +26,10 @@ const contentHashBytes = 8
 // event, so events that differ in content get their own rows, and two equal in
 // every field, the time to the nanosecond included, are one row. An event
 // without a timestamp is keyed on the time of the write instead, so delivering
-// it again can add a row.
+// it again can add a row. An event marked Problem, of a type that opens a
+// problem row and with a pipeline and a valid run date, then opens that row
+// unless it is open already; a failed write is returned so the delivery is
+// retried.
 func HandleEventSink(ctx context.Context, d *lambda.Deps, input lambda.EventBridgeInput) error {
 	var detail types.InterlockEvent
 	if err := json.Unmarshal(input.Detail, &detail); err != nil {
@@ -86,5 +89,16 @@ func HandleEventSink(ctx context.Context, d *lambda.Deps, input lambda.EventBrid
 	}
 
 	d.Logger.InfoContext(ctx, "event written", "pipeline", detail.PipelineID, "eventType", input.DetailType, "sk", sk)
+
+	if detail.Problem && lambda.IsRepeatingType(input.DetailType) {
+		if detail.PipelineID == "" || !lambda.IsValidExecutionDate(detail.Date) {
+			d.Logger.WarnContext(ctx, "problem row not opened: event has no pipeline or no valid run date",
+				"pipeline", detail.PipelineID, "date", detail.Date, "eventType", input.DetailType)
+			return nil
+		}
+		if err := d.Store.OpenProblem(ctx, lambda.ProblemOf(input.DetailType, detail)); err != nil {
+			return fmt.Errorf("open problem row (pipeline=%s type=%s): %w", detail.PipelineID, input.DetailType, err)
+		}
+	}
 	return nil
 }

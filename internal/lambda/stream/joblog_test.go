@@ -25,14 +25,15 @@ type publishedEvent struct {
 
 // recordingEventBridge is a lambda.EventBridgeAPI double that keeps each
 // event's detail-type and detail. While fail > 0, PutEvents fails and counts
-// it down.
+// it down; with failType set, only for events of that type.
 type recordingEventBridge struct {
-	events []publishedEvent
-	fail   int
+	events   []publishedEvent
+	fail     int
+	failType string
 }
 
 func (r *recordingEventBridge) PutEvents(_ context.Context, in *eventbridge.PutEventsInput, _ ...func(*eventbridge.Options)) (*eventbridge.PutEventsOutput, error) {
-	if r.fail > 0 {
+	if r.fail > 0 && (r.failType == "" || r.failType == *in.Entries[0].DetailType) {
 		r.fail--
 		return nil, errors.New("put events failed")
 	}

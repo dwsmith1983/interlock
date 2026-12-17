@@ -1,5 +1,6 @@
 // event-sink Lambda receives EventBridge events from the interlock custom bus
-// and writes them to the centralized DynamoDB events table for observability.
+// and writes them to the centralized DynamoDB events table for observability,
+// opening the problem row of an event marked as a problem.
 package main
 
 import (
@@ -40,8 +41,9 @@ func main() {
 
 	ddbClient := dynamodb.NewFromConfig(cfg)
 	s := &store.Store{
-		Client:      ddbClient,
-		EventsTable: os.Getenv("EVENTS_TABLE"),
+		Client:       ddbClient,
+		ControlTable: os.Getenv("CONTROL_TABLE"),
+		EventsTable:  os.Getenv("EVENTS_TABLE"),
 	}
 
 	deps := &ilambda.Deps{

@@ -79,6 +79,7 @@ resource "aws_cloudwatch_log_group" "lambda" {
 
 # -----------------------------------------------------------------------------
 # event-sink — writes all EventBridge events to the centralized events table
+# and opens the problem rows of events marked as problems
 # -----------------------------------------------------------------------------
 
 resource "aws_lambda_function" "event_sink" {
@@ -95,6 +96,7 @@ resource "aws_lambda_function" "event_sink" {
 
   environment {
     variables = {
+      CONTROL_TABLE   = aws_dynamodb_table.control.name
       EVENTS_TABLE    = aws_dynamodb_table.events.name
       EVENTS_TTL_DAYS = var.events_table_ttl_days
     }
@@ -398,7 +400,8 @@ resource "aws_iam_role_policy" "eventbridge_put" {
 }
 
 # -----------------------------------------------------------------------------
-# DynamoDB write — event-sink (events table only)
+# DynamoDB write: event-sink (events table, and the problem rows in the
+# control table)
 # -----------------------------------------------------------------------------
 
 resource "aws_iam_role_policy" "event_sink_dynamodb" {
@@ -406,11 +409,19 @@ resource "aws_iam_role_policy" "event_sink_dynamodb" {
   role = aws_iam_role.lambda["event-sink"].id
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [{
-      Effect   = "Allow"
-      Action   = ["dynamodb:PutItem"]
-      Resource = [aws_dynamodb_table.events.arn]
-    }]
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = ["dynamodb:PutItem"]
+        Resource = [aws_dynamodb_table.events.arn]
+      },
+      {
+        Sid      = "PutProblemRows"
+        Effect   = "Allow"
+        Action   = ["dynamodb:PutItem"]
+        Resource = [aws_dynamodb_table.control.arn]
+      },
+    ]
   })
 }
 

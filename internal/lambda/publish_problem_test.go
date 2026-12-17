@@ -3,6 +3,7 @@ package lambda
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"reflect"
@@ -22,7 +23,8 @@ import (
 // whose level reminds opens its problem row before the publish. Other types,
 // a level whose reminder is none, a missing pipeline or date and a deps
 // without a mapping open none. A failed row write still publishes, and a
-// failed publish leaves the row.
+// failed publish leaves the row. The event carries problem=true exactly when
+// the row write was tried, so the event-sink can open a row this one missed.
 func TestPublishEvent_OpensProblem(t *testing.T) {
 	const mapping = `{"pipelines":{"orders-daily":{"criticality":"critical"},"orders-weekly":{"criticality":"non-critical"}},` +
 		`"levels":{"critical":{"reminder":"10m"},"non-critical":{"reminder":"none"}}}`
@@ -86,6 +88,10 @@ func TestPublishEvent_OpensProblem(t *testing.T) {
 			}
 			if got, err := s.ListOpenProblems(context.Background()); err != nil || !reflect.DeepEqual(got, want) || rowAtPublish != tt.wantRow {
 				t.Errorf("rows = %+v, %v (written before publish = %v), want %+v", got, err, rowAtPublish, want)
+			}
+			var evt types.InterlockEvent
+			if err := json.Unmarshal([]byte(*eb.last.Entries[0].Detail), &evt); err != nil || evt.Problem != (tt.wantRow || tt.putFails) {
+				t.Errorf("problem = %v (%v), want %v", evt.Problem, err, tt.wantRow || tt.putFails)
 			}
 			if tt.putFails && (!strings.Contains(logs.String(), "level=WARN") || !strings.Contains(logs.String(), "put throttled")) {
 				t.Errorf("log = %q, want a warning naming the write error", logs.String())
