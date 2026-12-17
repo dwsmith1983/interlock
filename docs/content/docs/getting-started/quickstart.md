@@ -261,9 +261,10 @@ Rough timings: the first `JOB_TRIGGERED` and `VALIDATION_PASSED` come within sec
 | `RETRY_EXHAUSTED` | The job could not be started (for example without its `enable_*_trigger` permission), or it failed and its retries are spent. A launch is tried 4 times with waits of 30, 60 and 120 seconds (the default `trigger_max_attempts = 3`), so this comes about 3.5 minutes after the first attempt |
 | `JOB_FAILED` | The job started and failed. Interlock retries it up to `job.maxRetries` times (2 here), waiting 1 minute before the first retry and 2 before the second; when they are spent, `RETRY_EXHAUSTED` follows |
 | `JOB_CANCELLED` | The Glue run was stopped (`STOPPED`). The date is closed (`FAILED_FINAL`) with no retry and no `RETRY_EXHAUSTED` |
+| `JOB_OUTCOME_UNKNOWN` | Glue's answer to the launch was lost (a timeout or a 5xx), so a run may have started. The date is closed (`FAILED_FINAL`) with no retry, and the alert repeats until a run of the date completes. Check the job's run history |
 | `CONFIG_INVALID` | The pipeline config was rejected; its message says why |
 
-After `RETRY_EXHAUSTED` or `JOB_CANCELLED` the date is closed (`FAILED_FINAL`). Writing the sensor again for the same date starts nothing, because the date already has its trigger row. To run it again, fix the cause and write a `RERUN_REQUEST` row for the date (see [Retry and Rerun Policy](../../configuration/pipelines/#retry-and-rerun-policy) and the request format in [Writing Sensor Data and Rerun Requests](../../guides/shared-deployment/#writing-sensor-data-and-rerun-requests)), or try the next run date.
+After `RETRY_EXHAUSTED`, `JOB_CANCELLED` or `JOB_OUTCOME_UNKNOWN` the date is closed (`FAILED_FINAL`). Writing the sensor again for the same date starts nothing, because the date already has its trigger row. To run it again, fix the cause and write a `RERUN_REQUEST` row for the date (see [Retry and Rerun Policy](../../configuration/pipelines/#retry-and-rerun-policy) and the request format in [Writing Sensor Data and Rerun Requests](../../guides/shared-deployment/#writing-sensor-data-and-rerun-requests)), or try the next run date.
 
 Push the sensors from step 3 again first: that refreshes `updatedAt`, which the `age_lt` 2h rule checks when the rerun evaluates, and starts nothing on its own. Then write the request:
 

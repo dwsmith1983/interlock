@@ -145,6 +145,8 @@ func TestSendReminders_Cases(t *testing.T) {
 		{remindCase{name: "rejected config", level: "critical", rejected: true}, "08:10:00", "CRITICAL p " + fmt.Sprintf(missed, "10m")},
 		{remindCase{name: "retries exhausted, rerun running", level: "critical", eventType: "RETRY_EXHAUSTED", running: true}, "08:10:00",
 			"CRITICAL p RETRY_EXHAUSTED 2026-11-30 (open 10m, reminder 1, rerun in progress) key=p#2026-11-30#RETRY_EXHAUSTED"},
+		{remindCase{name: "outcome unknown, rerun running", level: "critical", eventType: "JOB_OUTCOME_UNKNOWN", running: true}, "08:10:00",
+			"CRITICAL p JOB_OUTCOME_UNKNOWN 2026-11-30 (open 10m, reminder 1, rerun in progress) key=p#2026-11-30#JOB_OUTCOME_UNKNOWN"},
 		{remindCase{name: "sla breach, run running", level: "critical", eventType: "SLA_BREACH", running: true}, "08:10:00",
 			"CRITICAL p SLA_BREACH 2026-11-30 (open 10m, reminder 1) key=p#2026-11-30#SLA_BREACH"},
 		{remindCase{name: "publish fails", level: "critical", failPublish: true}, "08:10:00", ""},

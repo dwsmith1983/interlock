@@ -132,6 +132,7 @@ resource "aws_cloudwatch_event_rule" "alert_events" {
       "SLA_MET",
       "JOB_FAILED",
       "JOB_CANCELLED",
+      "JOB_OUTCOME_UNKNOWN",
       "VALIDATION_EXHAUSTED",
       "RETRY_EXHAUSTED",
       "INFRA_FAILURE",
@@ -186,6 +187,7 @@ locals {
   sns_problem_types = [
     "JOB_FAILED",
     "JOB_CANCELLED",
+    "JOB_OUTCOME_UNKNOWN",
     "INFRA_FAILURE",
     "SFN_TIMEOUT",
     "POST_RUN_FAILED",

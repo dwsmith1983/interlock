@@ -225,7 +225,7 @@ The publisher opens a `PROBLEM#<date>#<type>` row for ten event types (see [Cont
 |---|---|
 | `SCHEDULE_MISSED` | the trigger row exists and the job started (`startedAt` set) or the row is no longer `RUNNING` |
 | `IRREGULAR_SCHEDULE_MISSED` | the date is no longer in `schedule.include.dates`, or one of the date's trigger rows, hourly rows (`<date>T<hh>`) included, passes the `SCHEDULE_MISSED` test |
-| `SENSOR_DEADLINE_EXPIRED`, `RETRY_EXHAUSTED`, `VALIDATION_EXHAUSTED`, `SFN_TIMEOUT`, `INFRA_FAILURE` | the trigger row is `COMPLETED` (a rerun of the date succeeded) |
+| `SENSOR_DEADLINE_EXPIRED`, `RETRY_EXHAUSTED`, `VALIDATION_EXHAUSTED`, `SFN_TIMEOUT`, `INFRA_FAILURE`, `JOB_OUTCOME_UNKNOWN` | the trigger row is `COMPLETED` (a rerun of the date succeeded) |
 | `SLA_BREACH`, `RELATIVE_SLA_BREACH` | the run finished: the trigger row is `COMPLETED` or `FAILED_FINAL`, or, with no trigger row, the date's job log has a final result |
 | `MANUAL_RERUN_REQUIRED` | the trigger row is not the `COMPLETED` row the event was raised for: another status (a rerun that is `RUNNING`), another `completedAt`, or no row |
 

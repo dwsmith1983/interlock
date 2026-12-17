@@ -40,7 +40,7 @@ run "level_rules_send_problems_to_their_topics" {
   # Without the type filter JOB_COMPLETED and the other routine events page.
   assert {
     condition = jsondecode(aws_cloudwatch_event_rule.sns_level["critical"].event_pattern)["detail-type"] == [
-      "JOB_FAILED", "JOB_CANCELLED", "INFRA_FAILURE", "SFN_TIMEOUT", "POST_RUN_FAILED", "RETRY_EXHAUSTED",
+      "JOB_FAILED", "JOB_CANCELLED", "JOB_OUTCOME_UNKNOWN", "INFRA_FAILURE", "SFN_TIMEOUT", "POST_RUN_FAILED", "RETRY_EXHAUSTED",
       "VALIDATION_EXHAUSTED", "SCHEDULE_MISSED", "IRREGULAR_SCHEDULE_MISSED", "SENSOR_DEADLINE_EXPIRED",
       "SLA_BREACH", "RELATIVE_SLA_BREACH", "MANUAL_RERUN_REQUIRED", "CONFIG_INVALID", "SENSOR_INVALID", "WATCHDOG_DEGRADED",
       "ALERT_REMINDER", "REMINDERS_STOPPED",

@@ -68,6 +68,7 @@ func handleRunFailure(ctx context.Context, d *lambda.Deps, input lambda.Orchestr
 	case types.FailurePermanent:
 		maxRetries = types.IntOrDefault(cfg.Job.MaxCodeRetries, 1)
 	case types.FailureOutcomeUnknown:
+		// JOB_OUTCOME_UNKNOWN comes from the row through the stream-router.
 		d.Logger.WarnContext(ctx, "job outcome unknown, not retrying", "pipeline", pipelineID, "runId", input.RunID)
 		return failFinal(ctx, d, input, "", "", nil)
 	case types.FailureCancelled:
