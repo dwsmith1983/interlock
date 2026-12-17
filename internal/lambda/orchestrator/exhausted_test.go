@@ -22,45 +22,47 @@ import (
 	"github.com/dwsmith1983/interlock/pkg/types"
 )
 
-// TestJobPollExhausted_TimeoutRowCarriesRunID: the closed poll window is a
-// timeout of this run, which CompleteTrigger may retry; the stream-router
-// publishes JOB_FAILED from the row, so this handler publishes nothing.
-func TestJobPollExhausted_TimeoutRowCarriesRunID(t *testing.T) {
+// TestJobRunningLongPublishesOnceAndWritesNoRow: a job still running when its
+// poll window passes gets one JOB_RUNNING_LONG and no job row, so nothing
+// reads the run as finished and the job's own result still decides it.
+func TestJobRunningLongPublishesOnceAndWritesNoRow(t *testing.T) {
 	d, mem, rec := memDeps(t, failCfg(1))
 	out, err := orchestrator.HandleOrchestrator(context.Background(), d, lambda.OrchestratorInput{
-		Mode: "job-poll-exhausted", PipelineID: "p", ScheduleID: "s", Date: ctDate, RunID: "run-1",
+		Mode: "job-running-long", PipelineID: "p", ScheduleID: "s", Date: ctDate, RunID: "run-1", PollWindowSeconds: 3600,
 	})
 	if err != nil {
-		t.Fatalf("job-poll-exhausted: %v", err)
+		t.Fatalf("job-running-long: %v", err)
 	}
-	if out.Mode != "job-poll-exhausted" || out.Status != "exhausted" {
-		t.Errorf("output = %+v, want mode job-poll-exhausted and status exhausted", out)
+	if out.Mode != "job-running-long" {
+		t.Errorf("output = %+v, want mode job-running-long", out)
 	}
-	rows := mem.Items("joblog")
-	if len(rows) != 1 {
-		t.Fatalf("job log rows = %v, want one", rows)
+	if rows := mem.Items("joblog"); len(rows) != 0 {
+		t.Errorf("job log rows = %v, want none", rows)
 	}
-	if got := [3]string{strAttr(t, rows[0], "event"), strAttr(t, rows[0], "runId"), strAttr(t, rows[0], "error")}; got != [3]string{types.JobEventTimeout, "run-1", "job poll window exhausted"} {
-		t.Errorf("row event/runId/error = %q", got)
+	want := published{Type: string(types.EventJobRunningLong),
+		Message: "job for p still running after its 3600s poll window; Interlock keeps polling and takes its result",
+		Detail:  map[string]interface{}{"runId": "run-1", "pollWindowSeconds": float64(3600)}}
+	if len(rec.events) != 1 || !reflect.DeepEqual(rec.events[0], want) {
+		t.Errorf("events = %+v, want one %+v", rec.events, want)
 	}
-	if len(rec.events) != 0 {
-		t.Errorf("events = %+v, want none", rec.events)
+	if len(rec.started) != 0 {
+		t.Errorf("executions started = %v, want none", rec.started)
 	}
 }
 
-// TestJobPollExhausted_WriteErrorIsLambdaError: without the timeout row the
-// stream-router cannot alert, so the failed write fails the state.
-func TestJobPollExhausted_WriteErrorIsLambdaError(t *testing.T) {
-	d, _, rec := memDeps(t, failCfg(1))
-	failTablePut(d, "joblog", errors.New("dynamodb: throttled"))
+// TestJobRunningLongPublishFailureIsError: the alert is the only output, so a
+// failed publish fails the state for the Task to retry.
+func TestJobRunningLongPublishFailureIsError(t *testing.T) {
+	d, mem, rec := memDeps(t, failCfg(1))
+	rec.putErr = errors.New("eventbridge: throttled")
 	_, err := orchestrator.HandleOrchestrator(context.Background(), d, lambda.OrchestratorInput{
-		Mode: "job-poll-exhausted", PipelineID: "p", ScheduleID: "s", Date: ctDate, RunID: "jr_xyz",
+		Mode: "job-running-long", PipelineID: "p", ScheduleID: "s", Date: ctDate, RunID: "run-1", PollWindowSeconds: 60,
 	})
-	if err == nil || !strings.Contains(err.Error(), "write job poll timeout joblog") {
-		t.Errorf("err = %v, want the joblog write error", err)
+	if err == nil || !strings.Contains(err.Error(), "publish JOB_RUNNING_LONG") {
+		t.Errorf("err = %v, want the publish error", err)
 	}
-	if len(rec.events) != 0 {
-		t.Errorf("events = %+v, want none", rec.events)
+	if rows := mem.Items("joblog"); len(rows) != 0 {
+		t.Errorf("job log rows = %v, want none", rows)
 	}
 }
 

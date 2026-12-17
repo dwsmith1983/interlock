@@ -237,9 +237,9 @@ The date is left `RUNNING` when the status restore fails, when the stream-router
 
 | Field | Type | Default | Range | Description |
 |---|---|---|---|---|
-| `jobPollWindowSeconds` | int* | `3600` (1h) | 60--86400 | Maximum time to poll for job completion before timing out. It plus `schedule.evaluation.window` plus the longest [retry delay](#retry-budgets) the pipeline can reach (by the larger of `maxRetries` and `maxCodeRetries`, default 1: 1, 2, 4 or 8 minutes for 1 to 4 retries, 15 minutes from 5 up, nothing when both are 0) may not exceed `sfn_timeout_seconds` (default 14400) |
+| `jobPollWindowSeconds` | int* | `3600` (1h) | 60--86400 | How long a run polls its job before `JOB_RUNNING_LONG` warns that the job runs long. It plus `schedule.evaluation.window` plus the longest [retry delay](#retry-budgets) the pipeline can reach (by the larger of `maxRetries` and `maxCodeRetries`, default 1: 1, 2, 4 or 8 minutes for 1 to 4 retries, 15 minutes from 5 up, nothing when both are 0) may not exceed `sfn_timeout_seconds` (default 14400) |
 
-When the poll window elapses without a terminal job status, the orchestrator writes a `timeout` row for the run to the joblog (published as `JOB_FAILED` with error "job poll window exhausted") and handles it like any other timeout: it retries while `maxRetries` lasts, then sets the trigger to `FAILED_FINAL` and publishes `RETRY_EXHAUSTED`. This prevents unbounded polling when external jobs hang.
+When the poll window passes without a terminal job status, the orchestrator publishes `JOB_RUNNING_LONG` once (Slack only) and keeps polling the same run, the wait between polls doubling up to 900 seconds. It never relaunches the job and never writes a result for it: the job's own result (`success`, `fail`, or a `timeout` it reports itself) goes to CompleteTrigger as any result does, and a late failure is retried under `maxRetries` or `maxCodeRetries`. The hard stop is the execution timeout (`sfn_timeout_seconds`, 4h by default), at which the watchdog publishes `SFN_TIMEOUT` and ends the date.
 
 ### Configuration Validation
 

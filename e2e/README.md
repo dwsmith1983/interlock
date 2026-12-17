@@ -149,9 +149,6 @@ code path first and assert the exact values it produces.
   - the full wait before a retry (60 s): `RETRY_DELAY_MAX_SECONDS` cuts it to
     5 s;
   - a `PERMANENT` failure that is retried under `maxCodeRetries`;
-  - a retry after the job poll window closes (the `timeout` row): the window
-    is at least 60 s and the e2e job check interval is 5 s, so one exhausted
-    attempt and its retry take over two minutes;
   - a late `fail` row, written after its execution ended (reported as
     `JOB_FAILED`, starts nothing).
 
@@ -164,6 +161,16 @@ code path first and assert the exact values it produces.
   run: the Glue, EMR, EMR Serverless and Databricks mappings to `CANCELLED`,
   an HTTP job writing `category: CANCELLED`, and the dry-run report. Unit
   tests cover these.
+- Part of a job that runs past its poll window. `TestScenarioJobRunsPastPollWindow`
+  runs a `step-function` job that waits 120 s, with `jobPollWindowSeconds: 60`
+  and `maxRetries: 1`: one `JOB_RUNNING_LONG` (Slack only) while the job still
+  runs, then its success, with `JOB_COMPLETED`, the trigger row `COMPLETED`,
+  one job execution, no `JOB_FAILED` and no `-r1` execution. Not run: a late
+  failure, a status call failing past the window, the interval reaching the
+  900 s cap and a failed `JOB_RUNNING_LONG` publish, which unit tests cover,
+  and the execution timeout as the hard stop. The watchdog tests and
+  `TestScenarioStaleTrigger` cover that stop: the watchdog closes the stale
+  `RUNNING` row with `SFN_TIMEOUT`.
 - Part of an unknown job outcome. `TestScenarioOutcomeUnknown` seeds a
   `FAILED_FINAL` trigger row and writes the run's `fail` row with category
   `OUTCOME_UNKNOWN`: one `JOB_OUTCOME_UNKNOWN` (Slack and the `critical` SNS

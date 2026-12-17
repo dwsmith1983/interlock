@@ -77,7 +77,7 @@ Append-only log of job execution events. Each record represents a lifecycle even
 |---|---|---|---|
 | Job event | `PIPELINE#{id}` | `JOB#{schedule}#{date}#{timestamp}` | One row per event, its kind in `event`; `runId` names the run it belongs to |
 
-`timestamp` is the write time in epoch milliseconds. The `event` values are `success`, `fail` and `timeout` (written by the job, by CheckJob after polling, or by the orchestrator for a `lambda` job and a closed job poll window), `infra-trigger-failure` and `infra-trigger-exhausted` (a job that could not be started, and the end of those retries), `validation-exhausted` and `evaluation-released` (the evaluation window closed), and `rerun-accepted`. Rows written by Interlock carry a `ttl` 30 days after they are written.
+`timestamp` is the write time in epoch milliseconds. The `event` values are `success`, `fail` and `timeout` (written by the job, by CheckJob after polling, or by the orchestrator for a `lambda` job), `infra-trigger-failure` and `infra-trigger-exhausted` (a job that could not be started, and the end of those retries), `validation-exhausted` and `evaluation-released` (the evaluation window closed), and `rerun-accepted`. Rows written by Interlock carry a `ttl` 30 days after they are written.
 
 DynamoDB Streams are enabled. The stream-router publishes `JOB_COMPLETED`, `JOB_FAILED`, `JOB_CANCELLED` and `JOB_OUTCOME_UNKNOWN` from `JOB#` records; retries are started by the run's CompleteTrigger.
 
@@ -137,7 +137,7 @@ Multi-mode dispatcher invoked by Step Functions. Each invocation specifies a `mo
 | `validation-exhausted` | When the evaluation window closes: before the cutoff, release a first run (`evaluation-released` row, trigger row deleted, `EVALUATION_RELEASED`, status `released`); for a rerun, publish `VALIDATION_EXHAUSTED` and set `FAILED_FINAL` (`exhausted`); at or after the cutoff, publish `SENSOR_DEADLINE_EXPIRED` and set `FAILED_FINAL` (`cutoff`) |
 | `trigger-exhausted` | After the Trigger state's retries run out: write an `infra-trigger-exhausted` joblog row, publish `RETRY_EXHAUSTED` and set the trigger row `FAILED_FINAL` (status `exhausted`). A row already `COMPLETED` or `FAILED_FINAL` is left alone |
 | `infra-failure` | After a failed `evaluate`, `validation-exhausted` or `check-job` step: publish `INFRA_FAILURE` and set a `RUNNING` trigger row `FAILED_FINAL`. A missing or finished row, or one a later execution holds because this one released its lock, is left alone |
-| `job-poll-exhausted` | Write a `timeout` joblog row for the run when the job poll window expires |
+| `job-running-long` | Publish `JOB_RUNNING_LONG` once when the job poll window passes, with no joblog row |
 | `complete-trigger` | On success set the trigger to `COMPLETED`. On fail/timeout start the next attempt (`status: retrying`), which waits in its own execution, while `maxRetries` lasts, else set `FAILED_FINAL` and publish `RETRY_EXHAUSTED` (`PIPELINE_EXCLUDED` for an excluded date, `INFRA_FAILURE` when the next execution cannot start) |
 
 Supported trigger types: `http`, `airflow`, `glue`, `emr`, `emr-serverless`, `step-function`, `databricks`, `lambda`.
@@ -210,9 +210,12 @@ InitEvalLoop → Evaluate → IsReady
           → (terminal) CompleteTrigger → IsRetrying
               → (retrying) Done
               → SetRunStatus → CheckCancelSLA → CancelSLASchedules → Done
-          → (running) IncrementJobPollElapsed → CheckJobPollExhausted
-              → (window remaining) WaitForJob (loop)
-              → (exhausted) JobPollExhausted → InjectTimeoutEvent → CompleteTrigger → ...
+          → (running) CheckJobPollAlerted
+              → (not alerted) IncrementJobPollElapsed → CheckJobPollWindow
+                  → (window remaining) WaitForJob (loop)
+                  → (window passed) JobRunningLong → MarkJobPollAlerted → NextJobPollInterval
+              → (alerted) NextJobPollInterval
+                  → DoubleJobPollInterval or CapJobPollInterval (or keep at 900 s or more) → WaitForJob (loop)
   → (not ready) WaitInterval → IncrementElapsed → CheckWindowExhausted
       → (window remaining) Evaluate (loop)
       → (window exhausted) ValidationExhausted (release, end or cutoff) → Done
@@ -237,21 +240,24 @@ Evaluate, ValidationExhausted or CheckJob fails after its retries
 6. **CheckWindowExhausted** — if elapsed >= window, go to ValidationExhausted
 7. **ValidationExhausted**: end the execution without SLA cleanup, since no job ran. Before the cutoff, a first run is released (`evaluation-released` joblog row, trigger row deleted, `EVALUATION_RELEASED`), so a later sensor write or watchdog pass can start it again and its SLA schedules still fire. For a rerun it publishes `VALIDATION_EXHAUSTED` and sets `FAILED_FINAL`, and sla-monitor suppresses the unfired SLA schedules because the run is finished. At or after the cutoff it publishes `SENSOR_DEADLINE_EXPIRED` and then sets `FAILED_FINAL`
 
-### Trigger and Job Polling (13 states)
+### Trigger and Job Polling (17 states)
 
 1. **Trigger**: invoke orchestrator with `mode=trigger`. A job that could not be started is retried up to `trigger_max_attempts` times after the first attempt (default 3, so four attempts, waiting 30s, 60s and 120s between them)
 2. **HasTriggerResult**: if a job was triggered, poll for completion; otherwise go to FailValidationExhausted
 3. **TriggerRetryExhausted**: after the Trigger retries run out, invoke orchestrator with `mode=trigger-exhausted` (records the failure, publishes `RETRY_EXHAUSTED` and sets the trigger row `FAILED_FINAL`; a `RERUN_REQUEST` runs the date again), then go to SetRunStatusFailedFinal, also when it fails through its retries
-4. **InitJobPollLoop**: initialize job poll elapsed counter
-5. **WaitForJob**: configurable delay between job status checks
+4. **InitJobPollLoop**: start the elapsed counter at 0 and the poll interval at `jobCheckIntervalSeconds`
+5. **WaitForJob**: wait the current poll interval
 6. **CheckJob**: invoke orchestrator with `mode=check-job`
 7. **IsJobDone**: route on terminal events (success/fail/timeout) or keep polling
-8. **IncrementJobPollElapsed**: track total job polling time via `States.MathAdd`
-9. **CheckJobPollExhausted**: if elapsed >= `jobPollWindowSeconds`, go to JobPollExhausted
-10. **JobPollExhausted**: invoke orchestrator with `mode=job-poll-exhausted` (best effort)
-11. **InjectTimeoutEvent**: inject `event: timeout` for CompleteTrigger routing
-12. **CompleteTrigger**: invoke orchestrator with `mode=complete-trigger`, passing the run ID and execution name; it sets the terminal status or starts the next attempt. If it still fails after its retries, go to CheckSLAForCompleteTriggerFailure
-13. **IsRetrying**: if CompleteTrigger started a retry, finish without cancelling the SLA (the retry owns it); otherwise go to SetRunStatus
+8. **CheckJobPollAlerted**: once `JOB_RUNNING_LONG` was sent, go to NextJobPollInterval; otherwise IncrementJobPollElapsed
+9. **IncrementJobPollElapsed**: track total job polling time via `States.MathAdd`
+10. **CheckJobPollWindow**: if elapsed >= `jobPollWindowSeconds`, go to JobRunningLong; otherwise WaitForJob
+11. **JobRunningLong**: invoke orchestrator with `mode=job-running-long`, which publishes `JOB_RUNNING_LONG`. Its Catch also goes on to MarkJobPollAlerted
+12. **MarkJobPollAlerted**: record `alerted: true`, so the alert goes out once per run
+13. **NextJobPollInterval**: keep an interval of 900 s or more, cap one of 450 s or more at 900 (CapJobPollInterval), double the rest (DoubleJobPollInterval)
+14. **DoubleJobPollInterval** and **CapJobPollInterval**: set the next interval, then WaitForJob
+15. **CompleteTrigger**: invoke orchestrator with `mode=complete-trigger`, passing the run ID and execution name; it sets the terminal status or starts the next attempt. If it still fails after its retries, go to CheckSLAForCompleteTriggerFailure
+16. **IsRetrying**: if CompleteTrigger started a retry, finish without cancelling the SLA (the retry owns it); otherwise go to SetRunStatus
 
 ### SLA Cleanup (6 states)
 

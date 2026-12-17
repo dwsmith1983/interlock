@@ -13,7 +13,7 @@ import (
 // HandleOrchestrator is the entry point for the orchestrator Lambda.
 // It dispatches to one of eight modes: evaluate, trigger, check-job,
 // validation-exhausted, trigger-exhausted, infra-failure, complete-trigger and
-// job-poll-exhausted.
+// job-running-long.
 func HandleOrchestrator(ctx context.Context, d *lambda.Deps, input lambda.OrchestratorInput) (lambda.OrchestratorOutput, error) {
 	switch input.Mode {
 	case "evaluate":
@@ -30,8 +30,8 @@ func HandleOrchestrator(ctx context.Context, d *lambda.Deps, input lambda.Orches
 		return handleInfraFailure(ctx, d, input)
 	case "complete-trigger":
 		return handleCompleteTrigger(ctx, d, input)
-	case "job-poll-exhausted":
-		return handleJobPollExhausted(ctx, d, input)
+	case "job-running-long":
+		return handleJobRunningLong(ctx, d, input)
 	default:
 		return lambda.OrchestratorOutput{}, fmt.Errorf("unknown orchestrator mode: %q", input.Mode)
 	}

@@ -282,8 +282,9 @@ func completeTriggerResult(t *testing.T) lambda.OrchestratorOutput {
 
 // stateDocument builds the JSON document Step Functions holds when each state
 // runs: the execution input plus every ResultPath written earlier on the path
-// that reaches the state. evalLoop/jobPollLoop mirror the Result blocks of the
-// InitEvalLoop and InitJobPollLoop Pass states, and runStatus the value the
+// that reaches the state. evalLoop mirrors the Result block of the
+// InitEvalLoop Pass state and jobPollLoop the Parameters of InitJobPollLoop
+// (alerted is only read under IsPresent), and runStatus the value the
 // SetRunStatus Pass copies from that success output; errorInfo mirrors the
 // object Step Functions writes for a Catch.
 func stateDocument(t *testing.T, input lambda.SFNInput) map[string]interface{} {
@@ -295,7 +296,8 @@ func stateDocument(t *testing.T, input lambda.SFNInput) map[string]interface{} {
 	require.NoError(t, json.Unmarshal(data, &doc))
 
 	doc["evalLoop"] = map[string]interface{}{"elapsedSeconds": float64(0)}
-	doc["jobPollLoop"] = map[string]interface{}{"elapsedSeconds": float64(0)}
+	doc["jobPollLoop"] = map[string]interface{}{"elapsedSeconds": float64(0),
+		"intervalSeconds": doc["config"].(map[string]interface{})["jobCheckIntervalSeconds"]}
 	doc["evaluateResult"] = toDoc(t, evaluateErrorResult(t))
 	doc["triggerResult"] = toDoc(t, triggerResult(t))
 	doc["checkJobResult"] = toDoc(t, checkJobTerminalResult(t))

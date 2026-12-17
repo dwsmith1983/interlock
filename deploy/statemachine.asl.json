@@ -257,15 +257,18 @@
     },
     "InitJobPollLoop": {
       "Type": "Pass",
-      "Comment": "Initialize elapsed-seconds counter for job poll window",
-      "Result": { "elapsedSeconds": 0 },
+      "Comment": "Start the poll window's elapsed seconds at 0 and the poll interval at jobCheckIntervalSeconds",
+      "Parameters": {
+        "elapsedSeconds": 0,
+        "intervalSeconds.$": "$.config.jobCheckIntervalSeconds"
+      },
       "ResultPath": "$.jobPollLoop",
       "Next": "WaitForJob"
     },
     "WaitForJob": {
       "Type": "Wait",
       "Comment": "Wait before polling the triggered job",
-      "SecondsPath": "$.config.jobCheckIntervalSeconds",
+      "SecondsPath": "$.jobPollLoop.intervalSeconds",
       "Next": "CheckJob"
     },
     "CheckJob": {
@@ -318,7 +321,7 @@
             "Variable": "$.checkJobResult.event",
             "IsPresent": true
           },
-          "Next": "IncrementJobPollElapsed"
+          "Next": "CheckJobPollAlerted"
         },
         {
           "Variable": "$.checkJobResult.event",
@@ -336,42 +339,56 @@
           "Next": "CompleteTrigger"
         }
       ],
+      "Default": "CheckJobPollAlerted"
+    },
+    "CheckJobPollAlerted": {
+      "Type": "Choice",
+      "Comment": "After the JOB_RUNNING_LONG alert the window no longer counts: only the interval backs off",
+      "Choices": [
+        {
+          "Variable": "$.jobPollLoop.alerted",
+          "IsPresent": true,
+          "Next": "NextJobPollInterval"
+        }
+      ],
       "Default": "IncrementJobPollElapsed"
     },
     "IncrementJobPollElapsed": {
       "Type": "Pass",
       "Comment": "Track total elapsed seconds in job poll window",
       "Parameters": {
-        "elapsedSeconds.$": "States.MathAdd($.jobPollLoop.elapsedSeconds, $.config.jobCheckIntervalSeconds)"
+        "elapsedSeconds.$": "States.MathAdd($.jobPollLoop.elapsedSeconds, $.jobPollLoop.intervalSeconds)",
+        "intervalSeconds.$": "$.jobPollLoop.intervalSeconds"
       },
       "ResultPath": "$.jobPollLoop",
-      "Next": "CheckJobPollExhausted"
+      "Next": "CheckJobPollWindow"
     },
-    "CheckJobPollExhausted": {
+    "CheckJobPollWindow": {
       "Type": "Choice",
-      "Comment": "Has the job poll window been exceeded?",
+      "Comment": "Has the job poll window passed? The job keeps running and is polled on, and the window only raises JOB_RUNNING_LONG",
       "Choices": [
         {
           "Variable": "$.jobPollLoop.elapsedSeconds",
           "NumericGreaterThanEqualsPath": "$.config.jobPollWindowSeconds",
-          "Next": "JobPollExhausted"
+          "Next": "JobRunningLong"
         }
       ],
       "Default": "WaitForJob"
     },
-    "JobPollExhausted": {
+    "JobRunningLong": {
       "Type": "Task",
-      "Comment": "Best effort: write a timeout row for the run, which the stream-router reports as JOB_FAILED; CompleteTrigger decides the retry either way",
+      "Comment": "Alert once that the job runs past its poll window. A failed alert is not sent again and polling goes on",
       "Resource": "${orchestrator_arn}",
       "Parameters": {
-        "mode": "job-poll-exhausted",
+        "mode": "job-running-long",
         "pipelineId.$": "$.pipelineId",
         "scheduleId.$": "$.scheduleId",
         "date.$": "$.date",
-        "runId.$": "$.triggerResult.runId"
+        "runId.$": "$.triggerResult.runId",
+        "pollWindowSeconds.$": "$.config.jobPollWindowSeconds"
       },
-      "ResultPath": "$.jobPollExhaustedResult",
-      "Next": "InjectTimeoutEvent",
+      "ResultPath": "$.jobRunningLongResult",
+      "Next": "MarkJobPollAlerted",
       "Retry": [
         {
           "ErrorEquals": ["Lambda.TooManyRequestsException"],
@@ -395,16 +412,51 @@
         {
           "ErrorEquals": ["States.ALL"],
           "ResultPath": "$.errorInfo",
-          "Next": "InjectTimeoutEvent"
+          "Next": "MarkJobPollAlerted"
         }
       ]
     },
-    "InjectTimeoutEvent": {
+    "MarkJobPollAlerted": {
       "Type": "Pass",
-      "Comment": "Inject timeout event so CompleteTrigger reads event=timeout",
-      "Result": { "event": "timeout" },
-      "ResultPath": "$.checkJobResult",
-      "Next": "CompleteTrigger"
+      "Comment": "Record the alert so JobRunningLong runs once per run",
+      "Parameters": {
+        "intervalSeconds.$": "$.jobPollLoop.intervalSeconds",
+        "alerted": true
+      },
+      "ResultPath": "$.jobPollLoop",
+      "Next": "NextJobPollInterval"
+    },
+    "NextJobPollInterval": {
+      "Type": "Choice",
+      "Comment": "Back off past the window: double the interval up to 900 s. One already at or above 900 keeps its value, and one at or above 450 would double past the cap, so it is set to 900",
+      "Choices": [
+        {
+          "Variable": "$.jobPollLoop.intervalSeconds",
+          "NumericGreaterThanEquals": 900,
+          "Next": "WaitForJob"
+        },
+        {
+          "Variable": "$.jobPollLoop.intervalSeconds",
+          "NumericGreaterThanEquals": 450,
+          "Next": "CapJobPollInterval"
+        }
+      ],
+      "Default": "DoubleJobPollInterval"
+    },
+    "DoubleJobPollInterval": {
+      "Type": "Pass",
+      "Parameters": {
+        "intervalSeconds.$": "States.MathAdd($.jobPollLoop.intervalSeconds, $.jobPollLoop.intervalSeconds)",
+        "alerted": true
+      },
+      "ResultPath": "$.jobPollLoop",
+      "Next": "WaitForJob"
+    },
+    "CapJobPollInterval": {
+      "Type": "Pass",
+      "Result": { "intervalSeconds": 900, "alerted": true },
+      "ResultPath": "$.jobPollLoop",
+      "Next": "WaitForJob"
     },
     "CompleteTrigger": {
       "Type": "Task",

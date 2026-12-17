@@ -145,7 +145,7 @@ func TestExtractRunID(t *testing.T) {
 }
 
 // TestOrchestratorOutput_AlwaysMarshalsRunID guards the CheckJob and
-// JobPollExhausted Parameters, which dereference $.triggerResult.runId.
+// JobRunningLong Parameters, which dereference $.triggerResult.runId.
 // An omitted key raises States.Runtime after the external job already started.
 func TestOrchestratorOutput_AlwaysMarshalsRunID(t *testing.T) {
 	data, err := json.Marshal(lambda.OrchestratorOutput{Mode: "trigger"})

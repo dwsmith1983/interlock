@@ -58,3 +58,27 @@ func TestJobAndSensorProblemsRouted(t *testing.T) {
 		}
 	}
 }
+
+// TestJobRunningLongSlackOnly: JOB_RUNNING_LONG is a warning, sent to Slack
+// and never paged, in Terraform and in the e2e stack.
+func TestJobRunningLongSlackOnly(t *testing.T) {
+	tf, py := readFile(t, "terraform/eventbridge.tf"), readFile(t, "localstack/deploy.py")
+	for _, l := range []struct {
+		name, src string
+		re        *regexp.Regexp
+		want      bool
+	}{
+		{"eventbridge.tf alert_events", alertRuleBlock.FindString(tf), tfDetailTypes, true},
+		{"deploy.py ALERT_DETAIL_TYPES", py, pyAlertTypes, true},
+		{"eventbridge.tf sns_problem_types", tf, tfSNSTypes, false},
+		{"deploy.py SNS_DETAIL_TYPES", py, pySNSTypes, false},
+	} {
+		m := l.re.FindStringSubmatch(l.src)
+		if len(m) < 2 {
+			t.Fatalf("%s: list not found", l.name)
+		}
+		if got := extractSet(t, l.name, m[1])["JOB_RUNNING_LONG"]; got != l.want {
+			t.Errorf("%s: JOB_RUNNING_LONG listed = %v, want %v", l.name, got, l.want)
+		}
+	}
+}

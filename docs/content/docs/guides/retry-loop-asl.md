@@ -5,7 +5,7 @@ weight: 10
 
 # Step Functions State Machine
 
-This guide explains the ASL patterns used in Interlock's Step Functions state machine. The state machine uses 33 states to orchestrate pipeline evaluation, job triggering, and SLA monitoring via EventBridge Scheduler.
+This guide explains the ASL patterns used in Interlock's Step Functions state machine. The state machine uses 37 states to orchestrate pipeline evaluation, job triggering, and SLA monitoring via EventBridge Scheduler.
 
 ## Architecture Overview
 
@@ -23,9 +23,12 @@ InitEvalLoop → Evaluate → IsReady
           → (terminal) CompleteTrigger → IsRetrying
               → (retrying) Done
               → SetRunStatus → CheckCancelSLA → CancelSLASchedules → Done
-          → (running) IncrementJobPollElapsed → CheckJobPollExhausted
-              → (window remaining) WaitForJob (loop)
-              → (exhausted) JobPollExhausted → InjectTimeoutEvent → CompleteTrigger
+          → (running) CheckJobPollAlerted
+              → (not alerted) IncrementJobPollElapsed → CheckJobPollWindow
+                  → (window remaining) WaitForJob (loop)
+                  → (window passed) JobRunningLong → MarkJobPollAlerted → NextJobPollInterval
+              → (alerted) NextJobPollInterval
+                  → DoubleJobPollInterval or CapJobPollInterval (or keep at 900 s or more) → WaitForJob (loop)
   → (not ready) WaitInterval → IncrementElapsed → CheckWindowExhausted
       → (window remaining) Evaluate (loop)
       → (window exhausted) ValidationExhausted (release, end or cutoff) → Done
@@ -188,7 +191,7 @@ The evaluation loop calls the **orchestrator** Lambda with `mode=evaluate` to ch
           "Variable": "$.checkJobResult.event",
           "IsPresent": true
         },
-        "Next": "IncrementJobPollElapsed"
+        "Next": "CheckJobPollAlerted"
       },
       {
         "Variable": "$.checkJobResult.event",
@@ -206,14 +209,14 @@ The evaluation loop calls the **orchestrator** Lambda with `mode=evaluate` to ch
         "Next": "CompleteTrigger"
       }
     ],
-    "Default": "IncrementJobPollElapsed"
+    "Default": "CheckJobPollAlerted"
   }
 }
 ```
 
 The Trigger state has a dedicated retry policy for infrastructure failures. When the orchestrator cannot start the job (e.g., Glue `ConcurrentRunsExceededException`), it returns a Lambda error. Step Functions retries up to `trigger_max_attempts` times (default 3, so four attempts in all), waiting 30s, 60s and 120s. A throttled call to the orchestrator itself uses none of these attempts (see [Error Handling](#error-handling)); a `lambda` job whose own function is throttled is a launch failure and does. If all retries exhaust, the Catch routes to `TriggerRetryExhausted`, which records the failure, publishes `RETRY_EXHAUSTED` and sets the trigger row `FAILED_FINAL`, then through `SetRunStatusFailedFinal` to `CheckCancelSLA` for SLA cleanup instead of crashing. Nothing starts the date again on its own; submit a `RERUN_REQUEST` to run it.
 
-Once triggered, the state machine polls job status via `check-job` mode. The `IsJobDone` Choice state first checks whether the `event` field is present (missing means still running), then routes terminal events (`success`, `fail`, `timeout`) to **CompleteTrigger**, which sets `COMPLETED`, starts the next retry attempt (`status: retrying`, which skips the SLA cleanup so the retry keeps the schedules) or sets `FAILED_FINAL`. When `jobPollWindowSeconds` passes first, **JobPollExhausted** writes a `timeout` row and the run goes to CompleteTrigger as a timeout.
+Once triggered, the state machine polls job status via `check-job` mode. The `IsJobDone` Choice state first checks whether the `event` field is present (missing means still running), then routes terminal events (`success`, `fail`, `timeout`) to **CompleteTrigger**, which sets `COMPLETED`, starts the next retry attempt (`status: retrying`, which skips the SLA cleanup so the retry keeps the schedules) or sets `FAILED_FINAL`. When `jobPollWindowSeconds` passes first, **JobRunningLong** publishes `JOB_RUNNING_LONG` once and polling goes on, the interval doubling up to 900 seconds, until the job reports. Only CheckJob writes `$.checkJobResult`, so CompleteTrigger always reads the job's own result.
 
 ## SLA Cleanup
 
@@ -322,7 +325,7 @@ Catch routing varies by state:
 - **RecordInfraFailure**: Catch routes to `InfraFailure`
 - **Trigger**: Catch routes to `TriggerRetryExhausted`, which ends the date `FAILED_FINAL`, then `SetRunStatusFailedFinal` and `CheckCancelSLA` (graceful termination with SLA cleanup)
 - **TriggerRetryExhausted**: Catch routes to `SetRunStatusFailedFinal`, as its `Next` does
-- **JobPollExhausted**: Catch routes to `InjectTimeoutEvent` (the `timeout` row is best effort)
+- **JobRunningLong**: Catch routes to `MarkJobPollAlerted`, as its `Next` does, so a failed alert is not sent again and polling goes on
 - **CompleteTrigger**: Catch routes to `CheckSLAForCompleteTriggerFailure` (SLA cleanup, then `CompleteTriggerFailed`)
 - **CancelSLAOnCompleteTriggerFailure**: Catch routes to `CompleteTriggerFailed`
 - **CancelSLASchedules**: Catch routes to `Done` (cleanup failure is non-fatal)
@@ -342,4 +345,4 @@ The ASL is a template file (`deploy/statemachine.asl.json`) processed by Terrafo
 | `${sfn_timeout_seconds}` | `var.sfn_timeout_seconds` |
 | `${trigger_max_attempts}` | `var.trigger_max_attempts` |
 
-The evaluation interval, the evaluation window and the job poll window come from the pipeline config (`schedule.evaluation.interval`, `schedule.evaluation.window` and `job.jobPollWindowSeconds`), passed in the Step Functions input (`$.config`) rather than written into the ASL. The job check interval travels the same way (`$.config.jobCheckIntervalSeconds`, read by **WaitForJob**), but it is fixed at 60 seconds: no pipeline field or module variable sets it.
+The evaluation interval, the evaluation window and the job poll window come from the pipeline config (`schedule.evaluation.interval`, `schedule.evaluation.window` and `job.jobPollWindowSeconds`), passed in the Step Functions input (`$.config`) rather than written into the ASL. The job check interval travels the same way (`$.config.jobCheckIntervalSeconds`, copied to `$.jobPollLoop.intervalSeconds` and read by **WaitForJob**), but it is fixed at 60 seconds: no pipeline field or module variable sets it. Past the poll window the interval doubles up to 900 seconds.

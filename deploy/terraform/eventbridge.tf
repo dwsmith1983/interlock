@@ -133,6 +133,7 @@ resource "aws_cloudwatch_event_rule" "alert_events" {
       "JOB_FAILED",
       "JOB_CANCELLED",
       "JOB_OUTCOME_UNKNOWN",
+      "JOB_RUNNING_LONG",
       "VALIDATION_EXHAUSTED",
       "RETRY_EXHAUSTED",
       "INFRA_FAILURE",
