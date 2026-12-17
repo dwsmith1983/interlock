@@ -107,7 +107,9 @@ func handleSensorEvent(ctx context.Context, d *lambda.Deps, pk, sk string, recor
 			return fmt.Errorf("close %q at its cutoff: %w", pipelineID, err)
 		}
 		if !closed {
-			handleLateData(ctx, d, cfg, pipelineID, scheduleID, date, now, late)
+			if err := handleLateData(ctx, d, cfg, pipelineID, scheduleID, date, now, late); err != nil {
+				return err
+			}
 			d.Logger.InfoContext(ctx, "sensor ignored: run date will not start",
 				"pipelineId", pipelineID, "schedule", scheduleID, "date", date)
 		}
@@ -120,7 +122,9 @@ func handleSensorEvent(ctx context.Context, d *lambda.Deps, pk, sk string, recor
 		return fmt.Errorf("acquire trigger lock for %q: %w", pipelineID, err)
 	}
 	if !acquired {
-		handleLateData(ctx, d, cfg, pipelineID, scheduleID, date, now, late)
+		if err := handleLateData(ctx, d, cfg, pipelineID, scheduleID, date, now, late); err != nil {
+			return err
+		}
 		d.Logger.InfoContext(ctx, "trigger lock already held",
 			"pipelineId", pipelineID,
 			"schedule", scheduleID,
@@ -139,6 +143,7 @@ func handleSensorEvent(ctx context.Context, d *lambda.Deps, pk, sk string, recor
 		return fmt.Errorf("start SFN for %q: %w", pipelineID, err)
 	}
 
+	// Logged only: a retried record would start the run again.
 	if err := lambda.PublishEvent(ctx, d, string(types.EventJobTriggered), pipelineID, scheduleID, date,
 		fmt.Sprintf("stream trigger fired for %s", pipelineID)); err != nil {
 		d.Logger.WarnContext(ctx, "failed to publish event", "type", types.EventJobTriggered, "error", err)
@@ -153,9 +158,11 @@ func handleSensorEvent(ctx context.Context, d *lambda.Deps, pk, sk string, recor
 }
 
 // handleLateData requests a rerun when the sensor is late data for a date
-// whose run completed, and logs a failed check.
-func handleLateData(ctx context.Context, d *lambda.Deps, cfg *types.PipelineConfig, pipelineID, scheduleID, date string, now time.Time, late manualRerunInput) {
+// whose run completed. It runs only when this record started nothing, so a
+// failed check is returned and the record retried.
+func handleLateData(ctx context.Context, d *lambda.Deps, cfg *types.PipelineConfig, pipelineID, scheduleID, date string, now time.Time, late manualRerunInput) error {
 	if err := checkLateDataArrival(ctx, d, cfg, pipelineID, scheduleID, date, now, late); err != nil {
-		d.Logger.WarnContext(ctx, "late data check failed", "error", err)
+		return fmt.Errorf("check late data for %q/%s: %w", pipelineID, date, err)
 	}
+	return nil
 }

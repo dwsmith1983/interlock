@@ -118,15 +118,13 @@ func handleRerunRequest(ctx context.Context, d *lambda.Deps, pk, sk string, reco
 				return err
 			}
 		}
-		rejectRerun(ctx, d, pipelineID, schedule, date, reason, limitLabel)
-		return nil
+		return rejectRerun(ctx, d, pipelineID, schedule, date, reason, limitLabel)
 	}
 
 	// A rerun beside a run still in progress would launch the job twice, and
 	// whichever finished last would decide the date's status.
 	if tr != nil && tr.Status == types.TriggerStatusRunning {
-		rejectRerun(ctx, d, pipelineID, schedule, date, reason, runInProgress(date))
-		return nil
+		return rejectRerun(ctx, d, pipelineID, schedule, date, reason, runInProgress(date))
 	}
 
 	breaker, err := runCircuitBreaker(ctx, d, pipelineID, schedule, date, reason)
@@ -134,8 +132,7 @@ func handleRerunRequest(ctx context.Context, d *lambda.Deps, pk, sk string, reco
 		return err
 	}
 	if breaker == breakerRejected {
-		rejectRerun(ctx, d, pipelineID, schedule, date, reason, "previous run succeeded and no sensor data has changed")
-		return nil
+		return rejectRerun(ctx, d, pipelineID, schedule, date, reason, "previous run succeeded and no sensor data has changed")
 	}
 
 	// Acceptance: acquire lock FIRST (before writing rerun). The reset refuses
@@ -147,12 +144,10 @@ func handleRerunRequest(ctx context.Context, d *lambda.Deps, pk, sk string, reco
 		return fmt.Errorf("reset trigger lock for %q: %w", pipelineID, err)
 	}
 	if !acquired && tr != nil {
-		rejectRerun(ctx, d, pipelineID, schedule, date, reason, runInProgress(date))
-		return nil
+		return rejectRerun(ctx, d, pipelineID, schedule, date, reason, runInProgress(date))
 	}
 	if !acquired {
-		rejectRerun(ctx, d, pipelineID, schedule, date, reason, noRunToRerun(date))
-		return nil
+		return rejectRerun(ctx, d, pipelineID, schedule, date, reason, noRunToRerun(date))
 	}
 
 	// Write rerun record AFTER lock is confirmed.
@@ -193,6 +188,7 @@ func handleRerunRequest(ctx context.Context, d *lambda.Deps, pk, sk string, reco
 		d.Logger.Warn("failed to write rerun-accepted joblog", "error", err, "pipeline", pipelineID, "schedule", schedule, "date", date)
 	}
 
+	// Logged only: a retried record would start the rerun again.
 	if pubErr := lambda.PublishEvent(ctx, d, string(types.EventRerunAccepted), pipelineID, schedule, date,
 		fmt.Sprintf("rerun accepted for %s (reason: %s)", pipelineID, reason)); pubErr != nil {
 		d.Logger.WarnContext(ctx, "failed to publish event", "type", types.EventRerunAccepted, "error", pubErr)
@@ -235,15 +231,17 @@ func undoRerunStart(ctx context.Context, d *lambda.Deps, pipelineID, schedule, d
 
 // rejectRerun records a rejected rerun request: a RERUN_REJECTED event whose
 // detail carries the request's reason and why, and an info log naming both.
-// It writes no job row.
-func rejectRerun(ctx context.Context, d *lambda.Deps, pipelineID, schedule, date, reason, why string) {
+// It writes no job row. A failed publish is returned so the request is
+// retried: nothing was started or written for it.
+func rejectRerun(ctx context.Context, d *lambda.Deps, pipelineID, schedule, date, reason, why string) error {
 	if err := lambda.PublishEvent(ctx, d, string(types.EventRerunRejected), pipelineID, schedule, date,
 		fmt.Sprintf("rerun rejected for %s: %s", pipelineID, why),
 		map[string]interface{}{"reason": reason, "why": why}); err != nil {
-		d.Logger.WarnContext(ctx, "failed to publish event", "type", types.EventRerunRejected, "error", err)
+		return fmt.Errorf("publish %s for %q/%s: %w", types.EventRerunRejected, pipelineID, date, err)
 	}
 	d.Logger.Info("rerun request rejected",
 		"pipelineId", pipelineID, "schedule", schedule, "date", date, "reason", reason, "why", why)
+	return nil
 }
 
 // runInProgress is the rejection reason for a date whose run is RUNNING.
@@ -360,6 +358,7 @@ func checkSensorFreshness(ctx context.Context, d *lambda.Deps, pipelineID, jobSK
 // requested only while automatic reruns are allowed and the drift rerun
 // budget is not spent. Otherwise, and after the window with nothing
 // published, a manual rerun is asked for, with late describing the write.
+// A failed read, publish or request write is returned.
 func checkLateDataArrival(ctx context.Context, d *lambda.Deps, cfg *types.PipelineConfig, pipelineID, schedule, date string, now time.Time, late manualRerunInput) error {
 	trigger, err := d.Store.GetTrigger(ctx, pipelineID, schedule, date)
 	if err != nil || trigger == nil || trigger.Status != types.TriggerStatusCompleted {
@@ -382,21 +381,21 @@ func checkLateDataArrival(ctx context.Context, d *lambda.Deps, cfg *types.Pipeli
 	late.reason, late.source, late.now = "late-data", "sensor", now
 	if !watched {
 		late.blockedBy = endedByWatchWindow
-		recordManualRerunRequired(ctx, d, cfg, pipelineID, schedule, date, trigger, job, late)
-		return nil
+		_, err := recordManualRerunRequired(ctx, d, cfg, pipelineID, schedule, date, trigger, job, late)
+		return err
 	}
 
 	if err := lambda.PublishEvent(ctx, d, string(types.EventLateDataArrival), pipelineID, schedule, date,
 		fmt.Sprintf("late data arrival for %s: sensor updated after job completion", pipelineID)); err != nil {
-		d.Logger.WarnContext(ctx, "failed to publish event", "type", types.EventLateDataArrival, "error", err)
+		return fmt.Errorf("publish %s for %q/%s: %w", types.EventLateDataArrival, pipelineID, date, err)
 	}
 
 	// Past the automatic rerun end no request is written, so a pending manual
 	// request is not replaced by one that would be skipped.
 	if !lambda.AutoRerunAllowed(cfg, trigger, now) {
 		late.blockedBy = logAutoRerunEnded(ctx, d, cfg, trigger, "late data rerun not requested: automatic reruns have ended", pipelineID, schedule, date, late.reason)
-		recordManualRerunRequired(ctx, d, cfg, pipelineID, schedule, date, trigger, job, late)
-		return nil
+		_, err := recordManualRerunRequired(ctx, d, cfg, pipelineID, schedule, date, trigger, job, late)
+		return err
 	}
 	// A failed count is taken as not spent: handleRerunRequest counts again,
 	// and a failure there is retried by the stream.
@@ -405,13 +404,12 @@ func checkLateDataArrival(ctx context.Context, d *lambda.Deps, cfg *types.Pipeli
 		d.Logger.WarnContext(ctx, "drift rerun count failed, requesting the late-data rerun", "pipelineId", pipelineID, "date", date, "error", err)
 	}
 	if spent {
-		recordManualRerunRequired(ctx, d, cfg, pipelineID, schedule, date, trigger, job, late)
-		return nil
+		_, err := recordManualRerunRequired(ctx, d, cfg, pipelineID, schedule, date, trigger, job, late)
+		return err
 	}
-	if writeErr := d.Store.WriteRerunRequest(ctx, pipelineID, schedule, date, "late-data"); writeErr != nil {
-		d.Logger.WarnContext(ctx, "failed to write rerun request on late data", "pipelineId", pipelineID, "error", writeErr)
+	if err := d.Store.WriteRerunRequest(ctx, pipelineID, schedule, date, "late-data"); err != nil {
+		return fmt.Errorf("write late-data rerun request for %q/%s: %w", pipelineID, date, err)
 	}
-
 	return nil
 }
 

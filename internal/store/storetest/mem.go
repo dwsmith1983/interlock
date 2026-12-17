@@ -158,7 +158,7 @@ var (
 // condition evaluates attribute_exists(PK), attribute_not_exists(<name>),
 // attribute_not_exists(<map>.<field>),
 // "<name> = :value", "<name> <> :value", "begins_with(SK, :prefix)" and, on
-// numbers, "<name> < :value" clauses joined by AND, with
+// numbers or strings, "<name> < :value" clauses joined by AND, with
 // groups of those joined by OR (AND binds tighter), against item (nil when
 // absent).
 func condition(op string, expr *string, item map[string]ddbtypes.AttributeValue,
@@ -217,6 +217,9 @@ func clauseHolds(clause string, item map[string]ddbtypes.AttributeValue,
 	case len(m) == 4 && values[m[3]] != nil:
 		name := resolve(m[1])
 		if m[2] == "<" {
+			if a, b := str(item[name]), str(values[m[3]]); a != "" && b != "" {
+				return a < b, true
+			}
 			a, errA := strconv.ParseFloat(num(item[name]), 64)
 			b, errB := strconv.ParseFloat(num(values[m[3]]), 64)
 			return errA == nil && errB == nil && a < b, true

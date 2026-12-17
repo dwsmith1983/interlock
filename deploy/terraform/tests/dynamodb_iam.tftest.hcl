@@ -2,7 +2,7 @@
 # stream-router, orchestrator and watchdog roles get no access to it. The
 # watchdog never reads the rerun table either. The sla-monitor writes only the
 # problem rows its SLA_BREACH events open and the SLA verdict on trigger rows,
-# both in the control table.
+# both in the control table. The event-sink puts only events and problem rows.
 
 mock_provider "aws" {
   source = "./tests/mocks"
@@ -105,12 +105,25 @@ run "events_table_only_for_the_roles_that_use_it" {
   }
 
   assert {
-    condition = jsondecode(aws_iam_role_policy.event_sink_dynamodb.policy).Statement == [{
-      Effect   = "Allow"
-      Action   = ["dynamodb:PutItem"]
-      Resource = [aws_dynamodb_table.events.arn]
-    }]
-    error_message = "The event-sink must keep PutItem on the events table."
+    condition = jsondecode(aws_iam_role_policy.event_sink_dynamodb.policy).Statement == [
+      {
+        Effect   = "Allow"
+        Action   = ["dynamodb:PutItem"]
+        Resource = [aws_dynamodb_table.events.arn]
+      },
+      {
+        Sid      = "PutProblemRows"
+        Effect   = "Allow"
+        Action   = ["dynamodb:PutItem"]
+        Resource = [aws_dynamodb_table.control.arn]
+      },
+    ]
+    error_message = "The event-sink must put events in the events table and problem rows in the control table, and nothing else."
+  }
+
+  assert {
+    condition     = aws_lambda_function.event_sink.environment[0].variables["CONTROL_TABLE"] == aws_dynamodb_table.control.name
+    error_message = "The event-sink must get the control table's name as CONTROL_TABLE."
   }
 
   assert {

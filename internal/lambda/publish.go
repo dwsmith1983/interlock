@@ -37,7 +37,8 @@ func IsRepeatingType(eventType string) bool { return repeatingTypes[eventType] }
 // EventBridge is nil or EventBusName is empty (returns nil with no action).
 // With d.Mapping set the event carries the pipeline's criticality, and a
 // repeating event for a pipeline and date whose level reminds first opens its
-// problem row (openProblem).
+// problem row (openProblem) and is marked Problem, so the event-sink opens the
+// row as well.
 func PublishEvent(ctx context.Context, d *Deps, eventType, pipelineID, schedule, date, message string, detail ...map[string]interface{}) error {
 	if d.EventBridge == nil || d.EventBusName == "" {
 		return nil
@@ -57,6 +58,7 @@ func PublishEvent(ctx context.Context, d *Deps, eventType, pipelineID, schedule,
 		m := cachedMapping(ctx, d, pipelineID)
 		evt.Criticality = m.Criticality(pipelineID)
 		if repeatingTypes[eventType] && pipelineID != "" && date != "" && m.Reminds(evt.Criticality) {
+			evt.Problem = true
 			openProblem(ctx, d, eventType, evt)
 		}
 	}
@@ -113,18 +115,24 @@ func cachedMapping(ctx context.Context, d *Deps, pipelineID string) *types.Mappi
 	return m
 }
 
-// openProblem writes the event's problem row, copying a manual rerun's
-// completedAt. It is best effort: a failed write is logged and the event is
-// still published, since a lost reminder costs less than a lost first alert.
+// openProblem writes the event's problem row. A failed write is logged and the
+// event is still published, since a lost first alert costs more than a lost
+// reminder; the event-sink opens the row again on delivery.
 func openProblem(ctx context.Context, d *Deps, eventType string, evt types.InterlockEvent) {
+	if err := d.Store.OpenProblem(ctx, ProblemOf(eventType, evt)); err != nil {
+		d.Logger.WarnContext(ctx, "failed to open problem row, publishing anyway",
+			"pipeline", evt.PipelineID, "date", evt.Date, "type", eventType, "error", err)
+	}
+}
+
+// ProblemOf is the problem row an event of eventType opens, copying a manual
+// rerun's completedAt.
+func ProblemOf(eventType string, evt types.InterlockEvent) store.Problem {
 	p := store.Problem{PipelineID: evt.PipelineID, Schedule: evt.ScheduleID, Date: evt.Date, Type: eventType}
 	if eventType == string(types.EventManualRerunRequired) {
 		p.CompletedAt, _ = evt.Detail["completedAt"].(string)
 	}
-	if err := d.Store.OpenProblem(ctx, p); err != nil {
-		d.Logger.WarnContext(ctx, "failed to open problem row, publishing anyway",
-			"pipeline", evt.PipelineID, "date", evt.Date, "type", eventType, "error", err)
-	}
+	return p
 }
 
 // eventSummary is the one-line text an SNS target sends, and the key that

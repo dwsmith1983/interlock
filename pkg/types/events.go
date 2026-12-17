@@ -81,4 +81,7 @@ type InterlockEvent struct {
 	// problem as pipeline#date#type, empty without a pipeline or a date.
 	Summary    string `json:"summary,omitempty"`
 	ProblemKey string `json:"problemKey,omitempty"`
+	// Problem is set when the publisher tried to open the event's problem
+	// row, so the event-sink opens it too in case that write failed.
+	Problem bool `json:"problem,omitempty"`
 }

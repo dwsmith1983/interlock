@@ -20,7 +20,8 @@ import (
 
 // TestOpenProblem: the first open writes the row from the store's clock with
 // count 1, no ttl and live = PROBLEM; a later open for the same completion keeps
-// the row as it is, one for another completion replaces it. A delete removes the
+// the row as it is, one for a newer completion replaces it, and one for an older
+// completion (a late delivery) keeps the newer row. A delete removes the
 // row only while its firstSeen is the one read, so a row replaced since then
 // stays, and a deleted row is off the live index.
 func TestOpenProblem(t *testing.T) {
@@ -59,6 +60,13 @@ func TestOpenProblem(t *testing.T) {
 	}
 	read := reopen("2026-11-30T07:00:00Z", "2026-11-30T08:00:00Z")    // same completion: kept
 	current := reopen("2026-11-30T08:30:00Z", "2026-11-30T10:00:00Z") // a rerun's completion: replaced
+	p.CompletedAt = "2026-11-30T07:00:00Z"                            // the earlier completion, delivered late
+	if err := s.OpenProblem(ctx, p); err != nil {
+		t.Fatalf("OpenProblem: %v", err)
+	}
+	if got, err := s.ListOpenProblems(ctx); err != nil || len(got) != 1 || got[0] != current {
+		t.Fatalf("after a late open for the earlier completion = %+v, %v, want only %+v", got, err, current)
+	}
 
 	sk := "PROBLEM#2026-11-30#MANUAL_RERUN_REQUIRED"
 	if deleted, err := s.DeleteProblem(ctx, read); err != nil || deleted || mem.Get("control", "PIPELINE#orders-daily", sk) == nil {

@@ -52,8 +52,8 @@ type problemRow struct {
 }
 
 // OpenProblem writes p's row unless one exists, which is kept as it is. A row
-// raised for another completion than p.CompletedAt (when set) is replaced, as
-// a new problem. The row's firstSeen and lastSent are the store's clock and its
+// raised for an earlier completion than p.CompletedAt (when set; fixed-width
+// RFC3339 UTC, so string order is time order) is replaced, as a new problem. The row's firstSeen and lastSent are the store's clock and its
 // count is 1; p's own FirstSeen, LastSent and Count are not used.
 func (s *Store) OpenProblem(ctx context.Context, p Problem) error {
 	now := s.now().UTC().Format(time.RFC3339)
@@ -66,7 +66,7 @@ func (s *Store) OpenProblem(ctx context.Context, p Problem) error {
 	}
 	in := &dynamodb.PutItemInput{TableName: &s.ControlTable, Item: item, ConditionExpression: aws.String("attribute_not_exists(PK)")}
 	if p.CompletedAt != "" {
-		in.ConditionExpression = aws.String("attribute_not_exists(PK) OR completedAt <> :c")
+		in.ConditionExpression = aws.String("attribute_not_exists(PK) OR completedAt < :c")
 		in.ExpressionAttributeValues = map[string]ddbtypes.AttributeValue{":c": &ddbtypes.AttributeValueMemberS{Value: p.CompletedAt}}
 	}
 	_, err = s.Client.PutItem(ctx, in)

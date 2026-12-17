@@ -122,13 +122,12 @@ func handlePostRunCompleted(ctx context.Context, d *lambda.Deps, cfg *types.Pipe
 			fmt.Sprintf("post-run validation passed for %s", pipelineID)); err != nil {
 			d.Logger.WarnContext(ctx, "failed to publish event", "type", types.EventPostRunPassed, "error", err)
 		}
-	} else {
-		if err := lambda.PublishEvent(ctx, d, string(types.EventPostRunFailed), pipelineID, scheduleID, date,
-			fmt.Sprintf("post-run validation failed for %s", pipelineID)); err != nil {
-			d.Logger.WarnContext(ctx, "failed to publish event", "type", types.EventPostRunFailed, "error", err)
-		}
+		return nil
 	}
-
+	if err := lambda.PublishEvent(ctx, d, string(types.EventPostRunFailed), pipelineID, scheduleID, date,
+		fmt.Sprintf("post-run validation failed for %s", pipelineID)); err != nil {
+		return fmt.Errorf("publish %s for %q/%s: %w", types.EventPostRunFailed, pipelineID, date, err)
+	}
 	return nil
 }
 
@@ -138,7 +137,8 @@ func handlePostRunCompleted(ctx context.Context, d *lambda.Deps, cfg *types.Pipe
 // requests a data-drift rerun, or publishes PIPELINE_EXCLUDED for a
 // calendar-excluded date. Otherwise it asks for a manual rerun and publishes
 // no POST_RUN_DRIFT: with no rerun the baseline stays as it is, so every
-// later write would repeat it. A failed budget count is returned.
+// later write would repeat it. A failed budget count, POST_RUN_DRIFT publish
+// or request write is returned.
 func handleCompletedDrift(ctx context.Context, d *lambda.Deps, cfg *types.PipelineConfig, tr *types.ControlRecord, pipelineID, scheduleID, date string,
 	dr lambda.DriftResult, write manualRerunInput) error {
 	if !lambda.AutoRerunAllowed(cfg, tr, write.now) {
@@ -158,7 +158,7 @@ func handleCompletedDrift(ctx context.Context, d *lambda.Deps, cfg *types.Pipeli
 	detail["sensorKey"], detail["source"] = write.sensorKey, "post-run-stream"
 	if err := lambda.PublishEvent(ctx, d, string(types.EventPostRunDrift), pipelineID, scheduleID, date,
 		fmt.Sprintf("post-run drift detected for %s: %.0f → %.0f records", pipelineID, dr.Previous, dr.Current), detail); err != nil {
-		d.Logger.WarnContext(ctx, "failed to publish event", "type", types.EventPostRunDrift, "error", err)
+		return fmt.Errorf("publish %s for %q/%s: %w", types.EventPostRunDrift, pipelineID, date, err)
 	}
 	if lambda.IsExcludedDate(cfg, date) {
 		if pubErr := lambda.PublishEvent(ctx, d, string(types.EventPipelineExcluded), pipelineID, scheduleID, date,
@@ -169,9 +169,8 @@ func handleCompletedDrift(ctx context.Context, d *lambda.Deps, cfg *types.Pipeli
 			"pipelineId", pipelineID, "date", date)
 		return nil
 	}
-	if writeErr := d.Store.WriteRerunRequest(ctx, pipelineID, scheduleID, date, "data-drift"); writeErr != nil {
-		d.Logger.WarnContext(ctx, "failed to write rerun request on post-run drift",
-			"pipelineId", pipelineID, "error", writeErr)
+	if err := d.Store.WriteRerunRequest(ctx, pipelineID, scheduleID, date, "data-drift"); err != nil {
+		return fmt.Errorf("write data-drift rerun request for %q/%s: %w", pipelineID, date, err)
 	}
 	return nil
 }
