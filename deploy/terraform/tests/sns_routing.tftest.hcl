@@ -48,6 +48,11 @@ run "level_rules_send_problems_to_their_topics" {
     error_message = "The level rules must match exactly the problem types."
   }
 
+  assert {
+    condition     = contains(jsondecode(aws_cloudwatch_event_rule.alert_events.event_pattern)["detail-type"], "JOB_RUNNING_LONG")
+    error_message = "JOB_RUNNING_LONG must go to Slack (and, by the list above, not to SNS)."
+  }
+
   # Keyed by position: a topic created in the same apply has no ARN at plan.
   assert {
     condition = (

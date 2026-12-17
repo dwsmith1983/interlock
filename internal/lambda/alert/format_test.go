@@ -262,7 +262,7 @@ func TestFormatAlertText_ManualRerunRequired(t *testing.T) {
 	})
 }
 
-// TestAlertEmoji: failures are red, warnings yellow, a met SLA a check mark
+// TestAlertEmoji: failures are red, warnings and a job running long yellow, a met SLA a check mark
 // and everything else info, and the emoji leads the header.
 func TestAlertEmoji(t *testing.T) {
 	for emoji, detailTypes := range map[string][]string{
@@ -270,7 +270,7 @@ func TestAlertEmoji(t *testing.T) {
 			"SFN_TIMEOUT", "SCHEDULE_MISSED", "DATA_DRIFT", "CONFIG_INVALID", "SENSOR_INVALID", "SENSOR_DEADLINE_EXPIRED",
 			"RELATIVE_SLA_BREACH", "IRREGULAR_SCHEDULE_MISSED", "POST_RUN_FAILED", "POST_RUN_DRIFT",
 			"BASELINE_CAPTURE_FAILED", "INFRA_ALARM", "MANUAL_RERUN_REQUIRED", "ALERT_REMINDER"},
-		"\xf0\x9f\x9f\xa1": {"SLA_WARNING", "RELATIVE_SLA_WARNING"},
+		"\xf0\x9f\x9f\xa1": {"SLA_WARNING", "RELATIVE_SLA_WARNING", "JOB_RUNNING_LONG"},
 		"\xe2\x9c\x85":     {"SLA_MET"},
 		"\xe2\x84\xb9\xef\xb8\x8f": {"UNKNOWN_TYPE", "JOB_TRIGGERED", "JOB_COMPLETED", "TRIGGER_RECOVERED",
 			"POST_RUN_SENSOR_MISSING", "RERUN_REJECTED", "DRY_RUN_DRIFT", "REMINDERS_STOPPED"},

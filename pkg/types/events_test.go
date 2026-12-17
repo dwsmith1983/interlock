@@ -28,6 +28,7 @@ func TestEventDetailTypeConstants(t *testing.T) {
 		{types.EventJobFailed, "JOB_FAILED"},
 		{types.EventJobCancelled, "JOB_CANCELLED"},
 		{types.EventJobOutcomeUnknown, "JOB_OUTCOME_UNKNOWN"},
+		{types.EventJobRunningLong, "JOB_RUNNING_LONG"},
 		{types.EventValidationPassed, "VALIDATION_PASSED"},
 		{types.EventInfraFailure, "INFRA_FAILURE"},
 		{types.EventLateDataArrival, "LATE_DATA_ARRIVAL"},

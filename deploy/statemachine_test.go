@@ -162,10 +162,14 @@ func TestASL_TopLevelStatesExist(t *testing.T) {
 		"WaitForJob",
 		"CheckJob",
 		"IsJobDone",
+		"CheckJobPollAlerted",
 		"IncrementJobPollElapsed",
-		"CheckJobPollExhausted",
-		"JobPollExhausted",
-		"InjectTimeoutEvent",
+		"CheckJobPollWindow",
+		"JobRunningLong",
+		"MarkJobPollAlerted",
+		"NextJobPollInterval",
+		"DoubleJobPollInterval",
+		"CapJobPollInterval",
 		"CompleteTrigger",
 		"IsRetrying",
 		"SetRunStatus",
@@ -333,10 +337,10 @@ func TestASL_JobPollingFlow(t *testing.T) {
 	require.NoError(t, json.Unmarshal(asl.States["CheckJob"], &check))
 	assert.Equal(t, "IsJobDone", check.Next)
 
-	// IsJobDone: success → CompleteTrigger, fail/timeout → CompleteTrigger, default → IncrementJobPollElapsed
+	// IsJobDone: success → CompleteTrigger, fail/timeout → CompleteTrigger, default → CheckJobPollAlerted
 	var done choiceState
 	require.NoError(t, json.Unmarshal(asl.States["IsJobDone"], &done))
-	assert.Equal(t, "IncrementJobPollElapsed", done.Default)
+	assert.Equal(t, "CheckJobPollAlerted", done.Default)
 	// Success now routes directly to CompleteTrigger (post-run moved to stream-based).
 	foundComplete := false
 	for _, c := range done.Choices {
@@ -455,36 +459,6 @@ func TestASL_CancelSLACatchDoesNotBlock(t *testing.T) {
 	require.NotEmpty(t, cancel.Catch)
 	assert.Equal(t, "Done", cancel.Catch[0].Next,
 		"CancelSLASchedules catch should continue to Done, not block pipeline")
-}
-
-func TestASL_JobPollExhaustionFlow(t *testing.T) {
-	asl := loadASL(t)
-
-	// IncrementJobPollElapsed → CheckJobPollExhausted
-	var inc stateBase
-	require.NoError(t, json.Unmarshal(asl.States["IncrementJobPollElapsed"], &inc))
-	assert.Equal(t, "CheckJobPollExhausted", inc.Next)
-
-	// CheckJobPollExhausted: exhausted → JobPollExhausted, default → WaitForJob
-	var check choiceState
-	require.NoError(t, json.Unmarshal(asl.States["CheckJobPollExhausted"], &check))
-	assert.Equal(t, "WaitForJob", check.Default)
-	require.NotEmpty(t, check.Choices)
-	assert.Equal(t, "JobPollExhausted", check.Choices[0].Next)
-
-	// JobPollExhausted → InjectTimeoutEvent
-	var exhausted taskState
-	require.NoError(t, json.Unmarshal(asl.States["JobPollExhausted"], &exhausted))
-	assert.Equal(t, "InjectTimeoutEvent", exhausted.Next)
-
-	// InjectTimeoutEvent → CompleteTrigger
-	var inject stateBase
-	require.NoError(t, json.Unmarshal(asl.States["InjectTimeoutEvent"], &inject))
-	assert.Equal(t, "CompleteTrigger", inject.Next)
-
-	// JobPollExhausted Catch falls through to InjectTimeoutEvent (best-effort)
-	require.NotEmpty(t, exhausted.Catch)
-	assert.Equal(t, "InjectTimeoutEvent", exhausted.Catch[0].Next)
 }
 
 func TestASL_CompleteTriggerFailurePath(t *testing.T) {

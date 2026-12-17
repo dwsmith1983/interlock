@@ -137,13 +137,13 @@ SetRunStatus → CheckCancelSLA → CancelSLASchedules
 
 ### State Summary
 
-The Step Functions state machine has 33 states:
+The Step Functions state machine has 37 states:
 
 1. **Evaluation loop**: evaluates validation rules at a configurable interval. When all rules pass, triggers the job. If the evaluation window expires, ValidationExhausted ends the execution without the SLA cleanup, since no job ran. Before the run date's cutoff, a first run is released: the orchestrator writes an `evaluation-released` job row, deletes the trigger row and publishes `EVALUATION_RELEASED` (not an alert), so the next trigger sensor write or watchdog pass can start evaluation again until the cutoff, and the date's SLA schedules still fire. For a rerun it publishes `VALIDATION_EXHAUSTED` and sets `FAILED_FINAL`, and the run's unfired SLA schedules fire and are suppressed because the run is finished. At or after the cutoff, a first run publishes `SENSOR_DEADLINE_EXPIRED` and then sets `FAILED_FINAL`. An evaluation still running at the cutoff, for a first run, ends that way too instead of launching the job.
 
 2. **SLA scheduling**: not a state machine step. The watchdog creates one-time EventBridge Scheduler entries for the SLA warning and breach of each run date that has a `RUN#` row, at most 6 hours before the warning. The Scheduler fires alerts independently at exact timestamps.
 
-3. **Job polling**: polls the triggered job for completion via `check-job` mode. A terminal event (success, fail, timeout) goes to CompleteTrigger. When it starts a retry, the execution ends and the retry's execution keeps the SLA schedules; otherwise the run goes on to SLA cleanup.
+3. **Job polling**: polls the triggered job for completion via `check-job` mode. A terminal event (success, fail, timeout) goes to CompleteTrigger. When `jobPollWindowSeconds` passes first, the orchestrator publishes `JOB_RUNNING_LONG` once and polling goes on, the interval doubling up to 900 seconds, until the job reports. The execution timeout is the hard stop. When it starts a retry, the execution ends and the retry's execution keeps the SLA schedules; otherwise the run goes on to SLA cleanup.
 
 4. **SLA cleanup**: cancels unfired SLA Scheduler entries and publishes `SLA_MET` if the run completed before the breach time (judged by how this execution's run ended, which the state machine passes to the step, since a rerun may already hold the trigger row), and `SLA_BREACH` once the breach time has passed. A date gets one verdict from this step, from the first run that yields one, recorded as `slaVerdict` on its trigger row: the cleanup of a later rerun (late data, drift or manual) publishes neither, even one that ends after the breach time. A first run that yields no verdict (it failed before the breach time) leaves its rerun to be judged.
 
@@ -161,6 +161,7 @@ All lifecycle events are published to a custom EventBridge event bus. The main t
 | `JOB_FAILED` | Triggered job failed |
 | `JOB_CANCELLED` | Triggered job was cancelled; the date ends without a retry |
 | `JOB_OUTCOME_UNKNOWN` | Triggered job may or may not have run; the date ends without a retry and the problem reminds until a run of the date completes |
+| `JOB_RUNNING_LONG` | Triggered job is still running when its poll window passes, and polling goes on (once per run, Slack only) |
 | `SLA_WARNING` | SLA warning deadline reached |
 | `SLA_BREACH` | SLA breach deadline reached |
 | `SLA_MET` | Run completed before the SLA breach time |
@@ -207,7 +208,7 @@ Consumers subscribe to events by creating EventBridge rules that match on `sourc
 
 ## Automatic Retries
 
-When a triggered job fails or times out (including a closed job poll window), the run's own CompleteTrigger step decides whether to retry. It is the only actor that does; the stream-router just publishes `JOB_FAILED` for the `fail` or `timeout` row, `JOB_CANCELLED` when the row's category is `CANCELLED`, or `JOB_OUTCOME_UNKNOWN` when it is `OUTCOME_UNKNOWN`.
+When a triggered job fails or times out, the run's own CompleteTrigger step decides whether to retry. It is the only actor that does; the stream-router just publishes `JOB_FAILED` for the `fail` or `timeout` row, `JOB_CANCELLED` when the row's category is `CANCELLED`, or `JOB_OUTCOME_UNKNOWN` when it is `OUTCOME_UNKNOWN`.
 
 1. If the date is excluded by the calendar, publish `PIPELINE_EXCLUDED` and mark the trigger as `FAILED_FINAL`; an excluded date is never retried
 2. Read the number of retries so far from the execution name's `-r{N}` suffix (none means 0), and the failure category from the run's own job log row (`PERMANENT` uses `job.maxCodeRetries`, default 1; `OUTCOME_UNKNOWN` and `CANCELLED` have no budget, see step 3; anything else, or no row, uses `job.maxRetries`)

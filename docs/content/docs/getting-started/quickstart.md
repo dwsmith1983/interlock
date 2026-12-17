@@ -96,7 +96,7 @@ job:
   maxRetries: 1
 ```
 
-A 2xx response only means the job was accepted. An `http` job must then write its result to the joblog table, or the run waits until its poll window ends (1 hour by default) and fails as a timeout; see [Reporting the result](../../configuration/triggers/#reporting-the-result). For a first run, a `glue`, `emr`, `emr-serverless`, `step-function` or `lambda` job is simpler: Interlock gets the result from AWS itself.
+A 2xx response only means the job was accepted. An `http` job must then write its result to the joblog table, or the run sends `JOB_RUNNING_LONG` when its poll window passes (1 hour by default) and keeps waiting until the execution timeout (4 hours by default) ends the date with `SFN_TIMEOUT`; see [Reporting the result](../../configuration/triggers/#reporting-the-result). For a first run, a `glue`, `emr`, `emr-serverless`, `step-function` or `lambda` job is simpler: Interlock gets the result from AWS itself.
 
 ### Pipeline Config Reference
 

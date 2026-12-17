@@ -141,21 +141,18 @@ func triggerRunning(ctx context.Context, d *lambda.Deps, input lambda.Orchestrat
 	return false, nil
 }
 
-// handleJobPollExhausted writes a timeout row for the run when the job poll
-// window closes without a terminal result. The stream-router publishes
-// JOB_FAILED from the row, and CompleteTrigger (fed event=timeout by
-// InjectTimeoutEvent) decides whether to retry. The ASL treats this state as
-// best effort, so that decision never depends on the row.
-func handleJobPollExhausted(ctx context.Context, d *lambda.Deps, input lambda.OrchestratorInput) (lambda.OrchestratorOutput, error) {
-	if err := d.Store.WriteJobEvent(ctx, input.PipelineID, input.ScheduleID, input.Date,
-		types.JobEventTimeout, input.RunID, 0, "job poll window exhausted"); err != nil {
-		return lambda.OrchestratorOutput{}, fmt.Errorf("write job poll timeout joblog: %w", err)
+// handleJobRunningLong alerts once that a job is still running when its poll
+// window passes. It writes no job row: the run keeps polling and its own
+// result goes to CompleteTrigger. A failed publish fails the state, which the
+// ASL retries and then continues polling without the alert.
+func handleJobRunningLong(ctx context.Context, d *lambda.Deps, input lambda.OrchestratorInput) (lambda.OrchestratorOutput, error) {
+	msg := fmt.Sprintf("job for %s still running after its %ds poll window; Interlock keeps polling and takes its result",
+		input.PipelineID, input.PollWindowSeconds)
+	detail := map[string]interface{}{"runId": input.RunID, "pollWindowSeconds": input.PollWindowSeconds}
+	if err := lambda.PublishEvent(ctx, d, string(types.EventJobRunningLong), input.PipelineID, input.ScheduleID, input.Date, msg, detail); err != nil {
+		return lambda.OrchestratorOutput{}, fmt.Errorf("publish %s: %w", types.EventJobRunningLong, err)
 	}
-
-	return lambda.OrchestratorOutput{
-		Mode:   "job-poll-exhausted",
-		Status: "exhausted",
-	}, nil
+	return lambda.OrchestratorOutput{Mode: "job-running-long"}, nil
 }
 
 // handleTriggerExhausted ends a date whose launch ran out of retries: it

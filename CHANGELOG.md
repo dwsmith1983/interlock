@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrading
+
+The job poll window (`job.jobPollWindowSeconds`) is an alert point, not a timeout: the hard stop for a long job is the execution timeout, `sfn_timeout_seconds`. Apply the module so the alert rule matches `JOB_RUNNING_LONG`, and add it to any EventBridge rule of your own that sends Slack warnings.
+
+### Changed
+
+- **A job still running when its poll window passes is polled on, not relaunched.** The run publishes `JOB_RUNNING_LONG` once (yellow, Slack only, detail `runId` and `pollWindowSeconds`) and keeps polling the same run, the wait between polls doubling from the job check interval up to 900 seconds (an interval already at 900 or more keeps its value). The job's own result (`success`, `fail`, or a `timeout` it reports itself) then goes to CompleteTrigger as any result does, so a late failure is retried under `maxRetries` or `maxCodeRetries`. At the execution timeout the watchdog ends the date with `SFN_TIMEOUT`. Before, the closed window wrote a `timeout` row with no category, which CompleteTrigger read as `TRANSIENT` and retried with a new run ID while the first job could still be running, and a status call or job row write that kept failing ended the same way. The orchestrator mode `job-poll-exhausted` is replaced by `job-running-long`.
+
 ## [0.12.1] - 2026-12-17
 
 ### Upgrading from 0.12.0

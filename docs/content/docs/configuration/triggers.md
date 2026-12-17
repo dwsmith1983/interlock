@@ -153,11 +153,13 @@ What a row does:
   earlier one, has an invalid date, or belongs to a schedule and date with no
   trigger row (no dry-run marker, for a dry-run pipeline) is not reported.
 
-A job that never reports: when `job.jobPollWindowSeconds` (default 3600) passes
-with no result row for the run, the orchestrator writes a `timeout` row for the
-run (reported as `JOB_FAILED`) and CompleteTrigger treats it like any other
-timeout, retrying while the budget lasts. Set the window to cover the job's
-runtime. A `fail` or `timeout` that arrives after its execution has ended, or
+A job that runs long: when `job.jobPollWindowSeconds` (default 3600) passes
+with no result row for the run, Interlock publishes `JOB_RUNNING_LONG` once and
+keeps polling, the wait between polls doubling up to 15 minutes. The job is
+never launched again, and the row it writes later decides the run as any
+result does. The execution timeout (`sfn_timeout_seconds`) is the hard stop:
+the watchdog then ends the date with `SFN_TIMEOUT`. Set the window to the
+job's usual runtime. A `fail` or `timeout` that arrives after its execution has ended, or
 for a run ID that is not the current attempt's, publishes `JOB_FAILED` and is
 otherwise ignored; a row it leaves `RUNNING` is closed by the watchdog with
 `SFN_TIMEOUT` once its stale deadline (`staleAt`, `sfn_timeout_seconds` plus 30
@@ -603,7 +605,7 @@ After a job executes, the orchestrator Lambda polls for completion using the ret
 | `databricks` | `GET /api/2.1/jobs/runs/get` | life cycle `TERMINATED` with result `SUCCESS` | `TERMINATED` with result `CANCELED` (`CANCELLED`); `TERMINATED` with any other result, `INTERNAL_ERROR` (`TRANSIENT`); `SKIPPED` (`PERMANENT`) |
 | `airflow` | `GET /api/v1/dags/{dag_id}/dagRuns/{dag_run_id}` (`/api/v2/...` with `apiVersion: 3`) | `success` | `failed` (no category, so `maxRetries` applies) |
 
-Any other state counts as still running, and the next check comes 60 seconds later (a fixed interval: no pipeline field or module variable sets it). A status call that fails (an AWS or HTTP error) is logged and also counts as still running, as does a finished job whose job log row could not be written: the next check reads the state again and writes the row. A write outage that lasts the whole poll window ends the run through the timeout path, so a job that finished can be retried under `maxRetries`. A `PERMANENT` failure is retried under `maxCodeRetries` and `TRANSIENT` and `TIMEOUT` under `maxRetries` (see [Retry Budgets](../pipelines/#retry-budgets)). A `CANCELLED` failure is never retried: the date ends `FAILED_FINAL` with `JOB_CANCELLED`.
+Any other state counts as still running, and the job is checked every 60 seconds until the poll window passes (no pipeline field or module variable sets that interval). A status call that fails (an AWS or HTTP error) is logged and also counts as still running, as does a finished job whose job log row could not be written: the next check reads the state again and writes the row. Once the poll window passes, the wait doubles after each check up to 900 seconds (an interval already at 900 or more keeps its value). A status call or a write that keeps failing keeps the run polling until the execution timeout, when the watchdog ends the date with `SFN_TIMEOUT`. A `PERMANENT` failure is retried under `maxCodeRetries` and `TRANSIENT` and `TIMEOUT` under `maxRetries` (see [Retry Budgets](../pipelines/#retry-budgets)). A `CANCELLED` failure is never retried: the date ends `FAILED_FINAL` with `JOB_CANCELLED`.
 
 A `CANCELLED` state does not always mean a person cancelled the job:
 
@@ -612,7 +614,7 @@ A `CANCELLED` state does not always mean a person cancelled the job:
 - Glue `STOPPED` follows a stop request (`BatchStopJobRun`), Step Functions `ABORTED` follows `StopExecution`, and Databricks `CANCELED` follows a cancel request. The job's own timeout is a separate state on all three (`TIMEOUT`, `TIMED_OUT`, `TIMEDOUT`).
 - Airflow has no cancel state (a run marked failed looks like any other failure), and a `lambda` job cannot be cancelled.
 
-The `airflow` and `databricks` polls send the trigger's configured headers, expanded like the trigger's own. A poll runs only when the run's URL, kept from the trigger call, has the scheme and host of the trigger config, so the headers never go elsewhere: changing a trigger's URL while a run is polling stops the polls for that run. When `job.jobPollWindowSeconds` passes, the run gets a `timeout` row and CompleteTrigger retries it like any other timeout.
+The `airflow` and `databricks` polls send the trigger's configured headers, expanded like the trigger's own. A poll runs only when the run's URL, kept from the trigger call, has the scheme and host of the trigger config, so the headers never go elsewhere: changing a trigger's URL while a run is polling stops the polls for that run. When `job.jobPollWindowSeconds` passes, the run publishes `JOB_RUNNING_LONG` once and keeps polling without relaunching the job, and the job's own result, pass or fail, goes to CompleteTrigger.
 
 The `http` and `lambda` types have no status API. An `http` job reports its own result (see [`http`](#http)); a `lambda` job's result is the call's outcome (see [`lambda`](#lambda)).
 

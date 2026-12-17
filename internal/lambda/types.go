@@ -64,7 +64,7 @@ type StatusResult struct {
 
 // OrchestratorInput is the input to the orchestrator Lambda from Step Functions.
 type OrchestratorInput struct {
-	Mode          string                 `json:"mode"` // evaluate, trigger, check-job, validation-exhausted, trigger-exhausted, infra-failure, complete-trigger, job-poll-exhausted
+	Mode          string                 `json:"mode"` // evaluate, trigger, check-job, validation-exhausted, trigger-exhausted, infra-failure, complete-trigger, job-running-long
 	PipelineID    string                 `json:"pipelineId"`
 	ScheduleID    string                 `json:"scheduleId"`
 	Date          string                 `json:"date"`
@@ -75,6 +75,7 @@ type OrchestratorInput struct {
 	ErrorInfo     map[string]interface{} `json:"errorInfo,omitempty"`     // error details from SFN Catch
 
 	ExecutionStartedAt string `json:"executionStartedAt,omitempty"` // $$.Execution.StartTime (RFC3339), for infra-failure
+	PollWindowSeconds  int    `json:"pollWindowSeconds,omitempty"`  // $.config.jobPollWindowSeconds, for job-running-long
 }
 
 // OrchestratorOutput is the output of the orchestrator Lambda.
