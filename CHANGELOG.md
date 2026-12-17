@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.1] - 2026-12-17
+
+### Upgrading from 0.12.0
+
+Apply the module with `ref` set to `v0.12.1` and the Lambda binaries built from the same tag. The apply adds `JOB_CANCELLED`, `JOB_OUTCOME_UNKNOWN` and `SENSOR_INVALID` to the alert and SNS rules. Before it:
+
+1. Make every trigger and post-run sensor row carry `date` (a `YYYY-MM-DD` or `YYYYMMDD` string), and `hour` (a string `00` to `23`) for an hourly run only. A row without a valid `date`, or with an `hour` in another form (a number, or `7` for `07`), starts nothing and publishes `SENSOR_INVALID`. This reverses 0.12.0 upgrade note 13.
+2. Add `JOB_CANCELLED` and `JOB_OUTCOME_UNKNOWN` to any EventBridge rule or event consumer of your own that matches `JOB_FAILED`, and handle `SENSOR_INVALID` there too. A cancelled job (Glue `STOPPED`, Step Functions `ABORTED` and the others under Added) ends the date without a retry, so relaunch it with a `RERUN_REQUEST`.
+3. Run `step-function` jobs on Standard state machines, since Express ones do not deduplicate the execution name. For `airflow` jobs, an `allowed_run_id_pattern` narrower than the default must allow `A-Za-z0-9_-`.
+4. Make `lambda` functions and `http` endpoints do their work once per run ID: a retried start can reach them twice.
+
 ### Added
 
 - **`JOB_CANCELLED` event and `CANCELLED` failure category.** A job row with category `CANCELLED` publishes `JOB_CANCELLED` in place of `JOB_FAILED`, sent once to Slack (red) and to the SNS topics of the pipeline's level, with no reminders. Glue `STOPPED`, an EMR step `CANCELLED`, EMR Serverless `CANCELLED`, Step Functions `ABORTED` and Databricks `CANCELED` report it, and an `http` job reports a cancel by writing `fail` with category `CANCELLED`. EMR also cancels a step after an earlier step failed or the cluster ended, and EMR Serverless cancels a run at its execution timeout (720 minutes by default), so the messages for those two name those causes. An EMR step in `INTERRUPTED` stays `TRANSIENT`. Add `JOB_CANCELLED` to any EventBridge rule of your own that matches `JOB_FAILED`.
@@ -15,9 +26,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **A sensor row with no valid run date starts nothing.** The run date comes from the row's `date` (a `YYYY-MM-DD` or `YYYYMMDD` string) and `hour` (a string `00` to `23`, optional, empty counts as absent) only, never from the clock. A row without `date`, with a `date` in another form or stored as a number, or with a present `hour` in another form is rejected: no trigger lock, no execution, no late-data check, no post-run check, and `SENSOR_INVALID` reports it. Before, a missing or bad `date` took the current UTC date and a bad `hour` was dropped, so the row started or checked a date nobody named. The watchdog's sensor-trigger reconciliation skips such a row with an info log, so a dateless passing sensor starts no new day's run. Upgrading: put `date` (and `hour` for an hourly run) in every trigger and post-run sensor your writers send, plain keys and keys written once per period alike. This reverses 0.12.0 upgrade note 13, which let a post-run sensor for the current UTC date leave `date` out.
-
 - **A cancelled job ends the date without a retry.** CompleteTrigger sets `FAILED_FINAL` for a `CANCELLED` row whatever `maxRetries` and `maxCodeRetries` allow, and publishes no `RETRY_EXHAUSTED`. A `RERUN_REQUEST` runs the date again under `maxManualReruns`. A dry-run pipeline reports `DRY_RUN_RETRY_EXHAUSTED` with `reason: cancelled`. Before, these states were `TRANSIENT` and retried under `maxRetries`.
-- **A job whose outcome is unknown publishes `JOB_OUTCOME_UNKNOWN` and reminds.** A job row with category `OUTCOME_UNKNOWN` (a `lambda` job still running at the end of the orchestrator's wait, or a `glue` or `emr` launch whose result is unknown) publishes `JOB_OUTCOME_UNKNOWN` in place of `JOB_FAILED`, with the message `job outcome unknown for <pipeline>, not retried: check whether the job ran, then rerun the date or stop the reminders`. It goes to Slack (red) and to the SNS topics of the pipeline's level, and it opens a problem that reminds at the level's interval until a run of the date completes or a `STOP_REMINDERS#` row stops it; a late `success` row for the same run does not clear it. Before, `JOB_FAILED` paged once and nothing reminded while the job might have run twice or not at all. An orchestrator attempt that finds the run's `OUTCOME_UNKNOWN` row already written, because the attempt before it lost its result, writes no second row, so the alert goes out once. A dry-run pipeline reports `DRY_RUN_RETRY_EXHAUSTED` with `reason: outcome unknown` for such a row, where it reported `DRY_RUN_WOULD_RETRY` before. Add `JOB_OUTCOME_UNKNOWN` to any EventBridge rule of your own that matches `JOB_FAILED`.
+- **A job whose outcome is unknown publishes `JOB_OUTCOME_UNKNOWN` and reminds.** A job row with category `OUTCOME_UNKNOWN` (a `lambda` job still running at the end of the orchestrator's wait, or a `glue` or `emr` launch whose result is unknown) publishes `JOB_OUTCOME_UNKNOWN` in place of `JOB_FAILED`, with the message `job outcome unknown for <pipeline>, not retried: check whether the job ran, then rerun the date or stop the reminders`. It goes to Slack (red) and to the SNS topics of the pipeline's level, and it opens a problem that reminds at the level's interval until a run of the date completes or a `STOP_REMINDERS#` row stops it. A late `success` row for the same run does not clear it. Before, `JOB_FAILED` paged once and nothing reminded while the job might have run twice or not at all. An orchestrator attempt that finds the run's `OUTCOME_UNKNOWN` row already written, because the attempt before it lost its result, writes no second row, so the alert goes out once. A dry-run pipeline reports `DRY_RUN_RETRY_EXHAUSTED` with `reason: outcome unknown` for such a row, where it reported `DRY_RUN_WOULD_RETRY` before. Add `JOB_OUTCOME_UNKNOWN` to any EventBridge rule of your own that matches `JOB_FAILED`.
 
 ### Fixed
 
@@ -837,6 +847,7 @@ Initial release of the Interlock STAMP-based safety framework for data pipeline 
 
 Released under the [Elastic License 2.0](LICENSE).
 
+[0.12.1]: https://github.com/dwsmith1983/interlock/releases/tag/v0.12.1
 [0.12.0]: https://github.com/dwsmith1983/interlock/releases/tag/v0.12.0
 [0.11.0]: https://github.com/dwsmith1983/interlock/releases/tag/v0.11.0
 [0.10.0]: https://github.com/dwsmith1983/interlock/releases/tag/v0.10.0

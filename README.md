@@ -359,7 +359,7 @@ Interlock ships as a **reusable Terraform module** — no framework code in your
 
 ```hcl
 module "interlock" {
-  source = "github.com/dwsmith1983/interlock//deploy/terraform?ref=v0.12.0"
+  source = "github.com/dwsmith1983/interlock//deploy/terraform?ref=v0.12.1"
 
   environment    = "prod"
   dist_path      = "path/to/interlock/deploy/dist"  # output of ./deploy/build.sh
@@ -368,7 +368,7 @@ module "interlock" {
 }
 ```
 
-`v0.12.0` is an example: set `ref` to the release tag you built `dist_path` from, so the module and the Lambda binaries match. The module declares no provider, so configure the AWS provider in your own Terraform.
+`v0.12.1` is an example: set `ref` to the release tag you built `dist_path` from, so the module and the Lambda binaries match. The module declares no provider, so configure the AWS provider in your own Terraform.
 
 The module creates all required infrastructure: DynamoDB tables, Lambda functions, Step Functions state machine, EventBridge rules, CloudWatch alarms, and IAM roles. See the [deployment docs](https://dwsmith1983.github.io/interlock/docs/deployment/terraform/) for the full variable reference.
 
