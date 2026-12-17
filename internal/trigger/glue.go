@@ -33,7 +33,8 @@ type CloudWatchLogsAPI interface {
 // configuration), not a group.
 const glueInsightsLogGroup = "/aws-glue/jobs/logs-v2"
 
-// ExecuteGlue starts an AWS Glue job run.
+// ExecuteGlue starts an AWS Glue job run in one attempt; launchError says
+// which errors it returns.
 func ExecuteGlue(ctx context.Context, cfg *types.GlueTriggerConfig, client GlueAPI) (map[string]interface{}, error) {
 	if cfg.JobName == "" {
 		return nil, fmt.Errorf("glue trigger: jobName is required")
@@ -44,9 +45,10 @@ func ExecuteGlue(ctx context.Context, cfg *types.GlueTriggerConfig, client GlueA
 		Arguments: cfg.Arguments,
 	}
 
-	out, err := client.StartJobRun(ctx, input)
+	// One attempt: the SDK's retryer would resend a launch whose answer was lost.
+	out, err := client.StartJobRun(ctx, input, func(o *glue.Options) { o.Retryer = aws.NopRetryer{} })
 	if err != nil {
-		return nil, fmt.Errorf("glue trigger: StartJobRun failed: %w", err)
+		return nil, launchError(fmt.Errorf("glue trigger: StartJobRun failed: %w", err))
 	}
 
 	runID := ""

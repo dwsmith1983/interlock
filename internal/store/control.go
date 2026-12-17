@@ -812,10 +812,18 @@ func (s *Store) RefreshRunningTriggerLock(ctx context.Context, pipelineID, sched
 // ErrTriggerNotFound means MarkTriggerStarted found no trigger row to mark.
 var ErrTriggerNotFound = errors.New("trigger row not found")
 
+// ErrLaunchInterrupted means MarkTriggerStarted found the trigger row already
+// marked as launching by the same run: an earlier attempt did not finish its
+// launch, so the job may be running.
+var ErrLaunchInterrupted = errors.New("an earlier attempt of this run did not finish its launch")
+
 // MarkTriggerStarted sets the trigger row's startedAt to at (RFC3339 UTC; a later start
-// overwrites it). It never creates the row: without one it wraps ErrTriggerNotFound.
-func (s *Store) MarkTriggerStarted(ctx context.Context, pipelineID, schedule, date string, at time.Time) error {
-	_, err := s.Client.UpdateItem(ctx, &dynamodb.UpdateItemInput{
+// overwrites it). A non-empty launching (the run ID) is also set as the row's
+// launching mark, unless the row already holds that value, which wraps
+// ErrLaunchInterrupted and changes nothing. It never creates the row: without
+// one it wraps ErrTriggerNotFound.
+func (s *Store) MarkTriggerStarted(ctx context.Context, pipelineID, schedule, date string, at time.Time, launching string) error {
+	in := &dynamodb.UpdateItemInput{
 		TableName: &s.ControlTable,
 		Key: map[string]ddbtypes.AttributeValue{
 			"PK": &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK(pipelineID)},
@@ -826,13 +834,49 @@ func (s *Store) MarkTriggerStarted(ctx context.Context, pipelineID, schedule, da
 		ExpressionAttributeValues: map[string]ddbtypes.AttributeValue{
 			":t": &ddbtypes.AttributeValueMemberS{Value: at.UTC().Format(time.RFC3339)},
 		},
-	})
+	}
+	if launching != "" {
+		in.ConditionExpression = aws.String("attribute_exists(PK) AND attribute_not_exists(launching) OR attribute_exists(PK) AND launching <> :run")
+		in.UpdateExpression = aws.String("SET startedAt = :t, launching = :run")
+		in.ExpressionAttributeValues[":run"] = &ddbtypes.AttributeValueMemberS{Value: launching}
+		in.ReturnValuesOnConditionCheckFailure = ddbtypes.ReturnValuesOnConditionCheckFailureAllOld
+	}
+	_, err := s.Client.UpdateItem(ctx, in)
 	if err != nil {
 		var ccfe *ddbtypes.ConditionalCheckFailedException
 		if errors.As(err, &ccfe) {
 			err = ErrTriggerNotFound
+			if len(ccfe.Item) > 0 {
+				err = ErrLaunchInterrupted
+			}
 		}
 		return fmt.Errorf("mark trigger started %q/%s/%s: %w", pipelineID, schedule, date, err)
+	}
+	return nil
+}
+
+// ClearLaunching removes the trigger row's launching mark when it still names
+// runID, so the next attempt of the run may launch again. A row without that
+// mark is left as it is.
+func (s *Store) ClearLaunching(ctx context.Context, pipelineID, schedule, date, runID string) error {
+	_, err := s.Client.UpdateItem(ctx, &dynamodb.UpdateItemInput{
+		TableName: &s.ControlTable,
+		Key: map[string]ddbtypes.AttributeValue{
+			"PK": &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK(pipelineID)},
+			"SK": &ddbtypes.AttributeValueMemberS{Value: types.TriggerSK(schedule, date)},
+		},
+		ConditionExpression: aws.String("launching = :run"),
+		UpdateExpression:    aws.String("REMOVE launching"),
+		ExpressionAttributeValues: map[string]ddbtypes.AttributeValue{
+			":run": &ddbtypes.AttributeValueMemberS{Value: runID},
+		},
+	})
+	if err != nil {
+		var ccfe *ddbtypes.ConditionalCheckFailedException
+		if errors.As(err, &ccfe) {
+			return nil
+		}
+		return fmt.Errorf("clear launching mark %q/%s/%s: %w", pipelineID, schedule, date, err)
 	}
 	return nil
 }

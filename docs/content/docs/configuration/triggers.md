@@ -234,6 +234,28 @@ job:
 | `jobName` | string | Glue job name (required) |
 | `arguments` | map | Job arguments (keys prefixed with `--`); Interlock adds `--par_day` and, for hourly dates, `--par_hour` |
 
+`StartJobRun` takes no idempotency token, so Interlock never sends it twice for
+one run. The call makes one attempt, with the AWS SDK's own retries off, and
+before it the trigger row records the run as launching. When that mark cannot
+be written, the attempt fails before the call.
+
+- When Glue refuses the call (throttling, such as `ThrottlingException`; an
+  authentication or permission error, such as `AccessDeniedException`;
+  `ValidationException`, `InvalidInputException`, `EntityNotFoundException`,
+  `ConcurrentRunsExceededException`, `ResourceNumberLimitExceededException`),
+  no run started. The mark is removed and only the Trigger state tries again,
+  with its waits and `trigger_max_attempts`, not the SDK's quick retries.
+- Any other failure (a timeout, a reset connection, a 5xx, Glue's
+  `OperationTimeoutException`) may follow a run Glue started. The run gets a
+  `fail` row with category `OUTCOME_UNKNOWN`, its `JOB_FAILED` alert carries the
+  error, and CompleteTrigger sets `FAILED_FINAL` without a retry.
+- An attempt that finds its own run's mark, because the attempt before it
+  stopped during the launch, ends the same way without calling Glue.
+
+After an `OUTCOME_UNKNOWN`, look for the date's run in the job's run history and
+send a [rerun request](../pipelines/#retry-and-rerun-policy) only if none started. The job's
+`MaxConcurrentRuns` is a second guard against overlapping runs.
+
 **Returned metadata**: `glue_job_name`, `glue_job_run_id` -- used by the orchestrator to poll `GetJobRun`.
 
 ### `emr`
@@ -257,6 +279,14 @@ job:
 | `stepName` | string | Name of the step (required) |
 | `command` | string | JAR the step runs, such as an S3 URI (required) |
 | `arguments` | map | Step arguments, sent as `key=value` in key order; Interlock adds `--par_day` (`--par_day=20260301`) and, for hourly dates, `--par_hour`, replacing a configured value of the same key |
+
+`AddJobFlowSteps` takes no idempotency token either, and a step is launched
+under the same rules as a [Glue run](#glue): one attempt, a refusal
+(throttling, an authentication or permission error, `ValidationException`,
+`InvalidRequestException`) retried by the Trigger state only, and any other failure
+ending the run `OUTCOME_UNKNOWN`. EMR's `InternalServerError` counts as unknown.
+Before a rerun, check the cluster's steps for one named `stepName` that the
+failed attempt may have added.
 
 **Returned metadata**: `emr_cluster_id`, `emr_step_id` -- used by the orchestrator to poll `DescribeStep`.
 

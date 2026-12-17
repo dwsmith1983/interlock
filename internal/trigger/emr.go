@@ -6,6 +6,7 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/emr"
 	emrtypes "github.com/aws/aws-sdk-go-v2/service/emr/types"
 	"github.com/dwsmith1983/interlock/pkg/types"
@@ -17,7 +18,8 @@ type EMRAPI interface {
 	DescribeStep(ctx context.Context, params *emr.DescribeStepInput, optFns ...func(*emr.Options)) (*emr.DescribeStepOutput, error)
 }
 
-// ExecuteEMR adds a step to an existing EMR cluster.
+// ExecuteEMR adds a step to an existing EMR cluster in one attempt;
+// launchError says which errors it returns.
 func ExecuteEMR(ctx context.Context, cfg *types.EMRTriggerConfig, client EMRAPI) (map[string]interface{}, error) {
 	if cfg.ClusterID == "" {
 		return nil, fmt.Errorf("emr trigger: clusterId is required")
@@ -50,9 +52,10 @@ func ExecuteEMR(ctx context.Context, cfg *types.EMRTriggerConfig, client EMRAPI)
 		},
 	}
 
-	out, err := client.AddJobFlowSteps(ctx, input)
+	// One attempt: the SDK's retryer would resend a step whose answer was lost.
+	out, err := client.AddJobFlowSteps(ctx, input, func(o *emr.Options) { o.Retryer = aws.NopRetryer{} })
 	if err != nil {
-		return nil, fmt.Errorf("emr trigger: AddJobFlowSteps failed: %w", err)
+		return nil, launchError(fmt.Errorf("emr trigger: AddJobFlowSteps failed: %w", err))
 	}
 
 	stepID := ""
