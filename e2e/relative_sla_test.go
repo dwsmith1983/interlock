@@ -91,7 +91,7 @@ func TestScenarioDryRunRelativeSLA(t *testing.T) {
 			if tc.rulesLater {
 				waitFor(t, deliverTimeout, tc.id+" first sensor arrival", func() bool { return arrivalAt(t, tc.id, dryRunArrival+date) != "" })
 				advanceTo(t, start.Add(3*time.Hour))
-				writeSensor(t, tc.id, "upstream", map[string]interface{}{"status": "ready"})
+				writeSensor(t, tc.id, "upstream", map[string]interface{}{"status": "ready", "date": date})
 				// A changed item, so the stream carries the second write.
 				writeSensor(t, tc.id, scenarioSensor, map[string]interface{}{"status": "ready", "date": date, "attempt": 2})
 			}

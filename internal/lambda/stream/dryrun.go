@@ -53,6 +53,7 @@ func handleDryRunTrigger(ctx context.Context, d *lambda.Deps, cfg *types.Pipelin
 	if err != nil {
 		return fmt.Errorf("get sensors for dry-run %q: %w", pipelineID, err)
 	}
+	lambda.DropOtherRunDateSensors(sensors, date)
 	lambda.RemapPerPeriodSensors(sensors, date)
 
 	result := validation.EvaluateRules(cfg.Validation.Trigger, cfg.Validation.Rules, sensors, now)

@@ -35,17 +35,14 @@ func handleSensorEvent(ctx context.Context, d *lambda.Deps, pk, sk string, recor
 	// Check if this sensor key matches the trigger condition: the key itself
 	// or a per-period key like "hourly-status#2026-03-03T18".
 	sensorKey := strings.TrimPrefix(sk, "SENSOR#")
+	sensorData := lambda.ExtractSensorData(record.Change.NewImage)
 	if !lambda.SensorKeyMatches(sensorKey, trigger.Key) {
 		// Trigger key doesn't match — check if this sensor matches a post-run rule.
 		if cfg.PostRun != nil && lambda.MatchesPostRunRule(sensorKey, cfg.PostRun.Rules) {
-			sensorData := lambda.ExtractSensorData(record.Change.NewImage)
 			return handlePostRunSensorEvent(ctx, d, cfg, pipelineID, sensorKey, sensorData, record.Change.ApproximateCreationDateTime.Time)
 		}
-		return nil
+		return reportDatelessRuleSensor(ctx, d, cfg, pipelineID, sensorKey, sensorData)
 	}
-
-	// Extract sensor data from the stream record's NewImage.
-	sensorData := lambda.ExtractSensorData(record.Change.NewImage)
 
 	// Capture current time once for consistent use across rule evaluation,
 	// the cutoff and the late-data check.
@@ -65,7 +62,7 @@ func handleSensorEvent(ctx context.Context, d *lambda.Deps, pk, sk string, recor
 			"sensor", sensorKey,
 			"reason", result.Reason,
 		)
-		return nil
+		return reportDatelessRuleSensor(ctx, d, cfg, pipelineID, sensorKey, sensorData)
 	}
 
 	// The run date comes from the row alone. A passing row without a valid
@@ -154,6 +151,23 @@ func handleSensorEvent(ctx context.Context, d *lambda.Deps, pk, sk string, recor
 		"schedule", scheduleID,
 		"date", date,
 	)
+	return nil
+}
+
+// reportDatelessRuleSensor reports a write to a validation rule's sensor key
+// whose row names no valid run date: such a row never counts for a run. A
+// passing trigger sensor that is also a rule sensor is reported as the
+// trigger, and the shared marker keeps it to one report.
+func reportDatelessRuleSensor(ctx context.Context, d *lambda.Deps, cfg *types.PipelineConfig, pipelineID, sensorKey string, sensorData map[string]interface{}) error {
+	_, defect := lambda.ResolveExecutionDate(sensorData)
+	if defect == nil {
+		return nil
+	}
+	for _, rule := range cfg.Validation.Rules {
+		if lambda.SensorKeyMatches(sensorKey, rule.Key) {
+			return lambda.ReportInvalidSensor(ctx, d, pipelineID, rule.Key, sensorKey, lambda.SensorRoleRule, *defect)
+		}
+	}
 	return nil
 }
 

@@ -1,9 +1,11 @@
 package orchestrator_test
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
+	"log/slog"
 	"slices"
 	"strings"
 	"testing"
@@ -134,7 +136,7 @@ func TestEvaluate_Cutoff(t *testing.T) {
 			now := tt.calls[0].now
 			d, mem, rec := cutoffDeps(t, cfg, &now)
 			if !tt.noSensor {
-				if err := d.Store.WriteSensor(ctx, "p", cmp.Or(tt.sensorKey, "upstream"), map[string]interface{}{"status": "ok"}); err != nil {
+				if err := d.Store.WriteSensor(ctx, "p", cmp.Or(tt.sensorKey, "upstream"), map[string]interface{}{"status": "ok", "date": cutoffDate}); err != nil {
 					t.Fatalf("write sensor: %v", err)
 				}
 			}
@@ -175,6 +177,77 @@ func TestEvaluate_Cutoff(t *testing.T) {
 				if strings.HasPrefix(strAttr(t, item, "SK"), "TRIGGER#") {
 					t.Errorf("control item %v, want no trigger row", item)
 				}
+			}
+		})
+	}
+}
+
+// TestEvaluate_RuleSensorRunDate: a rule sensor counts only for the run its
+// date names. One dated for another run, or with no date, leaves the rule
+// failed and is logged with its key, its date and the run date, unless the
+// run's own sensor for the rule is there too.
+func TestEvaluate_RuleSensorRunDate(t *testing.T) {
+	const notDated = "rule sensor not dated for this run"
+	type sensors = map[string]map[string]interface{}
+	tests := []struct {
+		name       string
+		runDate    string // "" for cutoffDate
+		sensors    sensors
+		wantStatus string
+		wantLog    []string
+	}{
+		{name: "SameDatePasses", sensors: sensors{"upstream": {"date": cutoffDate}}, wantStatus: "passed"},
+		{name: "YesterdayFails", sensors: sensors{"upstream": {"date": "2026-03-09"}}, wantStatus: "not_ready",
+			wantLog: []string{notDated, "sensor=upstream", "sensorDate=2026-03-09", "runDate=" + cutoffDate}},
+		{name: "NoDateFails", sensors: sensors{"upstream": {"status": "ok"}}, wantStatus: "not_ready",
+			wantLog: []string{notDated, "sensor=upstream", "sensorDate=missing", "runDate=" + cutoffDate}},
+		{name: "PerPeriodKeyOtherDateFails", sensors: sensors{"upstream#2026-03-10": {"date": "2026-03-09"}}, wantStatus: "not_ready",
+			wantLog: []string{notDated, "sensor=upstream#2026-03-10", "sensorDate=2026-03-09"}},
+		{name: "PlainKeyOtherDateWithPerPeriodKeyPasses", wantStatus: "passed",
+			sensors: sensors{"upstream": {"date": "2026-03-09"}, "upstream#20260310": {"date": cutoffDate}}},
+		{name: "HourlyRunOtherHourFails", runDate: "2026-03-10T07", sensors: sensors{"upstream": {"date": cutoffDate, "hour": "06"}},
+			wantStatus: "not_ready", wantLog: []string{notDated, "sensorDate=2026-03-10T06", "runDate=2026-03-10T07"}},
+		{name: "HourlyRunDateOnlyPasses", runDate: "2026-03-10T07", sensors: sensors{"upstream": {"date": cutoffDate}}, wantStatus: "passed"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			now := at(0, 12, 0)
+			d, _, rec := cutoffDeps(t, cutoffCfg(), &now)
+			var logs bytes.Buffer
+			d.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+			for key, data := range tt.sensors {
+				if err := d.Store.WriteSensor(ctx, "p", key, data); err != nil {
+					t.Fatalf("write sensor: %v", err)
+				}
+			}
+			// A stale per-period row of another date is history, not logged.
+			if err := d.Store.WriteSensor(ctx, "p", "upstream#2026-03-01", map[string]interface{}{"date": "2026-03-01"}); err != nil {
+				t.Fatalf("write sensor: %v", err)
+			}
+
+			out, err := orchestrator.HandleOrchestrator(ctx, d, lambda.OrchestratorInput{
+				Mode: "evaluate", PipelineID: "p", ScheduleID: "s", Date: cmp.Or(tt.runDate, cutoffDate),
+			})
+			if err != nil {
+				t.Fatalf("evaluate must not return a Lambda error, got %v", err)
+			}
+			if out.Status != tt.wantStatus {
+				t.Errorf("status = %q, want %q (results %+v)", out.Status, tt.wantStatus, out.Results)
+			}
+			if tt.wantStatus == "passed" && !slices.Equal(eventList(rec), []string{string(types.EventValidationPassed)}) {
+				t.Errorf("events = %v, want VALIDATION_PASSED", eventList(rec))
+			}
+			for _, want := range tt.wantLog {
+				if !strings.Contains(logs.String(), want) {
+					t.Errorf("logs missing %q:\n%s", want, logs.String())
+				}
+			}
+			if tt.wantLog == nil && strings.Contains(logs.String(), notDated) {
+				t.Errorf("logs = %s, want no %q line", logs.String(), notDated)
+			}
+			if strings.Contains(logs.String(), "upstream#2026-03-01") {
+				t.Errorf("logs = %s, want the stale per-period row not logged", logs.String())
 			}
 		})
 	}

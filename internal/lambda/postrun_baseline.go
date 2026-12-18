@@ -24,6 +24,9 @@ func CapturePostRunBaseline(ctx context.Context, d *Deps, pipelineID, scheduleID
 		return fmt.Errorf("get sensors: %w", err)
 	}
 
+	// A sensor for another run must not become the baseline a later drift
+	// check compares with.
+	DropOtherRunDateSensors(sensors, date)
 	RemapPerPeriodSensors(sensors, date)
 
 	// Build baseline from post-run rule keys, namespaced by rule key

@@ -20,6 +20,7 @@ const (
 const (
 	SensorRoleTrigger = "trigger"
 	SensorRolePostRun = "post-run"
+	SensorRoleRule    = "rule"
 )
 
 // ReportInvalidSensor publishes SENSOR_INVALID for a sensor row under ruleKey
@@ -36,8 +37,12 @@ func ReportInvalidSensor(ctx context.Context, d *Deps, pipelineID, ruleKey, sens
 			"pipelineId", pipelineID, "ruleKey", ruleKey, "sensor", sensorKey, "code", defect.Code, "reason", defect.Reason)
 		return nil
 	}
+	outcome := "nothing started"
+	if role == SensorRoleRule {
+		outcome = "its rule does not count it"
+	}
 	if err := PublishEvent(ctx, d, string(types.EventSensorInvalid), pipelineID, "", "",
-		fmt.Sprintf("%s sensor %s of %s names no valid run date, nothing started: %s", role, sensorKey, pipelineID, defect.Reason),
+		fmt.Sprintf("%s sensor %s of %s names no valid run date, %s: %s", role, sensorKey, pipelineID, outcome, defect.Reason),
 		map[string]interface{}{"sensorKey": sensorKey, "role": role, "reason": defect.Reason}); err != nil {
 		clearCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sensorInvalidClearTimeout)
 		defer cancel()

@@ -119,3 +119,30 @@ func RemapPerPeriodSensors(sensors map[string]map[string]interface{}, date strin
 		sensors[k] = v
 	}
 }
+
+// DropOtherRunDateSensors removes every sensor that is not for runDate and
+// returns each removed key with the run date its row names, or "missing" or
+// "invalid" when its date does not resolve (ResolveExecutionDate). The date
+// parts must be equal. Hours are compared only when both the sensor and
+// runDate carry one, so a sensor with no hour counts for every hour of its
+// day and a sensor with an hour counts for its day's daily run.
+func DropOtherRunDateSensors(sensors map[string]map[string]interface{}, runDate string) map[string]string {
+	runDay, runHour := ParseExecutionDate(runDate)
+	removed := make(map[string]string)
+	for key, data := range sensors {
+		sensorDate, defect := ResolveExecutionDate(data)
+		day, hour := ParseExecutionDate(sensorDate)
+		switch {
+		case defect != nil && defect.Code == DateDefectMissingDate:
+			removed[key] = "missing"
+		case defect != nil:
+			removed[key] = "invalid"
+		case day != runDay, hour != "" && runHour != "" && hour != runHour:
+			removed[key] = sensorDate
+		default:
+			continue
+		}
+		delete(sensors, key)
+	}
+	return removed
+}

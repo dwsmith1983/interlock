@@ -113,6 +113,7 @@ func handlePostRunCompleted(ctx context.Context, d *lambda.Deps, cfg *types.Pipe
 	if err != nil {
 		return fmt.Errorf("get sensors for post-run rules: %w", err)
 	}
+	lambda.DropOtherRunDateSensors(sensors, date)
 	lambda.RemapPerPeriodSensors(sensors, date)
 
 	result := validation.EvaluateRules("ALL", cfg.PostRun.Rules, sensors, d.Now())

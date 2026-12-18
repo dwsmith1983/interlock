@@ -79,6 +79,11 @@ func TestPostRunSensor_WatchWindow(t *testing.T) {
 			jobEvent: types.JobEventFail},
 		{name: "inside, no drift (guard)", completedAt: "2026-03-10T12:00:00Z", now: "2026-03-10T13:00:00Z", count: "100",
 			wantEvents: []string{string(types.EventPostRunPassed)}},
+		{name: "inside, rule sensor for another date", completedAt: "2026-03-10T12:00:00Z", now: "2026-03-10T13:00:00Z", count: "100",
+			tweak: func(c *types.PipelineConfig) {
+				c.PostRun.Rules = append(c.PostRun.Rules, types.ValidationRule{Key: "yesterday", Check: types.CheckExists})
+			},
+			wantEvents: []string{string(types.EventPostRunFailed)}},
 		{name: "after, no drift", completedAt: "2026-03-10T12:00:00Z", now: "2026-03-10T19:00:00Z", count: "100"},
 		{name: "after, no baseline", completedAt: "2026-03-10T12:00:00Z", now: "2026-03-10T19:00:00Z", count: "120", noBaseline: true},
 		{name: "no completedAt", now: "2026-03-10T13:00:00Z", count: "120"},
@@ -131,6 +136,9 @@ func TestPostRunSensor_WatchWindow(t *testing.T) {
 				}
 			}
 			if err := d.Store.WriteSensor(ctx, "p", "row-count", map[string]interface{}{"date": date}); err != nil {
+				t.Fatal(err)
+			}
+			if err := d.Store.WriteSensor(ctx, "p", "yesterday", map[string]interface{}{"date": "2026-03-09"}); err != nil {
 				t.Fatal(err)
 			}
 			now := mustTime(t, tt.now)
