@@ -35,6 +35,14 @@ schedule:
 | `include` | object | no | `dates` (`YYYY-MM-DD` list) the pipeline is expected to run on; the watchdog publishes `IRREGULAR_SCHEDULE_MISSED` for a date with no trigger row once that date has begun in `timezone` (UTC when unset). It checks only dates from the last 8 days, at most the 3 most recent, so a missed date older than that is not reported. It does not stop runs on other dates. Not allowed with `cron` |
 | `time` | string | no | `HH:MM` with a two-digit hour (`00:00` to `23:59`) in `timezone`: on an `include` date, the missed-date check waits until this time. Without it the check fires at local midnight of the date, so set `time` to avoid an alert before the run is due. Used only with `include`. Another format (`9:00`, `24:00`, `:30`), `time` without `include`, or `time` with `cron` rejects the config as `CONFIG_INVALID` |
 
+### Times and DST
+
+Every time of day in a schedule (a cron time, `time` on an include date, the cutoff and `sla.deadline`) is a wall-clock time in its zone. It moves with daylight saving time, as a business's opening hours do: `07:00` is 07:00 local time in winter and in summer. On the days the clocks change:
+
+- A time that does not exist that day, inside the spring-forward gap, falls at the end of the gap. In New York on 2026-03-08, 02:30 is 03:00 EDT, so a daily run whose cron time, cutoff or deadline is 02:30 keeps its start-by time, cutoff and SLA alerts that day.
+- A time that occurs twice at fall-back falls at its first occurrence, once.
+- A local hour that does not exist has no hourly run date (`2026-03-08T02` in New York), and an hourly run date skips cron fires inside a gap, so its start-by time is its own first fire. In zones whose gap does not line up with whole hours (Lord Howe Island moves its clocks by 30 minutes, the Chatham Islands change at 02:45), an hour that is partly in the gap and whose only cron fire is inside the gap has no run. An hourly `:MM` cutoff or deadline that falls in the missing hour is at the end of the gap.
+
 ### Trigger Condition
 
 The `trigger` inside `schedule` defines the condition that activates the pipeline evaluation loop. This is separate from the `validation` rules that determine readiness.
@@ -171,7 +179,7 @@ schedule:
 
 For a daily run date the start-by time is the cron's first fire on that local day; for an hourly run date (`YYYY-MM-DDThh`), its first fire in that local hour. A date the cron does not fire on (a Saturday for `0 8 * * 1-5`) and an excluded date get no check. `schedule.time` is for inclusion calendars only; together with `schedule.cron`, or without `schedule.include`, it rejects the config.
 
-The expression is validated when the config loads. It must be standard five-field cron (minute, hour, day of month, month, day of week), evaluated in `schedule.timezone`. Each field takes `*`, numbers, ranges (`1-5`), steps (`*/15`, `0-30/10`), lists (`1,15`) and, for month and day of week, names (`JAN`, `MON-FRI`). Day of week runs 0 to 6 with 0 as Sunday; `7` is not accepted. `?` means the same as `*` in the day fields. `L`, `W` and `#` are not supported. A seconds or year field, a descriptor such as `@daily` or `@every 1h`, a `TZ=` prefix, or an out-of-range value like `61 8 * * *` or `0 8 * * 1,9` rejects the config, which is reported as `CONFIG_INVALID`. When both day of month and day of week are restricted, either one matching is enough, as in standard cron. On a DST change, a cron time in the skipped local hour (spring forward) does not occur that day, so that day has no start-by time, and for a daily run date a cron time in the repeated hour (fall back) is taken at its first occurrence.
+The expression is validated when the config loads. It must be standard five-field cron (minute, hour, day of month, month, day of week), evaluated in `schedule.timezone`. Each field takes `*`, numbers, ranges (`1-5`), steps (`*/15`, `0-30/10`), lists (`1,15`) and, for month and day of week, names (`JAN`, `MON-FRI`). Day of week runs 0 to 6 with 0 as Sunday; `7` is not accepted. `?` means the same as `*` in the day fields. `L`, `W` and `#` are not supported. A seconds or year field, a descriptor such as `@daily` or `@every 1h`, a `TZ=` prefix, or an out-of-range value like `61 8 * * *` or `0 8 * * 1,9` rejects the config, which is reported as `CONFIG_INVALID`. When both day of month and day of week are restricted, either one matching is enough, as in standard cron. On a DST change the cron follows the local clock (see [Times and DST](#times-and-dst)): a daily run date whose cron time falls in the skipped hour gets its start-by time at the end of the gap, a skipped hour has no hourly run date, and a cron time in the repeated hour is taken at its first occurrence.
 
 Common cron patterns:
 
@@ -277,7 +285,7 @@ A date is judged by the first run that yields a verdict. The cancel step records
 
 A run date of the other form than the deadline (a daily date under an hourly `:MM` deadline, or an hourly date under a daily `HH:MM` one) has no deadline to be judged by: it gets no schedules, and neither `SLA_MET` nor `SLA_BREACH` when its run ends unless it has a relative SLA.
 
-The deadline is interpreted in `sla.timezone` (or UTC if not set).
+The deadline is a wall-clock time in `sla.timezone` (or UTC if not set), placed on DST days as [Times and DST](#times-and-dst) describes.
 
 ### Relative SLA
 

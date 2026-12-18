@@ -42,6 +42,8 @@ without repository activity.
 - One stack and one clock for the whole run. The clock only moves forward.
 - Each scenario uses its own pipeline ID and its own simulated day
   (`startDay` in `scenarios_test.go` moves to the next one).
+  `TestScenarioStartByInDSTGap` instead moves the shared clock forward to
+  the next New York spring-forward day, so later scenarios start after it.
 - Scenarios run serially, never with `t.Parallel`. `make e2e` and CI run
   them in source order, without `-shuffle`, but do not depend on that order:
   read only your own pipeline's events, alerts and schedules.

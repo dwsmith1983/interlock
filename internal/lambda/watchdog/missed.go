@@ -148,9 +148,8 @@ func detectMissedInclusionSchedules(ctx context.Context, d *lambda.Deps) error {
 				continue
 			}
 			if cfg.Schedule.Time != "" && date == today {
-				localNow := now.In(tzLoc)
-				expectedStart, err := time.ParseInLocation("2006-01-02 15:04", date+" "+cfg.Schedule.Time, tzLoc)
-				if err == nil && localNow.Before(expectedStart) {
+				expectedStart, err := lambda.IncludeStartBy(date, cfg.Schedule.Time, tzLoc)
+				if err == nil && now.Before(expectedStart) {
 					continue
 				}
 			}

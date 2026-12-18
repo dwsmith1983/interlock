@@ -87,20 +87,22 @@ func cronRuns(expr string, loc *time.Location, previous bool, from, to time.Time
 		if !start.Before(end) || !end.After(from) {
 			continue
 		}
+		fires := s
 		for n := s.next(); previous; n = n.next() {
-			if start, end = n.bounds(loc); start.Before(end) {
+			if start, end := n.bounds(loc); start.Before(end) {
+				fires = n
 				break
 			}
 		}
-		if fire, ok := firstFire(sched, start.In(loc), end); ok {
+		if fire, ok := firstFire(sched, fires, loc); ok {
 			runs = append(runs, types.RunRecord{RunKey: s.key(), StartBy: fire.UTC()})
 		}
 	}
 }
 
 // appendIncludeRuns appends the include dates on or after from's date in
-// loc, each with StartBy at clock (HH:MM) on that date in loc, or zero
-// without one.
+// loc, each with StartBy at IncludeStartBy of clock (HH:MM) on that date, or
+// zero without one.
 func appendIncludeRuns(runs []types.RunRecord, dates []string, clock string, loc *time.Location, from time.Time) ([]types.RunRecord, error) {
 	fromDate := from.In(loc).Format(dailyKeyLayout)
 	for _, date := range dates {
@@ -112,7 +114,7 @@ func appendIncludeRuns(runs []types.RunRecord, dates []string, clock string, loc
 		}
 		rec := types.RunRecord{RunKey: date}
 		if clock != "" {
-			t, err := time.ParseInLocation(dailyKeyLayout+" 15:04", date+" "+clock, loc)
+			t, err := IncludeStartBy(date, clock, loc)
 			if err != nil {
 				return nil, fmt.Errorf("schedule.time: %w", err)
 			}
@@ -143,8 +145,8 @@ func setTimes(cfg *types.PipelineConfig, rec *types.RunRecord, now time.Time) er
 }
 
 // scheduledFrom returns the first 16 hex characters of the SHA-256 of the
-// config fields a run's times come from, with period resolved. Exclusions
-// are not among them.
+// config fields a run's times come from, with period resolved and the
+// include dates sorted. Exclusions are not among them.
 func scheduledFrom(cfg *types.PipelineConfig, period string) string {
 	s := cfg.Schedule
 	var inc types.InclusionConfig
@@ -159,7 +161,8 @@ func scheduledFrom(cfg *types.PipelineConfig, period string) string {
 	if cfg.SLA != nil {
 		slaCfg = *cfg.SLA
 	}
-	sum := sha256.Sum256(fmt.Appendf(nil, "%q %q %q %q %q %q %d %q %d %q %q", s.Cron, s.Timezone, inc.Dates, s.Time, period,
+	dates := slices.Sorted(slices.Values(inc.Dates))
+	sum := sha256.Sum256(fmt.Appendf(nil, "%q %q %q %q %q %q %d %q %d %q %q", s.Cron, s.Timezone, dates, s.Time, period,
 		trig.Cutoff, trig.CutoffDayOffset, slaCfg.Deadline, slaCfg.DeadlineDayOffset, slaCfg.ExpectedDuration, slaCfg.Timezone))
 	return hex.EncodeToString(sum[:8])
 }

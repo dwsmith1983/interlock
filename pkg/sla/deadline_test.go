@@ -191,6 +191,84 @@ func TestCalculateAbsoluteDeadline(t *testing.T) {
 			wantBreach:       time.Date(2026, 3, 2, 6, 30, 0, 0, time.UTC),
 			wantWarning:      time.Date(2026, 3, 2, 6, 20, 0, 0, time.UTC),
 		},
+		// A deadline inside a spring-forward gap falls at the gap's end, and
+		// one in a repeated fall-back hour at its first occurrence.
+		{
+			name:             "daily deadline in the gap",
+			date:             "2026-03-08",
+			deadline:         "02:30",
+			expectedDuration: "30m",
+			timezone:         "America/New_York",
+			wantBreach:       time.Date(2026, 3, 8, 7, 0, 0, 0, time.UTC),
+			wantWarning:      time.Date(2026, 3, 8, 6, 30, 0, 0, time.UTC),
+		},
+		{
+			name:             "daily deadline in the repeated hour",
+			date:             "2026-11-01",
+			deadline:         "01:30",
+			expectedDuration: "30m",
+			timezone:         "America/New_York",
+			wantBreach:       time.Date(2026, 11, 1, 5, 30, 0, 0, time.UTC),
+			wantWarning:      time.Date(2026, 11, 1, 5, 0, 0, 0, time.UTC),
+		},
+		{
+			name:             "daily deadline in the repeated hour east of UTC",
+			date:             "2026-10-25",
+			deadline:         "02:30",
+			expectedDuration: "30m",
+			timezone:         "Europe/Berlin",
+			wantBreach:       time.Date(2026, 10, 25, 0, 30, 0, 0, time.UTC),
+			wantWarning:      time.Date(2026, 10, 25, 0, 0, 0, 0, time.UTC),
+		},
+		{
+			name:             "hourly deadline in an hour that does not exist",
+			date:             "2026-03-08T01",
+			deadline:         ":30",
+			expectedDuration: "10m",
+			timezone:         "America/New_York",
+			wantBreach:       time.Date(2026, 3, 8, 7, 0, 0, 0, time.UTC),
+			wantWarning:      time.Date(2026, 3, 8, 6, 50, 0, 0, time.UTC),
+		},
+		{
+			name:             "hourly deadline after the repeated hour",
+			date:             "2026-11-01T01",
+			deadline:         ":30",
+			expectedDuration: "10m",
+			timezone:         "America/New_York",
+			wantBreach:       time.Date(2026, 11, 1, 7, 30, 0, 0, time.UTC), // 02:30 EST
+			wantWarning:      time.Date(2026, 11, 1, 7, 20, 0, 0, time.UTC),
+		},
+		// With no date, a minute deadline rolls forward on the wall clock to
+		// the next MM that is not before now.
+		{
+			name:             "empty date, second pass of the repeated hour east of UTC",
+			deadline:         ":30",
+			expectedDuration: "10m",
+			timezone:         "Europe/Berlin",
+			now:              time.Date(2026, 10, 25, 1, 35, 0, 0, time.UTC), // 02:35 CET
+			wantBreach:       time.Date(2026, 10, 25, 2, 30, 0, 0, time.UTC), // 03:30 CET
+			wantWarning:      time.Date(2026, 10, 25, 2, 20, 0, 0, time.UTC),
+		},
+		{
+			name:             "empty date, second pass of the repeated hour",
+			deadline:         ":30",
+			expectedDuration: "10m",
+			timezone:         "America/New_York",
+			now:              time.Date(2026, 11, 1, 6, 35, 0, 0, time.UTC), // 01:35 EST
+			wantBreach:       time.Date(2026, 11, 1, 7, 30, 0, 0, time.UTC), // 02:30 EST
+			wantWarning:      time.Date(2026, 11, 1, 7, 20, 0, 0, time.UTC),
+		},
+		{
+			// 02:10 is in the half-hour gap (02:00 to 02:30) and falls at 02:30,
+			// before now, so the next hour's 03:10, which exists, is the breach.
+			name:             "empty date, half-hour gap, rolls to 03:10",
+			deadline:         ":10",
+			expectedDuration: "10m",
+			timezone:         "Australia/Lord_Howe",
+			now:              time.Date(2026, 10, 3, 15, 35, 0, 0, time.UTC), // 02:35 LHDT
+			wantBreach:       time.Date(2026, 10, 3, 16, 10, 0, 0, time.UTC), // 03:10 LHDT
+			wantWarning:      time.Date(2026, 10, 3, 16, 0, 0, 0, time.UTC),
+		},
 		{
 			name:             "invalid minute deadline",
 			date:             "2030-01-01",

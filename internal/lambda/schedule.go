@@ -49,6 +49,12 @@ func StartByTime(expr, runKey string, loc *time.Location) (time.Time, bool, erro
 	return schedule.StartByTime(expr, runKey, loc)
 }
 
+// IncludeStartBy is schedule.IncludeStartBy: the instant schedule.time falls
+// on an include date in loc.
+func IncludeStartBy(date, clock string, loc *time.Location) (time.Time, error) {
+	return schedule.IncludeStartBy(date, clock, loc)
+}
+
 // ResolveTriggerLockTTL returns how long after a run's latest attempt its
 // trigger row's stale deadline (staleAt) falls: the SFN_TIMEOUT_SECONDS env
 // var plus a 30-minute buffer. Defaults to 4h30m if the env var is not set or

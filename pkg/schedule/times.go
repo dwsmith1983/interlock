@@ -73,16 +73,17 @@ func ResolveCutoffTime(cfg *types.PipelineConfig, runKey string) time.Time {
 }
 
 // StartByTime returns the first fire of the cron expression expr inside the
-// period of runKey, read in loc, and true; or false when expr does not fire
-// in that period. A daily key "YYYY-MM-DD" covers local midnight to the next
-// local midnight (23 or 25 hours on a DST change); an hourly key
-// "YYYY-MM-DDThh" covers that local hour. Consecutive keys' periods tile the
-// timeline with no gap or overlap, and a nonexistent hour (02 on a
-// spring-forward day in New York) has an empty period. On a fall-back day the
-// repeated hour may belong to the key of its first or its second occurrence,
-// depending on the zone (time.Date resolves an ambiguous time differently
-// east and west of UTC). loc must be non-nil (use ResolveTimezone). An
-// invalid cron or run key is an error.
+// period of runKey, read on the wall clock in loc, and true, or false when
+// expr does not fire in that period. A daily key "YYYY-MM-DD" covers that
+// local date (23 or 25 hours on a DST change), and an hourly key
+// "YYYY-MM-DDThh" covers that local hour. Each fire is a wall time placed by
+// sla.LocalInstant: a daily key's fire inside a spring-forward gap is at the
+// gap's end, and a repeated fall-back time is at its first occurrence, once.
+// A nonexistent hour (02 on a spring-forward day in New York) has no fire,
+// and an hourly key skips fires inside a gap. Consecutive keys' periods tile
+// the timeline with no gap or overlap, and the repeated hour belongs to the
+// key of that hour. loc must be non-nil (use ResolveTimezone). An invalid
+// cron or run key is an error.
 func StartByTime(expr, runKey string, loc *time.Location) (time.Time, bool, error) {
 	sched, err := ParseCron(expr)
 	if err != nil {
@@ -92,9 +93,20 @@ func StartByTime(expr, runKey string, loc *time.Location) (time.Time, bool, erro
 	if !ok {
 		return time.Time{}, false, fmt.Errorf("run key %q is not YYYY-MM-DD or YYYY-MM-DDThh", runKey)
 	}
-	start, end := s.bounds(loc)
-	next, ok := firstFire(sched, start, end)
+	next, ok := firstFire(sched, s, loc)
 	return next, ok, nil
+}
+
+// IncludeStartBy returns the instant schedule.time clock ("HH:MM") falls on
+// the include date ("YYYY-MM-DD") in loc, placed by sla.LocalInstant: in a
+// spring-forward gap at the gap's end, in a repeated hour at its first
+// occurrence. A date or clock that does not parse is an error.
+func IncludeStartBy(date, clock string, loc *time.Location) (time.Time, error) {
+	t, err := time.Parse(dailyKeyLayout+" 15:04", date+" "+clock)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return sla.LocalInstant(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), loc), nil
 }
 
 // slot is one run key's period: a local day, or a local hour of it.
@@ -124,9 +136,18 @@ func (s slot) key() string {
 func (s slot) bounds(loc *time.Location) (start, end time.Time) {
 	y, m, d := s.day.Date()
 	if s.hour < 0 {
-		return localHourStart(y, m, d, 0, loc), localHourStart(y, m, d+1, 0, loc)
+		return sla.LocalInstant(y, m, d, 0, 0, loc), sla.LocalInstant(y, m, d+1, 0, 0, loc)
 	}
-	return localHourStart(y, m, d, s.hour, loc), localHourStart(y, m, d, s.hour+1, loc)
+	return sla.LocalInstant(y, m, d, s.hour, 0, loc), sla.LocalInstant(y, m, d, s.hour+1, 0, loc)
+}
+
+// wallBounds returns the slot's period on the wall clock, as times in UTC.
+func (s slot) wallBounds() (start, end time.Time) {
+	if s.hour < 0 {
+		return s.day, s.day.AddDate(0, 0, 1)
+	}
+	start = s.day.Add(time.Duration(s.hour) * time.Hour)
+	return start, start.Add(time.Hour)
 }
 
 // next returns the slot of the same cadence that follows s.
@@ -135,20 +156,4 @@ func (s slot) next() slot {
 		return slot{s.day.AddDate(0, 0, 1), min(s.hour, 0)}
 	}
 	return slot{s.day, s.hour + 1}
-}
-
-// localHourStart returns the instant StartByTime uses as the boundary at
-// y-m-d h:00 in loc (d and h may overflow, as with time.Date). For a wall
-// time that exists it is time.Date's answer, including its choice on an
-// ambiguous fall-back time. For one inside a DST gap, time.Date returns an
-// instant before the gap; the gap's end, where that zone period ends, is used
-// instead, so the boundary never moves earlier than the wall time asked for.
-func localHourStart(y int, m time.Month, d, h int, loc *time.Location) time.Time {
-	t := time.Date(y, m, d, h, 0, 0, 0, loc)
-	want := time.Date(y, m, d, h, 0, 0, 0, time.UTC)
-	got := time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), 0, 0, time.UTC)
-	if got.Before(want) {
-		_, t = t.ZoneBounds()
-	}
-	return t
 }
