@@ -307,6 +307,20 @@ func TestDetectMissedInclusionSchedules(t *testing.T) {
 			t.Run(tt.name, func(t *testing.T) { run(t, tt) })
 		}
 	})
+
+	// 02:30 does not exist on 2026-03-08 in New York: it falls at 03:00 EDT (07:00Z).
+	t.Run("ScheduleTime in the gap", func(t *testing.T) {
+		at := func(hour, minute int) time.Time { return time.Date(2026, 3, 8, hour, minute, 0, 0, time.UTC) }
+		gap := []string{"2026-03-08"}
+		tests := []row{
+			{name: "01:45 EST, before the gap's end", now: at(6, 45)},
+			{name: "03:00 EDT, the gap's end", now: at(7, 0), want: gap},
+		}
+		for _, tt := range tests {
+			tt.dates, tt.tm, tt.tz = gap, "02:30", "America/New_York"
+			t.Run(tt.name, func(t *testing.T) { run(t, tt) })
+		}
+	})
 }
 
 // TestDetectMissedSchedules_SeesStaleClose: in a full pass the stale check

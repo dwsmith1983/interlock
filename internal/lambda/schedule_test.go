@@ -89,9 +89,9 @@ func TestExpectedRuns_DropsExclusions(t *testing.T) {
 		[]string{recs[0].RunKey, recs[1].RunKey, recs[2].RunKey, recs[3].RunKey})
 }
 
-// TestExpectedRuns_SameTimesAsToday: with period current, each run's times
+// TestExpectedRuns_MatchesWatchdogTimes: with period current, each run's times
 // are the ones the watchdog computes for its key from the config.
-func TestExpectedRuns_SameTimesAsToday(t *testing.T) {
+func TestExpectedRuns_MatchesWatchdogTimes(t *testing.T) {
 	cfg := &types.PipelineConfig{
 		Schedule: types.ScheduleConfig{
 			Cron: "30 1 * * *", Timezone: "America/New_York", Period: types.SchedulePeriodCurrent,

@@ -29,15 +29,15 @@ func CutoffAt(runKey, cutoff string, dayOffset int, loc *time.Location) time.Tim
 	}
 	if hh == "" {
 		if hourly {
-			return firstLocalInstant(y, m, d, key.Hour()+1, minute, loc)
+			return LocalInstant(y, m, d, key.Hour()+1, minute, loc)
 		}
-		return firstLocalInstant(y, m, d+1, 0, minute, loc)
+		return LocalInstant(y, m, d+1, 0, minute, loc)
 	}
 	h, err := strconv.Atoi(hh)
 	if err != nil {
 		return time.Time{}
 	}
-	return firstLocalInstant(y, m, d+dayOffset, h, minute, loc)
+	return LocalInstant(y, m, d+dayOffset, h, minute, loc)
 }
 
 // parseRunKey reads a run key: "YYYY-MM-DD", or "YYYY-MM-DDThh" with hour
@@ -51,11 +51,13 @@ func parseRunKey(runKey string) (key time.Time, hourly, ok bool) {
 	return key, layout == hourlyKeyLayout, err == nil
 }
 
-// firstLocalInstant returns the first instant the wall clock in loc reads
-// y-m-d h:min or later (d and h may overflow, as with time.Date): the gap's
-// end for a time inside a spring-forward gap, the first occurrence of a
-// repeated fall-back time. It does not rely on time.Date's choice in either.
-func firstLocalInstant(y int, m time.Month, d, h, minute int, loc *time.Location) time.Time {
+// LocalInstant returns the first instant the wall clock in loc reads
+// y-m-d h:min or later (d and h may overflow, as with time.Date). Every
+// schedule time is a wall time in its zone, so it shifts with DST: a time
+// inside a spring-forward gap falls at the gap's end (02:30 in New York on
+// its spring-forward day is 03:00 EDT), and a repeated fall-back time at its
+// first occurrence. It does not rely on time.Date's choice in either.
+func LocalInstant(y int, m time.Month, d, h, minute int, loc *time.Location) time.Time {
 	t := time.Date(y, m, d, h, minute, 0, 0, loc)
 	want := time.Date(y, m, d, h, minute, 0, 0, time.UTC)
 	got := time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), 0, 0, time.UTC)

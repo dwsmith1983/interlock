@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/robfig/cron/v3"
+
+	"github.com/dwsmith1983/interlock/pkg/sla"
 )
 
 // ParseCron parses expr as a standard five-field cron expression (minute,
@@ -41,16 +43,29 @@ func ParseCron(expr string) (*cron.SpecSchedule, error) {
 	return spec, nil
 }
 
-// firstFire returns the first fire of sched in [start, end) and true, or
-// false when it does not fire there. sched is read in start's location.
-func firstFire(sched *cron.SpecSchedule, start, end time.Time) (time.Time, bool) {
-	// Next is strictly after its argument, at whole seconds. It returns the
-	// zero time when nothing fires within five years.
-	next := sched.Next(start.Add(-time.Second))
-	if next.IsZero() || !next.Before(end) {
-		return time.Time{}, false
+// firstFire returns the instant of sched's first fire in slot s and true, or
+// false when it does not fire there. sched runs on the wall clock in loc:
+// each fire is a local time, placed by sla.LocalInstant. An hourly slot skips
+// a fire whose time does not exist (inside a spring-forward gap): placed at
+// the gap's end, it would start the hour's run before the hour's own fires.
+func firstFire(sched *cron.SpecSchedule, s slot, loc *time.Location) (time.Time, bool) {
+	start, end := s.wallBounds()
+	// In UTC, which has no DST, Next walks the wall clock. It is strictly
+	// after its argument, at whole seconds, and returns the zero time when
+	// nothing fires within five years.
+	for next := sched.Next(start.Add(-time.Second)); !next.IsZero() && next.Before(end); next = sched.Next(next) {
+		at := sla.LocalInstant(next.Year(), next.Month(), next.Day(), next.Hour(), next.Minute(), loc)
+		if s.hour < 0 || wallClock(at, loc).Equal(next) {
+			return at, true
+		}
 	}
-	return next, true
+	return time.Time{}, false
+}
+
+// wallClock returns the wall time t reads in loc, as that time in UTC.
+func wallClock(t time.Time, loc *time.Location) time.Time {
+	w := t.In(loc)
+	return time.Date(w.Year(), w.Month(), w.Day(), w.Hour(), w.Minute(), w.Second(), 0, time.UTC)
 }
 
 // starBit marks a field written as "*" in robfig/cron's bit sets.

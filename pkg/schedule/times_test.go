@@ -23,6 +23,10 @@ func TestStartByTime(t *testing.T) {
 	// does not exist there.
 	santiago, err := time.LoadLocation("America/Santiago")
 	require.NoError(t, err)
+	// Lord Howe Island moves its clocks forward half an hour, so 2026-10-04
+	// 02:00 to 02:30 does not exist there.
+	lordHowe, err := time.LoadLocation("Australia/Lord_Howe")
+	require.NoError(t, err)
 
 	tests := []struct {
 		name    string
@@ -45,7 +49,11 @@ func TestStartByTime(t *testing.T) {
 		{name: "hourly key, step", cron: "*/20 * * * *", key: "2026-03-10T10", loc: utc, want: "2026-03-10T10:00:00Z"},
 		{name: "daily cron, hourly key", cron: "0 8 * * *", key: "2026-03-10T10", loc: utc},
 		{name: "daily cron, its hour", cron: "0 8 * * *", key: "2026-03-10T08", loc: utc, want: "2026-03-10T08:00:00Z"},
-		{name: "dst spring forward", cron: "30 2 * * *", key: "2026-03-08", loc: newYork},
+		// A daily time in the gap falls at the gap's end (03:00 EDT), the
+		// first occurrence of a repeated time.
+		{name: "dst spring forward", cron: "30 2 * * *", key: "2026-03-08", loc: newYork, want: "2026-03-08T07:00:00Z"},
+		{name: "dst spring forward, previous day", cron: "30 2 * * *", key: "2026-03-07", loc: newYork, want: "2026-03-07T07:30:00Z"},
+		{name: "dst spring forward, daily cron, hourly key in the gap", cron: "30 2 * * *", key: "2026-03-08T02", loc: newYork},
 		{name: "dst fall back", cron: "30 1 * * *", key: "2026-11-01", loc: newYork, want: "2026-11-01T05:30:00Z"},
 		{name: "dst fall back, EST morning", cron: "0 8 * * *", key: "2026-11-01", loc: newYork, want: "2026-11-01T13:00:00Z"},
 		{name: "dst fall back, 25-hour day", cron: "30 23 * * *", key: "2026-11-01", loc: newYork, want: "2026-11-02T04:30:00Z"},
@@ -55,8 +63,13 @@ func TestStartByTime(t *testing.T) {
 		{name: "hourly key, hour before the gap", cron: "*/20 * * * *", key: "2026-03-08T01", loc: newYork, want: "2026-03-08T06:00:00Z"},
 		{name: "hourly key, nonexistent hour", cron: "*/20 * * * *", key: "2026-03-08T02", loc: newYork},
 		{name: "hourly key, hour after the gap", cron: "*/20 * * * *", key: "2026-03-08T03", loc: newYork, want: "2026-03-08T07:00:00Z"},
-		{name: "hourly key, repeated hour east of UTC", cron: "*/20 * * * *", key: "2026-10-25T02", loc: berlin, want: "2026-10-25T01:00:00Z"},
+		{name: "hourly key, repeated hour east of UTC", cron: "*/20 * * * *", key: "2026-10-25T02", loc: berlin, want: "2026-10-25T00:00:00Z"},
+		{name: "hourly key, hour before the repeated hour east of UTC", cron: "*/20 * * * *", key: "2026-10-25T01", loc: berlin, want: "2026-10-24T23:00:00Z"},
+		// An hourly key skips the fires in the gap: 02:00 and 02:20 would
+		// fall at 02:30, before the hour's own first fire.
+		{name: "hourly key, partly in a half-hour gap", cron: "*/20 * * * *", key: "2026-10-04T02", loc: lordHowe, want: "2026-10-03T15:40:00Z"},
 		{name: "daily key, midnight gap", cron: "30 23 * * *", key: "2026-09-06", loc: santiago, want: "2026-09-07T02:30:00Z"},
+		{name: "daily key, midnight cron in a midnight gap", cron: "0 0 * * *", key: "2026-09-06", loc: santiago, want: "2026-09-06T04:00:00Z"},
 		{name: "daily key, day before a midnight gap", cron: "30 23 * * *", key: "2026-09-05", loc: santiago, want: "2026-09-06T03:30:00Z"},
 		{name: "leap day, next fire years away", cron: "0 0 29 2 *", key: "2026-03-10", loc: utc},
 		{name: "never fires", cron: "0 0 31 2 *", key: "2026-03-10", loc: utc},
