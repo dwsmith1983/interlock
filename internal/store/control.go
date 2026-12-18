@@ -358,11 +358,85 @@ func (s *Store) GetSensorsBetween(ctx context.Context, pipelineID, fromKey, toKe
 	return result, nil
 }
 
-// ListRunKeys returns the pipeline's expected run dates (RUN# rows) from
-// fromDate through toDate, hourly keys on toDate included, in SK order with
-// the RUN# prefix stripped. The keys are returned as written, unvalidated.
-func (s *Store) ListRunKeys(ctx context.Context, pipelineID, fromDate, toDate string) ([]string, error) {
-	var keys []string
+// runRow is a RUN# row: an expected run with its times as RFC3339 UTC
+// strings, each left out when the run has none, and its ttl.
+type runRow struct {
+	PK            string `dynamodbav:"PK"`
+	SK            string `dynamodbav:"SK"`
+	StartBy       string `dynamodbav:"startBy,omitempty"`
+	CutoffAt      string `dynamodbav:"cutoffAt,omitempty"`
+	SLAWarningAt  string `dynamodbav:"slaWarningAt,omitempty"`
+	SLABreachAt   string `dynamodbav:"slaBreachAt,omitempty"`
+	ScheduledFrom string `dynamodbav:"scheduledFrom,omitempty"`
+	TTL           int64  `dynamodbav:"ttl,omitempty"`
+}
+
+// hourlyRunKeyLayout is the time layout of an hourly run key.
+const hourlyRunKeyLayout = "2006-01-02T15"
+
+// WriteRun writes the pipeline's RUN# row for rec, replacing any row for the
+// same run key. Each time is stored in UTC at whole seconds. The ttl is
+// retentionTTL after the latest of the stored times and the run key's own
+// instant (its date at 00:00 UTC, or its hour in UTC), so a run with no times
+// expires too. A run key that is neither YYYY-MM-DD nor YYYY-MM-DDThh is an
+// error.
+func (s *Store) WriteRun(ctx context.Context, pipelineID string, rec types.RunRecord) error {
+	layout := "2006-01-02"
+	if len(rec.RunKey) == len(hourlyRunKeyLayout) {
+		layout = hourlyRunKeyLayout
+	}
+	latest, err := time.Parse(layout, rec.RunKey)
+	if err != nil {
+		return fmt.Errorf("run row %q for %q: run key is not YYYY-MM-DD or YYYY-MM-DDThh", rec.RunKey, pipelineID)
+	}
+	format := func(t *time.Time) string {
+		if t == nil || t.IsZero() {
+			return ""
+		}
+		u := t.UTC().Truncate(time.Second)
+		if u.After(latest) {
+			latest = u
+		}
+		return u.Format(time.RFC3339)
+	}
+	row := runRow{
+		PK: types.PipelinePK(pipelineID), SK: types.RunSK(rec.RunKey), ScheduledFrom: rec.ScheduledFrom,
+		StartBy: format(&rec.StartBy), CutoffAt: format(&rec.CutoffAt),
+		SLAWarningAt: format(rec.SLAWarningAt), SLABreachAt: format(rec.SLABreachAt),
+	}
+	row.TTL = latest.Add(retentionTTL).Unix()
+	item, err := attributevalue.MarshalMap(row)
+	if err != nil {
+		return fmt.Errorf("marshal run row %q for %q: %w", rec.RunKey, pipelineID, err)
+	}
+	if _, err := s.Client.PutItem(ctx, &dynamodb.PutItemInput{TableName: &s.ControlTable, Item: item}); err != nil {
+		return fmt.Errorf("write run row %q for %q: %w", rec.RunKey, pipelineID, err)
+	}
+	return nil
+}
+
+// DeleteRun deletes the pipeline's RUN# row for runKey, if there is one.
+func (s *Store) DeleteRun(ctx context.Context, pipelineID, runKey string) error {
+	_, err := s.Client.DeleteItem(ctx, &dynamodb.DeleteItemInput{
+		TableName: &s.ControlTable,
+		Key: map[string]ddbtypes.AttributeValue{
+			"PK": &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK(pipelineID)},
+			"SK": &ddbtypes.AttributeValueMemberS{Value: types.RunSK(runKey)},
+		},
+	})
+	if err != nil {
+		return fmt.Errorf("delete run row %q for %q: %w", runKey, pipelineID, err)
+	}
+	return nil
+}
+
+// ListRuns returns the pipeline's expected runs (RUN# rows) from fromDate
+// through toDate, hourly keys on toDate included, in SK order. The keys are
+// returned as written, unvalidated. A row written without times (by hand)
+// has zero times. A time that is not RFC3339 is an error naming the
+// pipeline, key and attribute. Times are returned in UTC.
+func (s *Store) ListRuns(ctx context.Context, pipelineID, fromDate, toDate string) ([]types.RunRecord, error) {
+	var runs []types.RunRecord
 	err := QueryAll(ctx, s.Client, func(startKey map[string]ddbtypes.AttributeValue) *dynamodb.QueryInput {
 		return &dynamodb.QueryInput{
 			TableName:              &s.ControlTable,
@@ -376,18 +450,53 @@ func (s *Store) ListRunKeys(ctx context.Context, pipelineID, fromDate, toDate st
 		}
 	}, func(items []map[string]ddbtypes.AttributeValue) error {
 		for _, item := range items {
-			var rec types.ControlRecord
-			if err := attributevalue.UnmarshalMap(item, &rec); err != nil {
-				return fmt.Errorf("unmarshal run row: %w", err)
+			var row runRow
+			if err := attributevalue.UnmarshalMap(item, &row); err != nil {
+				var sk string
+				if v, ok := item["SK"].(*ddbtypes.AttributeValueMemberS); ok {
+					sk = v.Value
+				}
+				return fmt.Errorf("unmarshal run row %q for %q: %w", sk, pipelineID, err)
 			}
-			keys = append(keys, strings.TrimPrefix(rec.SK, types.RunSK("")))
+			rec, err := row.record(pipelineID)
+			if err != nil {
+				return err
+			}
+			runs = append(runs, rec)
 		}
 		return nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("query run keys for %q: %w", pipelineID, err)
+		return nil, fmt.Errorf("query runs for %q: %w", pipelineID, err)
 	}
-	return keys, nil
+	return runs, nil
+}
+
+// record reads the row's times. One that is not RFC3339 is an error.
+func (r runRow) record(pipelineID string) (types.RunRecord, error) {
+	key := strings.TrimPrefix(r.SK, types.RunSK(""))
+	var err error
+	parse := func(attr, v string) *time.Time {
+		if v == "" || err != nil {
+			return nil
+		}
+		t, perr := time.Parse(time.RFC3339, v)
+		if perr != nil {
+			err = fmt.Errorf("run row %q for %q: %s %q is not RFC3339: %w", key, pipelineID, attr, v, perr)
+			return nil
+		}
+		t = t.UTC()
+		return &t
+	}
+	rec := types.RunRecord{RunKey: key, ScheduledFrom: r.ScheduledFrom,
+		SLAWarningAt: parse("slaWarningAt", r.SLAWarningAt), SLABreachAt: parse("slaBreachAt", r.SLABreachAt)}
+	if t := parse("startBy", r.StartBy); t != nil {
+		rec.StartBy = *t
+	}
+	if t := parse("cutoffAt", r.CutoffAt); t != nil {
+		rec.CutoffAt = *t
+	}
+	return rec, err
 }
 
 // ListTriggers returns the pipeline's TRIGGER# rows for schedule from

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/feature/dynamodb/attributevalue"
@@ -14,8 +13,6 @@ import (
 
 	"github.com/dwsmith1983/interlock/pkg/types"
 )
-
-const rerunTTL = 30 * 24 * time.Hour // 30 days
 
 // WriteRerun appends a new re-run record for a pipeline schedule/date.
 // It determines the attempt number by counting existing reruns (0-indexed).
@@ -34,7 +31,7 @@ func (s *Store) WriteRerun(ctx context.Context, pipelineID, schedule, date, reas
 		SK:          types.RerunSK(schedule, date, attempt),
 		Reason:      reason,
 		TriggeredAt: now,
-		TTL:         now.Add(rerunTTL).Unix(),
+		TTL:         now.Add(retentionTTL).Unix(),
 	}
 	if sourceJobEvent != "" {
 		rec.SourceJobEvent = sourceJobEvent
@@ -85,7 +82,7 @@ func (s *Store) WriteRerunOnce(ctx context.Context, pipelineID, schedule, date, 
 		Reason:         reason,
 		TriggeredAt:    now,
 		SourceJobEvent: sourceJobEvent,
-		TTL:            now.Add(rerunTTL).Unix(),
+		TTL:            now.Add(retentionTTL).Unix(),
 	})
 	if err != nil {
 		return false, fmt.Errorf("marshal rerun %q/%s/%s %s: %w", pipelineID, schedule, date, execName, err)

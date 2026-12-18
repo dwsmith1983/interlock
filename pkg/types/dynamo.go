@@ -129,6 +129,17 @@ type ControlRecord struct {
 	SLAVerdict string `dynamodbav:"slaVerdict,omitempty"`
 }
 
+// RunRecord is one expected run of a pipeline, a RUN# row: its run key
+// (YYYY-MM-DD or YYYY-MM-DDThh) and the instants, in UTC, its checks use. A
+// zero StartBy or CutoffAt, or a nil SLA time, means the run has none.
+// ScheduledFrom is a hash of the config fields the times came from.
+type RunRecord struct {
+	RunKey                    string
+	StartBy, CutoffAt         time.Time
+	SLAWarningAt, SLABreachAt *time.Time
+	ScheduledFrom             string
+}
+
 // JobLogRecord represents a row in the job log table (append-only).
 type JobLogRecord struct {
 	PK       string `dynamodbav:"PK"`
