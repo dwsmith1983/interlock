@@ -189,6 +189,14 @@ code path first and assert the exact values it produces.
   Not run: the marker expiring after 24 hours (TTL is off), a bad `date` or
   `hour`, a dry-run pipeline, and a failed publish clearing the marker. Unit
   tests cover these.
+- Part of rule sensor dates. `TestScenarioRuleSensorOtherDate` writes a
+  validation rule sensor with no `date` (one `SENSOR_INVALID`, role `rule`),
+  then dated the day before the run: the run starts, but after three
+  readiness checks there is no `VALIDATION_PASSED` and no launch. A write for
+  the run's date then passes, and the job launches and completes. Not run: an
+  hourly run, a dry-run pipeline, post-run rules and the post-run baseline
+  reading only sensors for the run, and the evaluation log line. Unit tests
+  cover these.
 - Part of `job.maxAutoRerunAge`. `TestScenarioManualRerunRequired` writes a
   trigger sensor twice, 90 minutes after the 06:00 start, with a 2h watch window
   and a 1h age: `LATE_DATA_ARRIVAL` and `MANUAL_RERUN_REQUIRED`, then only

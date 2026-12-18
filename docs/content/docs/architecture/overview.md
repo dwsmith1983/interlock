@@ -169,7 +169,7 @@ All lifecycle events are published to a custom EventBridge event bus. The main t
 | `SFN_TIMEOUT` | Step Function execution timed out (watchdog) |
 | `SCHEDULE_MISSED` | A run date's cron start-by time passed before its job started (watchdog) |
 | `SENSOR_DEADLINE_EXPIRED` | A run date passed its `schedule.trigger.cutoff` without starting and is closed |
-| `SENSOR_INVALID` | A trigger sensor that passed its condition, or a post-run sensor, names no valid run date, so nothing started (once a day per rule key and defect) |
+| `SENSOR_INVALID` | A trigger sensor that passed its condition, a post-run sensor or a validation rule's sensor names no valid run date, so nothing started (or, for a validation rule sensor, its rule does not count it) (once a day per rule key and defect) |
 | `RELATIVE_SLA_WARNING` / `RELATIVE_SLA_BREACH` | A relative SLA (`sla.maxDuration`) is at risk or exceeded (watchdog) |
 | `POST_RUN_PASSED` | Post-run rules pass after job completion, inside the watch window |
 | `POST_RUN_FAILED` | Post-run rules fail (no drift detected), inside the watch window |

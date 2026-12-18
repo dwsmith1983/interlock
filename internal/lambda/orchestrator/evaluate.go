@@ -3,6 +3,8 @@ package orchestrator
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strings"
 
 	lambda "github.com/dwsmith1983/interlock/internal/lambda"
 	"github.com/dwsmith1983/interlock/pkg/types"
@@ -55,6 +57,8 @@ func handleEvaluate(ctx context.Context, d *lambda.Deps, input lambda.Orchestrat
 		return lambda.OrchestratorOutput{Mode: "evaluate", Status: statusError, Error: err.Error()}, nil
 	}
 
+	dropped := lambda.DropOtherRunDateSensors(sensors, input.Date)
+	logRuleSensorsNotForRun(ctx, d, cfg.Validation.Rules, input, sensors, dropped)
 	lambda.RemapPerPeriodSensors(sensors, input.Date)
 
 	result := validation.EvaluateRules(cfg.Validation.Trigger, cfg.Validation.Rules, sensors, d.Now())
@@ -75,4 +79,26 @@ func handleEvaluate(ctx context.Context, d *lambda.Deps, input lambda.Orchestrat
 		Status:  status,
 		Results: result.Results,
 	}, nil
+}
+
+// logRuleSensorsNotForRun logs each dropped sensor a validation rule reads
+// for the run (the rule key itself, or its per-period key for the run date)
+// when kept holds none of the rule's sensors for the run. Per-period rows of
+// other dates are history and are not logged.
+func logRuleSensorsNotForRun(ctx context.Context, d *lambda.Deps, rules []types.ValidationRule, input lambda.OrchestratorInput,
+	kept map[string]map[string]interface{}, dropped map[string]string) {
+	compact := strings.ReplaceAll(input.Date, "-", "")
+	for _, rule := range rules {
+		keys := []string{rule.Key, rule.Key + "#" + input.Date, rule.Key + "#" + compact}
+		if slices.ContainsFunc(keys, func(k string) bool { _, ok := kept[k]; return ok }) {
+			continue
+		}
+		for _, key := range keys {
+			if sensorDate, ok := dropped[key]; ok {
+				d.Logger.InfoContext(ctx, "rule sensor not dated for this run",
+					"pipelineId", input.PipelineID, "schedule", input.ScheduleID, "sensor", key,
+					"sensorDate", sensorDate, "runDate", input.Date)
+			}
+		}
+	}
 }

@@ -479,13 +479,13 @@ func TestCompleteTrigger_SuccessStatusWriteFails(t *testing.T) {
 }
 
 // TestCompleteTrigger_PostRunBaseline: a success with post-run rules stores
-// the rule sensors' data (per-period keys under their base key) as the
-// date's baseline. A failure, or a pipeline without post-run rules, stores
+// the data of the rule sensors dated for the run (per-period keys under
+// their base key) as the date's baseline. A failure, or a pipeline without post-run rules, stores
 // none; a failed capture is published but does not fail the run.
 func TestCompleteTrigger_PostRunBaseline(t *testing.T) {
 	const date = "2026-03-08T06"
-	captured := map[string]interface{}{"audit-result": map[string]interface{}{"sensor_count": 150.0}}
-	sensors := map[string]map[string]interface{}{"audit-result": {"sensor_count": 150}, "other": {"x": 1}}
+	captured := map[string]interface{}{"audit-result": map[string]interface{}{"sensor_count": 150.0, "date": "2026-03-08", "hour": "06"}}
+	sensors := map[string]map[string]interface{}{"audit-result": {"sensor_count": 150, "date": "2026-03-08", "hour": "06"}, "other": {"x": 1}}
 	tests := []struct {
 		name         string
 		sensors      map[string]map[string]interface{}
@@ -500,9 +500,12 @@ func TestCompleteTrigger_PostRunBaseline(t *testing.T) {
 		{name: "captures", sensors: sensors, wantStatus: types.TriggerStatusCompleted, wantBaseline: captured,
 			wantEvents: []string{string(types.EventPostRunBaselineCaptured)},
 			wantOps:    []string{"status " + types.TriggerStatusCompleted, "event " + string(types.EventPostRunBaselineCaptured)}},
-		{name: "perPeriodRemap", sensors: map[string]map[string]interface{}{"audit-result#20260308T06": {"sensor_count": 42}},
-			wantStatus: types.TriggerStatusCompleted, wantBaseline: map[string]interface{}{"audit-result": map[string]interface{}{"sensor_count": 42.0}},
+		{name: "perPeriodRemap", sensors: map[string]map[string]interface{}{"audit-result#20260308T06": {"sensor_count": 42, "date": "2026-03-08"}},
+			wantStatus: types.TriggerStatusCompleted, wantBaseline: map[string]interface{}{"audit-result": map[string]interface{}{"sensor_count": 42.0, "date": "2026-03-08"}},
 			wantEvents: []string{string(types.EventPostRunBaselineCaptured)}},
+		// A sensor for another run is never the baseline a drift check compares with.
+		{name: "otherRunDateNotBaseline", sensors: map[string]map[string]interface{}{"audit-result": {"sensor_count": 150, "date": "2026-03-07"}},
+			wantStatus: types.TriggerStatusCompleted},
 		{name: "failNoBaseline", sensors: sensors, event: types.JobEventFail, wantStatus: types.TriggerStatusFailedFinal,
 			wantEvents: []string{string(types.EventRetryExhausted)}},
 		// Failing sensor reads prove none is made without post-run rules.

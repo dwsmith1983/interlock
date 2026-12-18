@@ -21,8 +21,12 @@ func invalidMarker(mem *storetest.Mem, ruleKey, code string) bool {
 
 // sensorInvalid is the SENSOR_INVALID event for p's sensorKey under role.
 func sensorInvalid(role, sensorKey, reason string) publishedEvent {
+	outcome := "nothing started"
+	if role == "rule" {
+		outcome = "its rule does not count it"
+	}
 	return publishedEvent{Type: string(types.EventSensorInvalid), PipelineID: "p",
-		Message: role + " sensor " + sensorKey + " of p names no valid run date, nothing started: " + reason,
+		Message: role + " sensor " + sensorKey + " of p names no valid run date, " + outcome + ": " + reason,
 		Detail:  map[string]interface{}{"sensorKey": sensorKey, "role": role, "reason": reason}}
 }
 
@@ -193,4 +197,92 @@ func TestPostRunSensor_Dateless(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestRuleSensor_Dateless: a write to a validation rule's sensor key, plain or
+// per-period, that names no valid run date is reported once per rule key and
+// defect with role rule, and starts nothing. A dated write is not reported. A
+// key that is both the trigger key and a rule key is reported once: as the
+// trigger when it passes the condition, as the rule when it fails it. A
+// failed publish fails the record, so the redelivery reports it.
+func TestRuleSensor_Dateless(t *testing.T) {
+	cfg := types.PipelineConfig{
+		Pipeline: types.PipelineIdentity{ID: "p"},
+		Schedule: types.ScheduleConfig{Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckEquals, Field: "status", Value: "ready", Cutoff: "23:59", CutoffDayOffset: 7}},
+		Validation: types.ValidationConfig{Trigger: "ALL", Rules: []types.ValidationRule{
+			{Key: "orders", Check: types.CheckExists}, {Key: "upstream", Check: types.CheckExists}}},
+		Job: types.JobConfig{Type: types.TriggerHTTP, Config: httpJobConfig},
+	}
+	count := events.NewNumberAttribute("5")
+	noDate := map[string]events.DynamoDBAttributeValue{"count": count}
+	badDate := map[string]events.DynamoDBAttributeValue{"count": count, "date": events.NewStringAttribute("2026-13-45")}
+	dated := map[string]events.DynamoDBAttributeValue{"count": count, "date": events.NewStringAttribute("2026-03-10")}
+	world := func(t *testing.T) (*datedEventBridge, *countingSFN, *storetest.Mem, func(string, map[string]events.DynamoDBAttributeValue) error) {
+		d, mem, sfnFake, inner := jobWorld(t, cfg)
+		eb := &datedEventBridge{recordingEventBridge: inner}
+		d.EventBridge = eb
+		return eb, sfnFake, mem, func(key string, data map[string]events.DynamoDBAttributeValue) error {
+			return handleRecord(context.Background(), d, sensorRecordWith(key, data))
+		}
+	}
+
+	t.Run("MissingThenInvalidReportedOncePerDefect", func(t *testing.T) {
+		eb, sfnFake, mem, write := world(t)
+		for _, w := range []struct {
+			key  string
+			data map[string]events.DynamoDBAttributeValue
+		}{{"orders", noDate}, {"orders#2026-03-10", noDate}, {"orders", badDate}, {"orders#2026-03-10", badDate}, {"orders", dated}} {
+			if err := write(w.key, w.data); err != nil {
+				t.Fatalf("handleRecord %s: %v", w.key, err)
+			}
+		}
+		want := []publishedEvent{
+			sensorInvalid("rule", "orders", noDateReason),
+			sensorInvalid("rule", "orders", `date "2026-13-45" is not YYYY-MM-DD or YYYYMMDD`),
+		}
+		if !reflect.DeepEqual(eb.events, want) {
+			t.Fatalf("events = %+v, want %+v", eb.events, want)
+		}
+		if !invalidMarker(mem, "orders", "missing-date") || !invalidMarker(mem, "orders", "bad-date") {
+			t.Error("SENSOR_INVALID#orders markers missing")
+		}
+		if sfnFake.calls != 0 || len(triggerRows(mem)) != 0 {
+			t.Errorf("StartExecution calls %d, trigger rows %v; want none", sfnFake.calls, triggerRows(mem))
+		}
+	})
+
+	t.Run("TriggerAndRuleKeyReportedOnce", func(t *testing.T) {
+		for status, role := range map[string]string{"ready": "trigger", "running": "rule"} {
+			eb, sfnFake, mem, write := world(t)
+			data := map[string]events.DynamoDBAttributeValue{"status": events.NewStringAttribute(status)}
+			for range 2 {
+				if err := write("upstream", data); err != nil {
+					t.Fatalf("handleRecord %s: %v", status, err)
+				}
+			}
+			if want := []publishedEvent{sensorInvalid(role, "upstream", noDateReason)}; !reflect.DeepEqual(eb.events, want) {
+				t.Errorf("%s: events = %+v, want %+v", status, eb.events, want)
+			}
+			if sfnFake.calls != 0 || !invalidMarker(mem, "upstream", "missing-date") {
+				t.Errorf("%s: StartExecution calls %d, marker %v; want none and a marker", status, sfnFake.calls, invalidMarker(mem, "upstream", "missing-date"))
+			}
+		}
+	})
+
+	t.Run("FailedPublishFailsRecord", func(t *testing.T) {
+		eb, _, mem, write := world(t)
+		eb.fail = 1
+		if err := write("orders", noDate); err == nil {
+			t.Fatal("handleRecord = nil, want the publish error")
+		}
+		if invalidMarker(mem, "orders", "missing-date") {
+			t.Fatal("marker left after a failed publish")
+		}
+		if err := write("orders", noDate); err != nil {
+			t.Fatalf("redelivery: %v", err)
+		}
+		if want := []publishedEvent{sensorInvalid("rule", "orders", noDateReason)}; !reflect.DeepEqual(eb.events, want) {
+			t.Fatalf("redelivery: events = %+v, want %+v", eb.events, want)
+		}
+	})
 }

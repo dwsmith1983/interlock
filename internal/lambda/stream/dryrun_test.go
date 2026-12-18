@@ -259,13 +259,16 @@ func TestStreamDryRunTrigger(t *testing.T) {
 		{name: "validation not met", tweak: func(c *types.PipelineConfig) {
 			c.Validation.Rules = append(c.Validation.Rules, types.ValidationRule{Key: "other-required-sensor", Check: types.CheckExists})
 		}},
+		{name: "rule sensor for another date", tweak: func(c *types.PipelineConfig) {
+			c.Validation.Rules = append(c.Validation.Rules, types.ValidationRule{Key: "yesterday", Check: types.CheckExists})
+		}},
 		{name: "captures baseline", wantMarker: at,
 			tweak: func(c *types.PipelineConfig) {
 				c.PostRun = &types.PostRunConfig{Rules: []types.ValidationRule{{Key: "audit-result", Check: types.CheckExists}}}
 			},
 			wantEvents: []publishedEvent{dryRunEvent(types.EventPostRunBaselineCaptured, nil), wouldTrigger,
 				dryRunEvent(types.EventDryRunCompleted, map[string]interface{}{"triggeredAt": at, "slaStatus": "n/a"})},
-			wantBaseline: map[string]interface{}{"audit-result": map[string]interface{}{"sensor_count": 500.0}}},
+			wantBaseline: map[string]interface{}{"audit-result": map[string]interface{}{"sensor_count": 500.0, "date": date}}},
 		{name: "SLA met", tweak: sla("08:00", 0), wantMarker: at,
 			wantEvents: projection(at, "2026-03-11T01:45:00Z", "2026-03-11T08:00:00Z", 22500, "met")},
 		{name: "SLA breach", now: "2026-03-11T01:50:00Z", tweak: sla("02:00", 0), wantMarker: "2026-03-11T01:50:00Z",
@@ -324,7 +327,8 @@ func TestStreamDryRunTrigger(t *testing.T) {
 			}
 			d, mem, sfnFake, eb := jobWorld(t, cfg)
 			ctx := context.Background()
-			seeded := map[string]map[string]interface{}{"upstream": {"status": "ready"}, "audit-result": {"sensor_count": 500}}
+			seeded := map[string]map[string]interface{}{"upstream": {"status": "ready", "date": date}, "audit-result": {"sensor_count": 500, "date": date},
+				"yesterday": {"date": "2026-03-10"}}
 			if tt.firstMatch != "" {
 				delete(seeded, "upstream")
 			}
@@ -377,7 +381,7 @@ func TestStreamDryRunTrigger(t *testing.T) {
 				if len(eb.events) != 0 {
 					t.Fatalf("events before the rules pass = %+v, want none", eb.events)
 				}
-				if err := d.Store.WriteSensor(ctx, "p", "upstream", map[string]interface{}{"status": "ready"}); err != nil {
+				if err := d.Store.WriteSensor(ctx, "p", "upstream", map[string]interface{}{"status": "ready", "date": date}); err != nil {
 					t.Fatal(err)
 				}
 				now = mustTime(t, cmp.Or(tt.now, at))
@@ -440,7 +444,7 @@ func TestStreamDryRunTriggerNoSLABreachTime(t *testing.T) {
 			}
 			d, _, _, eb := jobWorld(t, cfg)
 			ctx := context.Background()
-			if err := d.Store.WriteSensor(ctx, "p", "upstream", map[string]interface{}{"status": "ready"}); err != nil {
+			if err := d.Store.WriteSensor(ctx, "p", "upstream", map[string]interface{}{"status": "ready", "date": date}); err != nil {
 				t.Fatal(err)
 			}
 
