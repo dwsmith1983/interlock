@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/dwsmith1983/interlock/pkg/schedule"
 )
 
 // The codes of a DateDefect, one SENSOR_INVALID marker each per rule key.
@@ -109,18 +111,10 @@ func IsValidExecutionDate(date string) bool {
 	return h <= 23
 }
 
-// ResolveTimezone loads the time.Location for the given timezone name.
-// Returns time.UTC if tz is empty or cannot be loaded. Configs from the
-// config cache are validated, so a zone that does not load reaches the
-// fallback only through an unvalidated read such as Store.GetConfig.
+// ResolveTimezone is schedule.ResolveTimezone: the zone named tz, or UTC
+// when tz is empty or does not load.
 func ResolveTimezone(tz string) *time.Location {
-	if tz == "" {
-		return time.UTC
-	}
-	if loc, err := time.LoadLocation(tz); err == nil {
-		return loc
-	}
-	return time.UTC
+	return schedule.ResolveTimezone(tz)
 }
 
 // The inclusion dates the watchdog checks: those from the last
