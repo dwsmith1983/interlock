@@ -60,13 +60,13 @@ func TestHandleWatchdog_Reads(t *testing.T) {
 		{get, 1, 1},             // mapping row, first config load
 		{query, 3, 781},         // reconciliation: GetSensorsWithPrefix, trigger key rows only, 30 + 720 + 31
 		{query, 3, 8 + 193 + 9}, // reconciliation: ListTriggersConsistent over dates up to 8 days past their cutoff, daily 22 to 29, hourly 22T09 to 30T09, relative 22 to 30
-		{query, 1, 9},           // start-by: ListRunKeys, daily, 2026-11-22 to today
+		{query, 1, 9},           // start-by: ListRuns, daily, 2026-11-22 to today
 		{query, 1, 8},           // start-by: ListTriggersConsistent, daily, 8 rows 2026-11-22 to 29 (none today)
 		{get, 1, 1},             // start-by: schedule-missed marker, today not started
-		{query, 1, 9},           // SLA: ListRunKeys, daily
+		{query, 1, 9},           // SLA: ListRuns, daily
 		{get, 1, 1},             // SLA: GetTrigger, today only (every other breach has passed)
 		{jobs, 1, 0},            // SLA: RunFinished reads job rows, no trigger row today
-		{query, 3, 9 + 202},     // cutoff: ListRunKeys for all three, 9 daily and 202 hourly keys from 2026-11-22, none for relative
+		{query, 3, 9 + 202},     // cutoff: ListRuns for all three, 9 daily and 202 hourly keys from 2026-11-22, none for relative
 		{query, 1 + 1, 8 + 202}, // cutoff: ListTriggersConsistent, daily 22 to 29 and hourly 22T00 to 30T09; none for relative, which has no RUN# key
 		{query, 1, 8},           // post-run: ListTriggers, daily, 2026-11-22 to 29
 		{get, 1, 1},             // post-run: postrun-check marker, 2026-11-29 (sensor deadline 23h ago)

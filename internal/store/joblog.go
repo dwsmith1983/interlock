@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"fmt"
-	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/feature/dynamodb/attributevalue"
@@ -38,7 +37,7 @@ func (s *Store) WriteJobEvent(ctx context.Context, pipelineID, schedule, date, e
 	now := s.now()
 	timestamp := fmt.Sprintf("%d", now.UTC().UnixMilli())
 	sk := types.JobSK(schedule, date, timestamp)
-	ttl := now.Add(30 * 24 * time.Hour).Unix()
+	ttl := now.Add(retentionTTL).Unix()
 
 	item := map[string]ddbtypes.AttributeValue{
 		"PK":    &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK(pipelineID)},

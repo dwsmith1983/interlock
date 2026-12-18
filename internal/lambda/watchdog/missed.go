@@ -27,12 +27,12 @@ func detectMissedSchedules(ctx context.Context, d *lambda.Deps) error {
 			continue
 		}
 
-		keys, err := d.Store.ListRunKeys(ctx, id, from, to)
+		runs, err := d.Store.ListRuns(ctx, id, from, to)
 		if err != nil {
 			d.Logger.Error("run key lookup failed in start-by check", "pipelineId", id, "error", err)
 			continue
 		}
-		if len(keys) == 0 {
+		if len(runs) == 0 {
 			d.Logger.Debug("no RUN# rows in range, no start-by check", "pipelineId", id)
 			continue
 		}
@@ -40,7 +40,8 @@ func detectMissedSchedules(ctx context.Context, d *lambda.Deps) error {
 		loc := lambda.ResolveTimezone(cfg.Schedule.Timezone)
 		scheduleID := lambda.ResolveScheduleID(cfg)
 		var triggers map[string]*types.ControlRecord // read at the first key past its start-by
-		for _, key := range keys {
+		for _, run := range runs {
+			key := run.RunKey
 			if !lambda.IsValidExecutionDate(key) {
 				d.Logger.Warn("skipping malformed RUN# key", "pipelineId", id, "runKey", key)
 				continue

@@ -21,6 +21,10 @@ type DynamoAPI interface {
 // Compile-time check that the real DynamoDB client satisfies DynamoAPI.
 var _ DynamoAPI = (*dynamodb.Client)(nil)
 
+// retentionTTL is how long DynamoDB keeps a job log row and a rerun row after
+// its write, and a RUN# row after its latest time.
+const retentionTTL = 30 * 24 * time.Hour
+
 // Store provides DynamoDB access to the control, job-log, re-run, and events tables.
 type Store struct {
 	Client       DynamoAPI
