@@ -93,7 +93,7 @@ func TestCheckTriggerDeadlines(t *testing.T) {
 			for _, key := range keys {
 				mem.Put("control", sItem("PK", pk, "SK", types.RunSK(key)))
 				if tt.trigger != "" {
-					mem.Put("control", sItem("PK", pk, "SK", types.TriggerSK("stream", key), "status", tt.trigger))
+					mem.Put("control", sItem("PK", pk, "SK", types.TriggerSK("cron", key), "status", tt.trigger))
 				}
 			}
 			d.NowFunc = func() time.Time { return tt.now }
@@ -123,7 +123,7 @@ func TestCheckTriggerDeadlines(t *testing.T) {
 					wantStatus = types.TriggerStatusFailedFinal
 				}
 				var got string
-				if row := mem.Get("control", pk, types.TriggerSK("stream", key)); row != nil {
+				if row := mem.Get("control", pk, types.TriggerSK("cron", key)); row != nil {
 					got = row["status"].(*ddbtypes.AttributeValueMemberS).Value
 				}
 				if got != wantStatus {
@@ -140,7 +140,7 @@ func TestCheckTriggerDeadlines_PublishFailureRetries(t *testing.T) {
 	d, mem, rec := slaDeps(t, "", "", func(c *types.PipelineConfig) {
 		c.SLA, c.Schedule.Trigger.Cutoff, c.Schedule.Trigger.CutoffDayOffset = nil, "08:00", 0
 	})
-	sk := types.TriggerSK("stream", slaTestDate)
+	sk := types.TriggerSK("cron", slaTestDate)
 	rec.failEvents = 1
 	for pass, want := range []int{0, 1} {
 		if err := checkTriggerDeadlines(context.Background(), d); err != nil {

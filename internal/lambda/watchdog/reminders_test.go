@@ -312,7 +312,8 @@ func reminderDeps(t *testing.T) (*lambda.Deps, *slaRecorder, *storetest.Mem) {
 	return d, rec, mem
 }
 
-// putConfig writes a valid sensor-triggered glue CONFIG row for id, changed by edit.
+// putConfig writes a valid sensor-triggered glue CONFIG row for id, changed
+// by edit, with a daily cron when edit sets neither a cron nor include dates.
 func putConfig(t *testing.T, mem *storetest.Mem, id string, edit func(*types.PipelineConfig)) {
 	t.Helper()
 	cfg := types.PipelineConfig{Pipeline: types.PipelineIdentity{ID: id},
@@ -320,6 +321,9 @@ func putConfig(t *testing.T, mem *storetest.Mem, id string, edit func(*types.Pip
 		Schedule: types.ScheduleConfig{Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59"}}}
 	if edit != nil {
 		edit(&cfg)
+	}
+	if cfg.Schedule.Cron == "" && cfg.Schedule.Include == nil {
+		cfg.Schedule.Cron = "0 6 * * *"
 	}
 	data, err := json.Marshal(cfg)
 	must(t, err)

@@ -83,7 +83,7 @@ func jobRecord(eventName, date, event string, category types.FailureCategory) ev
 			SequenceNumber: "1",
 			Keys: map[string]events.DynamoDBAttributeValue{
 				"PK": events.NewStringAttribute(types.PipelinePK("p")),
-				"SK": events.NewStringAttribute(types.JobSK("stream", date, "1772000000000")),
+				"SK": events.NewStringAttribute(types.JobSK("cron", date, "1772000000000")),
 			},
 			NewImage: image,
 		},
@@ -111,7 +111,7 @@ func runJobFailCases(t *testing.T, tests []jobFailCase) {
 			cfg := types.PipelineConfig{
 				Pipeline: types.PipelineIdentity{ID: "p"},
 				DryRun:   tt.dryRun,
-				Schedule: types.ScheduleConfig{Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}},
+				Schedule: types.ScheduleConfig{Cron: "0 6 * * *", Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}},
 				Job:      types.JobConfig{Type: types.TriggerHTTP, Config: httpJobConfig, MaxRetries: tt.maxRetries},
 			}
 			if tt.tweak != nil {
@@ -121,14 +121,14 @@ func runJobFailCases(t *testing.T, tests []jobFailCase) {
 			// A newer row of another run with another category must not decide.
 			mem.Put("joblog", map[string]ddbtypes.AttributeValue{
 				"PK":       &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK("p")},
-				"SK":       &ddbtypes.AttributeValueMemberS{Value: types.JobSK("stream", testDate, "1772000000001")},
+				"SK":       &ddbtypes.AttributeValueMemberS{Value: types.JobSK("cron", testDate, "1772000000001")},
 				"event":    &ddbtypes.AttributeValueMemberS{Value: types.JobEventFail},
 				"category": &ddbtypes.AttributeValueMemberS{Value: string(types.FailureTransient)},
 			})
 			if tt.dryRun { // the marker the stream writes when a dry run would have triggered
 				mem.Put("control", map[string]ddbtypes.AttributeValue{
 					"PK": &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK("p")},
-					"SK": &ddbtypes.AttributeValueMemberS{Value: types.DryRunSK("stream", testDate)},
+					"SK": &ddbtypes.AttributeValueMemberS{Value: types.DryRunSK("cron", testDate)},
 				})
 			}
 			before := [3]int{len(mem.Items("control")), len(mem.Items("rerun")), len(mem.Items("joblog"))}

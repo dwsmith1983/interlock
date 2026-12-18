@@ -34,7 +34,7 @@ func postRunWorld(now string) healWorld {
 		threshold := 0.0
 		d, mem, _, eb := jobWorld(t, types.PipelineConfig{
 			Pipeline: types.PipelineIdentity{ID: "p"},
-			Schedule: types.ScheduleConfig{Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}},
+			Schedule: types.ScheduleConfig{Cron: "0 6 * * *", Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}},
 			Job:      types.JobConfig{Type: types.TriggerHTTP, Config: httpJobConfig},
 			PostRun: &types.PostRunConfig{Rules: []types.ValidationRule{{Key: "row-count", Check: types.CheckExists}},
 				DriftField: "count", DriftThreshold: &threshold, WatchWindow: "6h"},
@@ -167,7 +167,7 @@ func TestStreamHealErrors(t *testing.T) {
 			if got := publishedTypes(eb); !slices.Equal(got, tt.wantEvents) {
 				t.Errorf("events = %v, want %v", got, tt.wantEvents)
 			}
-			req := mem.Get("control", types.PipelinePK("p"), types.RerunRequestSK("stream", manualDate))
+			req := mem.Get("control", types.PipelinePK("p"), types.RerunRequestSK("cron", manualDate))
 			if got := strAttr(req["reason"]); got != tt.wantRequest || controlRows(mem, "RERUN_REQUEST#") > 1 {
 				t.Errorf("rerun request reason = %q (%d rows), want %q", got, controlRows(mem, "RERUN_REQUEST#"), tt.wantRequest)
 			}

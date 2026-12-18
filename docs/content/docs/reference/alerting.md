@@ -150,7 +150,7 @@ Events follow the standard EventBridge envelope format:
 }
 ```
 
-The outer `detail` object always includes `pipelineId`. `scheduleId` is `cron` for a pipeline with `schedule.cron` and `stream` otherwise. The inner `detail` map holds the fields of that event type; an event without any has none.
+The outer `detail` object always includes `pipelineId`. `scheduleId` is `cron` for a pipeline with `schedule.cron` and `stream` for one with `schedule.include`. The inner `detail` map holds the fields of that event type; an event without any has none.
 
 `criticality` is the pipeline's level from the [mapping file](../../configuration/mapping/): `critical`, `high`, `low` or `non-critical`. A rule matches it as `detail.criticality`. All four publishers set it on every event. A pipeline with no level in the mapping row, an event with no pipeline (`WATCHDOG_DEGRADED`), no mapping row, or a row the Lambda cannot read or decode gives `critical`, so a gap pages rather than going quiet; a failed read also logs a warning, and the event is still published. The publishers cache the row for 5 minutes, so a changed level reaches events within that time. `INFRA_ALARM` events come from CloudWatch, not from a publisher, and have no `criticality`.
 

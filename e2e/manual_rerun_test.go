@@ -56,7 +56,7 @@ func TestScenarioManualRerunRequired(t *testing.T) {
 
 	putItem(t, map[string]ddbtypes.AttributeValue{
 		"PK":          &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK(id)},
-		"SK":          &ddbtypes.AttributeValueMemberS{Value: types.RerunRequestSK(streamSchedule, date)},
+		"SK":          &ddbtypes.AttributeValueMemberS{Value: types.RerunRequestSK(cronScheduleID, date)},
 		"reason":      &ddbtypes.AttributeValueMemberS{Value: "manual"},
 		"requestedAt": &ddbtypes.AttributeValueMemberS{Value: mockNow(t).UTC().Format(time.RFC3339)},
 	})

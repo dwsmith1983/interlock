@@ -93,7 +93,8 @@ func sItem(kv ...string) map[string]ddbtypes.AttributeValue {
 // with an absolute and a relative SLA, a RUN# row, an optional trigger row
 // and job row for slaTestDate, and the recorder. The clock is 09:00 on
 // slaTestDate, so the 09:30 warning and 10:00 breach are both ahead.
-// tweak, when given, edits the config before it is stored.
+// tweak, when given, edits the config before it is stored, and a config left
+// with neither a cron nor include dates gets a daily cron.
 func slaDeps(t *testing.T, trigger, jobRow string, tweak ...func(*types.PipelineConfig)) (*lambda.Deps, *storetest.Mem, *slaRecorder) {
 	t.Helper()
 	t.Setenv("SKIP_SCHEDULER", "")
@@ -106,6 +107,9 @@ func slaDeps(t *testing.T, trigger, jobRow string, tweak ...func(*types.Pipeline
 	for _, f := range tweak {
 		f(&cfg)
 	}
+	if cfg.Schedule.Cron == "" && cfg.Schedule.Include == nil {
+		cfg.Schedule.Cron = "0 6 * * *"
+	}
 	data, err := json.Marshal(cfg)
 	if err != nil {
 		t.Fatalf("marshal config: %v", err)
@@ -115,10 +119,10 @@ func slaDeps(t *testing.T, trigger, jobRow string, tweak ...func(*types.Pipeline
 	mem.Put("control", storetest.ConfigRow(pk, string(data)))
 	mem.Put("control", sItem("PK", pk, "SK", types.RunSK(slaTestDate)))
 	if trigger != "" {
-		mem.Put("control", sItem("PK", pk, "SK", types.TriggerSK("stream", slaTestDate), "status", trigger))
+		mem.Put("control", sItem("PK", pk, "SK", types.TriggerSK("cron", slaTestDate), "status", trigger))
 	}
 	if jobRow != "" {
-		mem.Put("joblog", sItem("PK", pk, "SK", types.JobSK("stream", slaTestDate, "1773129600000"), "event", jobRow))
+		mem.Put("joblog", sItem("PK", pk, "SK", types.JobSK("cron", slaTestDate, "1773129600000"), "event", jobRow))
 	}
 	s := storetest.NewStore(fake)
 	rec := &slaRecorder{}
@@ -166,8 +170,8 @@ func TestScheduleSLAAlerts_RetryKeepsSchedules(t *testing.T) {
 			var want []string
 			if tt.wantWork {
 				want = []string{
-					lambda.SLAScheduleName("p", "stream", slaTestDate, "warning"),
-					lambda.SLAScheduleName("p", "stream", slaTestDate, "breach"),
+					lambda.SLAScheduleName("p", "cron", slaTestDate, "warning"),
+					lambda.SLAScheduleName("p", "cron", slaTestDate, "breach"),
 				}
 			}
 			if !slices.Equal(rec.schedules, want) {
@@ -195,7 +199,7 @@ func TestScheduleSLAAlerts_PayloadDeadline(t *testing.T) {
 
 			var want []string
 			for _, alertType := range []string{"SLA_WARNING", "SLA_BREACH"} {
-				want = append(want, `{"mode":"fire-alert","pipelineId":"p","scheduleId":"stream","date":"2026-03-10","alertType":"`+alertType+`",`+tt.want)
+				want = append(want, `{"mode":"fire-alert","pipelineId":"p","scheduleId":"cron","date":"2026-03-10","alertType":"`+alertType+`",`+tt.want)
 			}
 			if !slices.Equal(rec.payloads, want) {
 				t.Errorf("payloads = %v, want %v", rec.payloads, want)
@@ -218,8 +222,8 @@ func TestScheduleSLAAlerts_ExistingSchedulesAreNotErrors(t *testing.T) {
 	}
 
 	want := []string{
-		lambda.SLAScheduleName("p", "stream", slaTestDate, "warning"),
-		lambda.SLAScheduleName("p", "stream", slaTestDate, "breach"),
+		lambda.SLAScheduleName("p", "cron", slaTestDate, "warning"),
+		lambda.SLAScheduleName("p", "cron", slaTestDate, "breach"),
 	}
 	if !slices.Equal(rec.schedules, want) {
 		t.Fatalf("schedules attempted = %v, want %v", rec.schedules, want)
@@ -255,7 +259,7 @@ func TestScheduleSLAAlerts_SkipsDueWarning(t *testing.T) {
 
 			var want []string
 			for _, suffix := range tt.want {
-				want = append(want, lambda.SLAScheduleName("p", "stream", slaTestDate, suffix))
+				want = append(want, lambda.SLAScheduleName("p", "cron", slaTestDate, suffix))
 			}
 			if !slices.Equal(rec.schedules, want) {
 				t.Fatalf("schedules created = %v, want %v", rec.schedules, want)
@@ -368,8 +372,8 @@ func TestScheduleSLAAlerts_DeadlineDayOffset(t *testing.T) {
 			offset: 1,
 			now:    time.Date(2026, 3, 10, 20, 0, 0, 0, time.UTC),
 			want: []string{
-				lambda.SLAScheduleName("p", "stream", slaTestDate, "warning"),
-				lambda.SLAScheduleName("p", "stream", slaTestDate, "breach"),
+				lambda.SLAScheduleName("p", "cron", slaTestDate, "warning"),
+				lambda.SLAScheduleName("p", "cron", slaTestDate, "breach"),
 			},
 			wantExprs: []string{"at(2026-03-11T01:30:00)", "at(2026-03-11T02:00:00)"},
 		},
@@ -416,8 +420,8 @@ func TestScheduleSLAAlerts_RunRows(t *testing.T) {
 	names := func(dates ...string) []string {
 		var out []string
 		for _, date := range dates {
-			out = append(out, lambda.SLAScheduleName("p", "stream", date, "warning"),
-				lambda.SLAScheduleName("p", "stream", date, "breach"))
+			out = append(out, lambda.SLAScheduleName("p", "cron", date, "warning"),
+				lambda.SLAScheduleName("p", "cron", date, "breach"))
 		}
 		return out
 	}
@@ -527,8 +531,8 @@ func TestScheduleSLAAlerts_CreateErrorContinues(t *testing.T) {
 	}
 
 	want := []string{
-		lambda.SLAScheduleName("p", "stream", "2026-03-10T07", "warning"),
-		lambda.SLAScheduleName("p", "stream", "2026-03-10T08", "warning"),
+		lambda.SLAScheduleName("p", "cron", "2026-03-10T07", "warning"),
+		lambda.SLAScheduleName("p", "cron", "2026-03-10T08", "warning"),
 	}
 	if !slices.Equal(rec.schedules, want) {
 		t.Fatalf("schedules attempted = %v, want %v", rec.schedules, want)
@@ -582,7 +586,7 @@ func TestDetectRelativeSLABreaches_RetryKeepsBreach(t *testing.T) {
 // putTriggerRow writes slaTestDate's trigger row with status and, when not
 // empty, an SLA verdict.
 func putTriggerRow(mem *storetest.Mem, status, verdict string) {
-	kv := []string{"PK", types.PipelinePK("p"), "SK", types.TriggerSK("stream", slaTestDate), "status", status}
+	kv := []string{"PK", types.PipelinePK("p"), "SK", types.TriggerSK("cron", slaTestDate), "status", status}
 	if verdict != "" {
 		kv = append(kv, "slaVerdict", verdict)
 	}
@@ -610,7 +614,7 @@ func TestScheduleSLAAlerts_DateWithVerdict(t *testing.T) {
 
 			var want []string
 			for _, suffix := range tt.want {
-				want = append(want, lambda.SLAScheduleName("p", "stream", slaTestDate, suffix))
+				want = append(want, lambda.SLAScheduleName("p", "cron", slaTestDate, suffix))
 			}
 			if !slices.Equal(rec.schedules, want) {
 				t.Fatalf("schedules created = %v, want %v", rec.schedules, want)

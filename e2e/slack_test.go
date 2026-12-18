@@ -106,7 +106,7 @@ func TestScenarioSlackThreads(t *testing.T) {
 	const pipeline = "e2e-slack-threads"
 	start, date := startDay(t)
 
-	met := types.InterlockEvent{PipelineID: pipeline, ScheduleID: streamSchedule, Date: date, Message: "SLA met", Timestamp: start}
+	met := types.InterlockEvent{PipelineID: pipeline, ScheduleID: cronScheduleID, Date: date, Message: "SLA met", Timestamp: start}
 	first := postAlert(t, types.EventSLAMet, met, 1)
 	assertPost(t, first, types.EventSLAMet, met, "", false)
 

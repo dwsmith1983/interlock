@@ -191,7 +191,7 @@ func TestEvaluate_AlwaysEmitsStatus(t *testing.T) {
 func TestTrigger_FailuresReturnLambdaError(t *testing.T) {
 	badTypeCfg := types.PipelineConfig{
 		Pipeline: types.PipelineIdentity{ID: "p"},
-		Schedule: types.ScheduleConfig{Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}},
+		Schedule: types.ScheduleConfig{Cron: "0 6 * * *", Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}},
 		Job: types.JobConfig{
 			Type:   types.TriggerType("bogus"),
 			Config: map[string]interface{}{"jobName": "x"},
@@ -200,7 +200,7 @@ func TestTrigger_FailuresReturnLambdaError(t *testing.T) {
 	// A row rewritten after the run started is validated again here.
 	badMethodCfg := types.PipelineConfig{
 		Pipeline: types.PipelineIdentity{ID: "p"},
-		Schedule: types.ScheduleConfig{Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}},
+		Schedule: types.ScheduleConfig{Cron: "0 6 * * *", Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}},
 		Job:      types.JobConfig{Type: types.TriggerHTTP, Config: map[string]interface{}{"url": "https://example.com", "method": "get"}},
 	}
 
@@ -303,7 +303,7 @@ func TestTrigger_InvalidConfigReasonIsCut(t *testing.T) {
 func TestTrigger_RowWithoutCutoffIsRejected(t *testing.T) {
 	cfg := types.PipelineConfig{
 		Pipeline: types.PipelineIdentity{ID: "p"},
-		Schedule: types.ScheduleConfig{Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists}},
+		Schedule: types.ScheduleConfig{Cron: "0 6 * * *", Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists}},
 		Job:      types.JobConfig{Type: types.TriggerHTTP, Config: map[string]interface{}{"url": "https://example.com"}},
 	}
 	fake, mem := storetest.NewMem()
@@ -379,7 +379,7 @@ func TestTrigger_SuccessAlwaysCarriesRunIDAndMetadata(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg := types.PipelineConfig{Pipeline: types.PipelineIdentity{ID: "p"}, Job: tt.job,
-				Schedule: types.ScheduleConfig{Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}}}
+				Schedule: types.ScheduleConfig{Cron: "0 6 * * *", Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}}}
 			var jobRows []map[string]ddbtypes.AttributeValue
 			fake := &storetest.FakeDynamo{
 				GetItemFn: func(context.Context, *dynamodb.GetItemInput) (*dynamodb.GetItemOutput, error) {
@@ -478,7 +478,7 @@ func TestTrigger_SuccessAlwaysCarriesRunIDAndMetadata(t *testing.T) {
 func TestTrigger_InfraFailureRowCarriesRunID(t *testing.T) {
 	cfg := types.PipelineConfig{
 		Pipeline: types.PipelineIdentity{ID: "p"},
-		Schedule: types.ScheduleConfig{Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}},
+		Schedule: types.ScheduleConfig{Cron: "0 6 * * *", Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}},
 		Job:      types.JobConfig{Type: types.TriggerHTTP, Config: map[string]interface{}{"url": "https://example.com/run"}},
 	}
 	var jobRows []map[string]ddbtypes.AttributeValue
@@ -508,7 +508,7 @@ func TestTrigger_InfraFailureRowCarriesRunID(t *testing.T) {
 func TestTrigger_InfraFailureRowWriteFails(t *testing.T) {
 	cfg := types.PipelineConfig{
 		Pipeline: types.PipelineIdentity{ID: "p"},
-		Schedule: types.ScheduleConfig{Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}},
+		Schedule: types.ScheduleConfig{Cron: "0 6 * * *", Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}},
 		Job:      types.JobConfig{Type: types.TriggerGlue, Config: map[string]interface{}{"jobName": "gold-etl"}},
 	}
 	fake := &storetest.FakeDynamo{
@@ -539,7 +539,7 @@ func TestTrigger_InfraFailureRowWriteFails(t *testing.T) {
 func TestTrigger_LambdaResult(t *testing.T) {
 	cfg := types.PipelineConfig{
 		Pipeline: types.PipelineIdentity{ID: "p"},
-		Schedule: types.ScheduleConfig{Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}},
+		Schedule: types.ScheduleConfig{Cron: "0 6 * * *", Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}},
 		Job:      types.JobConfig{Type: types.TriggerLambda, Config: map[string]interface{}{"functionName": "f"}},
 	}
 	jobErr := &trigger.JobFailedError{Message: "lambda trigger: function error: Unhandled: boom"}
@@ -616,7 +616,7 @@ func TestTrigger_LambdaResult(t *testing.T) {
 func TestTrigger_LambdaFailRowWriteError(t *testing.T) {
 	cfg := types.PipelineConfig{
 		Pipeline: types.PipelineIdentity{ID: "p"},
-		Schedule: types.ScheduleConfig{Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}},
+		Schedule: types.ScheduleConfig{Cron: "0 6 * * *", Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}},
 		Job:      types.JobConfig{Type: types.TriggerLambda, Config: map[string]interface{}{"functionName": "f"}},
 	}
 	fake := &storetest.FakeDynamo{

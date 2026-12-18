@@ -55,7 +55,7 @@ func sensorRecordWith(key string, data map[string]events.DynamoDBAttributeValue)
 func TestSensorEvent_HourlyKeysStartSeparately(t *testing.T) {
 	d, mem, sfnFake, eb := jobWorld(t, types.PipelineConfig{
 		Pipeline: types.PipelineIdentity{ID: "p"},
-		Schedule: types.ScheduleConfig{Trigger: &types.TriggerCondition{
+		Schedule: types.ScheduleConfig{Cron: "0 6 * * *", Trigger: &types.TriggerCondition{
 			Key: "hourly-status", Check: types.CheckEquals, Field: "status", Value: "ready", Cutoff: "23:59", CutoffDayOffset: 7}},
 		Job: types.JobConfig{Type: types.TriggerHTTP, Config: httpJobConfig},
 	})
@@ -83,7 +83,7 @@ func TestSensorEvent_HourlyKeysStartSeparately(t *testing.T) {
 	}
 	for _, date := range []string{"2026-03-07T23", "2026-03-08T00"} {
 		var status string
-		if row := mem.Get("control", types.PipelinePK("p"), types.TriggerSK("stream", date)); row != nil {
+		if row := mem.Get("control", types.PipelinePK("p"), types.TriggerSK("cron", date)); row != nil {
 			status = row["status"].(*ddbtypes.AttributeValueMemberS).Value
 		}
 		if status != types.TriggerStatusRunning {
@@ -142,7 +142,7 @@ func TestSensorEvent_Gates(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg := types.PipelineConfig{
 				Pipeline: types.PipelineIdentity{ID: "p"},
-				Schedule: types.ScheduleConfig{Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}},
+				Schedule: types.ScheduleConfig{Cron: "0 6 * * *", Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}},
 				Job:      types.JobConfig{Type: types.TriggerHTTP, Config: httpJobConfig},
 			}
 			if tt.tweak != nil {
@@ -168,7 +168,7 @@ func TestSensorEvent_Gates(t *testing.T) {
 			if sfnFake.calls != tt.wantSFN || !slices.Equal(gotEvents, tt.wantEvents) {
 				t.Errorf("StartExecution calls %d, events %v; want %d and %v", sfnFake.calls, gotEvents, tt.wantSFN, tt.wantEvents)
 			}
-			if present := mem.Get("control", types.PipelinePK("p"), types.TriggerSK("stream", date)) != nil; present != (tt.wantSFN == 1 || tt.completed) {
+			if present := mem.Get("control", types.PipelinePK("p"), types.TriggerSK("cron", date)) != nil; present != (tt.wantSFN == 1 || tt.completed) {
 				t.Errorf("trigger row present = %v, want %v", present, tt.wantSFN == 1 || tt.completed)
 			}
 		})
@@ -223,7 +223,7 @@ func TestSensorEvent_ExclusionByRunDate(t *testing.T) {
 			}
 			d, mem, sfnFake, inner := jobWorld(t, types.PipelineConfig{
 				Pipeline: types.PipelineIdentity{ID: "p"},
-				Schedule: types.ScheduleConfig{Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7},
+				Schedule: types.ScheduleConfig{Cron: "0 6 * * *", Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7},
 					Exclude: &excl},
 				Job:    types.JobConfig{Type: types.TriggerHTTP, Config: httpJobConfig},
 				DryRun: tt.dry,
@@ -246,7 +246,7 @@ func TestSensorEvent_ExclusionByRunDate(t *testing.T) {
 			if tt.wantSFN == 0 && inner.events[0].Message != msg {
 				t.Errorf("message = %q, want %q", inner.events[0].Message, msg)
 			}
-			if present := mem.Get("control", types.PipelinePK("p"), types.TriggerSK("stream", tt.date)) != nil; present != (tt.wantSFN == 1) {
+			if present := mem.Get("control", types.PipelinePK("p"), types.TriggerSK("cron", tt.date)) != nil; present != (tt.wantSFN == 1) {
 				t.Errorf("trigger row present = %v, want %v", present, tt.wantSFN == 1)
 			}
 		})
@@ -271,7 +271,7 @@ func TestSensorEvent_FirstArrival(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			d, mem, sfnFake, eb := jobWorld(t, types.PipelineConfig{
 				Pipeline: types.PipelineIdentity{ID: "p"},
-				Schedule: types.ScheduleConfig{Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}},
+				Schedule: types.ScheduleConfig{Cron: "0 6 * * *", Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}},
 				Job:      types.JobConfig{Type: types.TriggerHTTP, Config: httpJobConfig},
 			})
 			ctx, arrivalKey := context.Background(), "first-sensor-arrival#"+tt.date
@@ -303,7 +303,7 @@ func TestSensorEvent_FirstArrival(t *testing.T) {
 			if sfnFake.calls != wantStarts || !slices.Equal(gotEvents, wantEvents) {
 				t.Errorf("StartExecution calls %d, events %v; want %d and %v", sfnFake.calls, gotEvents, wantStarts, wantEvents)
 			}
-			if present := mem.Get("control", types.PipelinePK("p"), types.TriggerSK("stream", tt.date)) != nil; present != (wantStarts == 1) {
+			if present := mem.Get("control", types.PipelinePK("p"), types.TriggerSK("cron", tt.date)) != nil; present != (wantStarts == 1) {
 				t.Errorf("trigger row present = %v, want %v", present, wantStarts == 1)
 			}
 			if tt.wantArrival != "" {
@@ -391,7 +391,7 @@ func TestSensorEvent_Cutoff(t *testing.T) {
 			date := cmp.Or(tt.date, "2026-03-10")
 			cfg := types.PipelineConfig{
 				Pipeline: types.PipelineIdentity{ID: "p"},
-				Schedule: types.ScheduleConfig{Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "14:00"}},
+				Schedule: types.ScheduleConfig{Cron: "0 6 * * *", Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "14:00"}},
 				Job:      types.JobConfig{Type: types.TriggerHTTP, Config: httpJobConfig},
 			}
 			if tt.tweak != nil {
@@ -401,7 +401,7 @@ func TestSensorEvent_Cutoff(t *testing.T) {
 			pk := &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK("p")}
 			if tt.trigger != "" {
 				row := map[string]ddbtypes.AttributeValue{"PK": pk,
-					"SK":     &ddbtypes.AttributeValueMemberS{Value: types.TriggerSK("stream", date)},
+					"SK":     &ddbtypes.AttributeValueMemberS{Value: types.TriggerSK("cron", date)},
 					"status": &ddbtypes.AttributeValueMemberS{Value: tt.trigger}}
 				if tt.trigger == types.TriggerStatusCompleted {
 					// Inside the default 4h post-run watch window at 14:30.
@@ -411,7 +411,7 @@ func TestSensorEvent_Cutoff(t *testing.T) {
 			}
 			if tt.jobRow != "" {
 				mem.Put("joblog", map[string]ddbtypes.AttributeValue{"PK": pk,
-					"SK":    &ddbtypes.AttributeValueMemberS{Value: types.JobSK("stream", date, "1773129600000")},
+					"SK":    &ddbtypes.AttributeValueMemberS{Value: types.JobSK("cron", date, "1773129600000")},
 					"event": &ddbtypes.AttributeValueMemberS{Value: tt.jobRow}})
 			}
 			d.NowFunc = func() time.Time { return tt.now }
@@ -440,13 +440,13 @@ func TestSensorEvent_Cutoff(t *testing.T) {
 				}
 			}
 			var status string
-			if row := mem.Get("control", pk.Value, types.TriggerSK("stream", date)); row != nil {
+			if row := mem.Get("control", pk.Value, types.TriggerSK("cron", date)); row != nil {
 				status = row["status"].(*ddbtypes.AttributeValueMemberS).Value
 			}
 			if status != tt.wantStatus {
 				t.Errorf("trigger status = %q, want %q", status, tt.wantStatus)
 			}
-			if rerun := mem.Get("control", pk.Value, types.RerunRequestSK("stream", date)) != nil; rerun != tt.wantRerun {
+			if rerun := mem.Get("control", pk.Value, types.RerunRequestSK("cron", date)) != nil; rerun != tt.wantRerun {
 				t.Errorf("rerun request written = %v, want %v", rerun, tt.wantRerun)
 			}
 		})
@@ -458,7 +458,7 @@ func TestSensorEvent_Cutoff(t *testing.T) {
 func completedRow(date, completedAt string) map[string]ddbtypes.AttributeValue {
 	row := map[string]ddbtypes.AttributeValue{
 		"PK":     &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK("p")},
-		"SK":     &ddbtypes.AttributeValueMemberS{Value: types.TriggerSK("stream", date)},
+		"SK":     &ddbtypes.AttributeValueMemberS{Value: types.TriggerSK("cron", date)},
 		"status": &ddbtypes.AttributeValueMemberS{Value: types.TriggerStatusCompleted},
 	}
 	if completedAt != "" {
@@ -523,7 +523,7 @@ func TestLateData_WatchWindow(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg := types.PipelineConfig{
 				Pipeline: types.PipelineIdentity{ID: "p"},
-				Schedule: types.ScheduleConfig{Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}},
+				Schedule: types.ScheduleConfig{Cron: "0 6 * * *", Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}},
 				Job:      types.JobConfig{Type: types.TriggerHTTP, Config: httpJobConfig},
 				PostRun:  &types.PostRunConfig{WatchWindow: "6h"},
 			}
@@ -534,11 +534,11 @@ func TestLateData_WatchWindow(t *testing.T) {
 			pk := types.PipelinePK("p")
 			mem.Put("control", completedRow(date, tt.completedAt))
 			mem.Put("joblog", map[string]ddbtypes.AttributeValue{"PK": &ddbtypes.AttributeValueMemberS{Value: pk},
-				"SK":    &ddbtypes.AttributeValueMemberS{Value: types.JobSK("stream", date, "1773129600000")},
+				"SK":    &ddbtypes.AttributeValueMemberS{Value: types.JobSK("cron", date, "1773129600000")},
 				"event": &ddbtypes.AttributeValueMemberS{Value: cmp.Or(tt.jobEvent, types.JobEventSuccess)}})
 			for i, event := range tt.above {
 				mem.Put("joblog", map[string]ddbtypes.AttributeValue{"PK": &ddbtypes.AttributeValueMemberS{Value: pk},
-					"SK":    &ddbtypes.AttributeValueMemberS{Value: types.JobSK("stream", date, strconv.Itoa(1773129600001+i))},
+					"SK":    &ddbtypes.AttributeValueMemberS{Value: types.JobSK("cron", date, strconv.Itoa(1773129600001+i))},
 					"event": &ddbtypes.AttributeValueMemberS{Value: event}})
 			}
 			now := mustTime(t, tt.now)
@@ -562,10 +562,10 @@ func TestLateData_WatchWindow(t *testing.T) {
 					t.Errorf("MANUAL_RERUN_REQUIRED reason %v, blockedBy %v; want late-data, postRun.watchWindow", e.Detail["reason"], e.Detail["blockedBy"])
 				}
 			}
-			if got := mem.Get("control", pk, types.TriggerSK("stream", date))["status"].(*ddbtypes.AttributeValueMemberS).Value; got != types.TriggerStatusCompleted {
+			if got := mem.Get("control", pk, types.TriggerSK("cron", date))["status"].(*ddbtypes.AttributeValueMemberS).Value; got != types.TriggerStatusCompleted {
 				t.Errorf("trigger status = %q, want COMPLETED", got)
 			}
-			if rerun := mem.Get("control", pk, types.RerunRequestSK("stream", date)) != nil; rerun != wantRerun {
+			if rerun := mem.Get("control", pk, types.RerunRequestSK("cron", date)) != nil; rerun != wantRerun {
 				t.Errorf("rerun request written = %v, want %v", rerun, wantRerun)
 			}
 			if got := jobEvents(mem); !slices.Equal(got, wantJobs) {
@@ -585,7 +585,7 @@ func TestLateData_MaxAutoRerunAge(t *testing.T) {
 	pk := types.PipelinePK("p")
 	manual := map[string]ddbtypes.AttributeValue{
 		"PK":          &ddbtypes.AttributeValueMemberS{Value: pk},
-		"SK":          &ddbtypes.AttributeValueMemberS{Value: types.RerunRequestSK("stream", date)},
+		"SK":          &ddbtypes.AttributeValueMemberS{Value: types.RerunRequestSK("cron", date)},
 		"reason":      &ddbtypes.AttributeValueMemberS{Value: "manual"},
 		"requestedAt": &ddbtypes.AttributeValueMemberS{Value: "2026-03-11T12:30:00Z"},
 	}
@@ -603,13 +603,13 @@ func TestLateData_MaxAutoRerunAge(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			d, mem, sfnFake, eb := jobWorld(t, types.PipelineConfig{
 				Pipeline: types.PipelineIdentity{ID: "p"},
-				Schedule: types.ScheduleConfig{Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}},
+				Schedule: types.ScheduleConfig{Cron: "0 6 * * *", Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}},
 				Job:      types.JobConfig{Type: types.TriggerHTTP, Config: httpJobConfig, MaxAutoRerunAge: "24h"},
 				PostRun:  &types.PostRunConfig{WatchWindow: "200h"},
 			})
 			mem.Put("control", completedRow(date, "2026-03-10T12:00:00Z"))
 			mem.Put("joblog", map[string]ddbtypes.AttributeValue{"PK": &ddbtypes.AttributeValueMemberS{Value: pk},
-				"SK":    &ddbtypes.AttributeValueMemberS{Value: types.JobSK("stream", date, "1773129600000")},
+				"SK":    &ddbtypes.AttributeValueMemberS{Value: types.JobSK("cron", date, "1773129600000")},
 				"event": &ddbtypes.AttributeValueMemberS{Value: types.JobEventSuccess}})
 			if tt.manualRow {
 				mem.Put("control", maps.Clone(manual))
@@ -633,14 +633,14 @@ func TestLateData_MaxAutoRerunAge(t *testing.T) {
 			if sfnFake.calls != 0 || !slices.Equal(gotEvents, want) {
 				t.Errorf("StartExecution calls %d, events %v; want 0 and %v", sfnFake.calls, gotEvents, want)
 			}
-			req := mem.Get("control", pk, types.RerunRequestSK("stream", date))
+			req := mem.Get("control", pk, types.RerunRequestSK("cron", date))
 			if got := strAttr(req["reason"]); got != tt.wantReason {
 				t.Errorf("rerun request reason = %q, want %q", got, tt.wantReason)
 			}
 			if tt.manualRow && !reflect.DeepEqual(req, manual) {
 				t.Errorf("manual request = %v, want it unchanged: %v", req, manual)
 			}
-			if got := mem.Get("control", pk, types.TriggerSK("stream", date))["status"].(*ddbtypes.AttributeValueMemberS).Value; got != types.TriggerStatusCompleted {
+			if got := mem.Get("control", pk, types.TriggerSK("cron", date))["status"].(*ddbtypes.AttributeValueMemberS).Value; got != types.TriggerStatusCompleted {
 				t.Errorf("trigger status = %q, want COMPLETED", got)
 			}
 		})
@@ -685,7 +685,7 @@ func TestLateData_RepeatedWritesAddNoJobRows(t *testing.T) {
 	if !reflect.DeepEqual(got["sensorData"], map[string]interface{}{"date": date}) {
 		t.Errorf("detail sensorData = %v, want the write's", got["sensorData"])
 	}
-	if mem.Get("control", types.PipelinePK("p"), types.RerunRequestSK("stream", date)) != nil {
+	if mem.Get("control", types.PipelinePK("p"), types.RerunRequestSK("cron", date)) != nil {
 		t.Error("a late-data rerun request was written")
 	}
 	if got := jobEvents(mem); !slices.Equal(got, []string{types.JobEventSuccess}) {
@@ -726,7 +726,7 @@ func TestLateData_DriftBudgetEdges(t *testing.T) {
 			if got := publishedTypes(eb); !slices.Equal(got, tt.wantEvents) {
 				t.Fatalf("events = %v, want %v", got, tt.wantEvents)
 			}
-			if req := mem.Get("control", types.PipelinePK("p"), types.RerunRequestSK("stream", manualDate)); (strAttr(req["reason"]) == "late-data") != tt.wantRequest {
+			if req := mem.Get("control", types.PipelinePK("p"), types.RerunRequestSK("cron", manualDate)); (strAttr(req["reason"]) == "late-data") != tt.wantRequest {
 				t.Errorf("late-data request = %v, want written %v", req, tt.wantRequest)
 			}
 			if len(eb.events) > 1 {
@@ -788,7 +788,7 @@ func TestSensorEvent_KeyBoundary(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			d, mem, sfnFake, eb := jobWorld(t, types.PipelineConfig{
 				Pipeline: types.PipelineIdentity{ID: "p"},
-				Schedule: types.ScheduleConfig{Trigger: &types.TriggerCondition{Key: "orders", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}},
+				Schedule: types.ScheduleConfig{Cron: "0 6 * * *", Trigger: &types.TriggerCondition{Key: "orders", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}},
 				Job:      types.JobConfig{Type: types.TriggerHTTP, Config: httpJobConfig},
 				PostRun: &types.PostRunConfig{DriftField: "count", DriftThreshold: &threshold, WatchWindow: "6h",
 					Rules: []types.ValidationRule{{Key: "orders-count", Check: types.CheckExists}}},
@@ -814,7 +814,7 @@ func TestSensorEvent_KeyBoundary(t *testing.T) {
 				t.Errorf("StartExecution calls %d, events %v; want %d and %v", sfnFake.calls, got, tt.wantSFN, tt.wantEvents)
 			}
 			wantRow := tt.wantSFN == 1 || tt.completed
-			if present := mem.Get("control", types.PipelinePK("p"), types.TriggerSK("stream", date)) != nil; present != wantRow {
+			if present := mem.Get("control", types.PipelinePK("p"), types.TriggerSK("cron", date)) != nil; present != wantRow {
 				t.Errorf("trigger row present = %v, want %v", present, wantRow)
 			}
 			if got := jobEvents(mem); len(got) != 0 {

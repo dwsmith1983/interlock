@@ -122,15 +122,17 @@ func (c *countingEventBridge) PutEvents(context.Context, *eventbridge.PutEventsI
 	return &eventbridge.PutEventsOutput{}, nil
 }
 
-// removeGuardConfig is a pipeline with both a stream trigger and post-run
-// rules, so a REMOVE on any routed SK prefix reaches a handler that would
-// write or publish if the guard were missing.
+// removeGuardConfig is a valid daily cron pipeline with both a stream trigger
+// and post-run rules, so a REMOVE on any routed SK prefix reaches a handler
+// that would write or publish if the guard were missing.
 func removeGuardConfig() types.PipelineConfig {
 	return types.PipelineConfig{
 		Pipeline: types.PipelineIdentity{ID: "p"},
 		Schedule: types.ScheduleConfig{
+			Cron:    "0 6 * * *",
 			Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7},
 		},
+		Job: types.JobConfig{Type: types.TriggerHTTP, Config: httpJobConfig},
 		PostRun: &types.PostRunConfig{
 			Rules: []types.ValidationRule{{Key: "row-count", Check: types.CheckExists}},
 		},
@@ -199,13 +201,13 @@ func TestHandleRecord_SkipsRemoveRecords(t *testing.T) {
 		sk           string
 		userIdentity *events.DynamoDBUserIdentity
 	}{
-		{name: "operator deletes a rerun request", sk: types.RerunRequestSK("stream", testDate)},
+		{name: "operator deletes a rerun request", sk: types.RerunRequestSK("cron", testDate)},
 		{name: "sensor row deleted", sk: types.SensorSK("row-count")},
-		{name: "job row deleted", sk: types.JobSK("stream", testDate, "1772000000000")},
-		{name: "job row expired by ttl", sk: types.JobSK("stream", testDate, "1772000000000"), userIdentity: ttlIdentity},
-		{name: "trigger row expired by ttl", sk: types.TriggerSK("stream", testDate), userIdentity: ttlIdentity},
+		{name: "job row deleted", sk: types.JobSK("cron", testDate, "1772000000000")},
+		{name: "job row expired by ttl", sk: types.JobSK("cron", testDate, "1772000000000"), userIdentity: ttlIdentity},
+		{name: "trigger row expired by ttl", sk: types.TriggerSK("cron", testDate), userIdentity: ttlIdentity},
 		{name: "sensor marker expired by ttl", sk: types.SensorSK("schedule-missed-check#" + testDate), userIdentity: ttlIdentity},
-		{name: "rerun request expired by ttl", sk: types.RerunRequestSK("stream", testDate), userIdentity: ttlIdentity},
+		{name: "rerun request expired by ttl", sk: types.RerunRequestSK("cron", testDate), userIdentity: ttlIdentity},
 	}
 
 	for _, tt := range tests {
@@ -484,7 +486,7 @@ func TestHandleRecord_SensorBesideBadConfig(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			d, mem, sfnFake, _ := jobWorld(t, types.PipelineConfig{
 				Pipeline: types.PipelineIdentity{ID: "p"},
-				Schedule: types.ScheduleConfig{Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}},
+				Schedule: types.ScheduleConfig{Cron: "0 6 * * *", Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}},
 				Job:      types.JobConfig{Type: types.TriggerHTTP, Config: httpJobConfig},
 			})
 			mem.Put("control", storetest.ConfigRow(types.PipelinePK("q"), sibling))

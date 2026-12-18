@@ -181,6 +181,7 @@ A dry-run pipeline reads only the sensors written under its own key, `PIPELINE#g
 pipeline:
   id: gold-revenue-dryrun
 schedule:
+  cron: "0 8 * * *"
   trigger:
     key: upstream-complete
     check: equals
@@ -278,6 +279,7 @@ A Kafka consumer processes transactions throughout the day. At close-of-business
 # schedule.trigger starts evaluation when lag drops below threshold;
 # validation.rules re-check at each interval until the window closes
 schedule:
+  cron: "0 18 * * *"
   trigger:
     key: consumer-lag
     check: lte
@@ -311,6 +313,7 @@ Upstream pipeline handlers write success sensors directly to the downstream pipe
 ```yaml
 # daily pipeline: waits for all 24 hourly runs to complete
 schedule:
+  cron: "59 23 * * *"     # start-by: the last minute of the run date
   trigger:
     key: daily-status
     check: equals
@@ -327,7 +330,7 @@ validation:
       value: true
 ```
 
-Each hourly run's job, or a small function listening for the hourly pipeline's `JOB_COMPLETED` events, records its hour in the daily pipeline's `daily-status` row and sets `all_hours_complete` once all 24 hours are in.
+Each hourly run's job, or a small function listening for the hourly pipeline's `JOB_COMPLETED` events, records its hour in the daily pipeline's `daily-status` row and sets `all_hours_complete` once all 24 hours are in. The daily run starts after its run date ends, later than any start-by time on that date, so give it no `RUN#` rows: the watchdog would report every date as `SCHEDULE_MISSED`.
 
 ### Ad-Hoc / Irregular Schedule
 

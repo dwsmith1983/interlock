@@ -24,10 +24,14 @@ func containsSubstr(ss []string, sub string) bool {
 func intPtr(v int) *int { return &v }
 
 // validate runs ValidatePipelineConfig after giving cfg a valid
-// schedule.trigger and a glue job when it has none, so a test sees only the
-// errors it is about. The trigger's cutoff is the latest there is, after any
-// SLA breach.
+// schedule.trigger, a daily cron and a glue job when it has none, so a test
+// sees only the errors it is about. The trigger's cutoff is the latest there
+// is, after any SLA breach. It adds no cron when schedule.time is set, so a
+// schedule.time test sees the schedule as written.
 func validate(cfg *types.PipelineConfig) []string {
+	if s := &cfg.Schedule; s.Cron == "" && s.Include == nil && s.Time == "" {
+		s.Cron = "0 6 * * *"
+	}
 	if cfg.Schedule.Trigger == nil {
 		cfg.Schedule.Trigger = &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}
 	}
@@ -512,7 +516,7 @@ func TestValidate_CutoffAfterBreach(t *testing.T) {
 			cfg := types.PipelineConfig{
 				Pipeline: types.PipelineIdentity{ID: "orders"},
 				Job:      types.JobConfig{Type: types.TriggerGlue, Config: map[string]interface{}{"jobName": "etl"}},
-				Schedule: types.ScheduleConfig{Timezone: tt.scheduleZone, Trigger: &types.TriggerCondition{
+				Schedule: types.ScheduleConfig{Cron: "0 6 * * *", Timezone: tt.scheduleZone, Trigger: &types.TriggerCondition{
 					Key: "upstream", Check: types.CheckExists, Cutoff: tt.cutoff, CutoffDayOffset: tt.cutoffOffset,
 				}},
 				SLA: &tt.sla,
@@ -536,13 +540,14 @@ func TestValidate_TriggerRequired(t *testing.T) {
 	}
 	for _, cfg := range noTrigger {
 		cfg.Pipeline.ID = "orders"
+		cfg.Schedule.Cron = "0 6 * * *"
 		assert.Equal(t, []string{"schedule.trigger is required"}, ValidatePipelineConfig(&cfg))
 	}
 	for _, offset := range []int{0, 1} {
 		cfg := types.PipelineConfig{
 			Pipeline: types.PipelineIdentity{ID: "orders"},
 			Job:      glue,
-			Schedule: types.ScheduleConfig{Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, CutoffDayOffset: offset}},
+			Schedule: types.ScheduleConfig{Cron: "0 6 * * *", Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, CutoffDayOffset: offset}},
 		}
 		assert.Equal(t, []string{"schedule.trigger.cutoff is required"}, ValidatePipelineConfig(&cfg), "cutoffDayOffset %d", offset)
 		cfg.Schedule.Trigger.Cutoff = "14:00"
@@ -572,7 +577,7 @@ func TestValidate_JobTypeRequired(t *testing.T) {
 				Pipeline: types.PipelineIdentity{ID: "orders"},
 				DryRun:   tt.dryRun,
 				Job:      tt.job,
-				Schedule: types.ScheduleConfig{Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "14:00"}},
+				Schedule: types.ScheduleConfig{Cron: "0 6 * * *", Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "14:00"}},
 			}
 			assert.Equal(t, tt.wantErrs, ValidatePipelineConfig(&cfg))
 		})
@@ -649,14 +654,76 @@ func TestValidate_ScheduleTime(t *testing.T) {
 		{"include, 24:00", types.ScheduleConfig{Time: "24:00", Include: include}, []string{`schedule.time "24:00" must be HH:MM`}},
 		{"include, minutes only", types.ScheduleConfig{Time: ":30", Include: include}, []string{`schedule.time ":30" must be HH:MM`}},
 		{"include, minute 60", types.ScheduleConfig{Time: "09:60", Include: include}, []string{`schedule.time "09:60" must be HH:MM`}},
-		{"neither include nor cron", types.ScheduleConfig{Time: "09:00"}, []string{"schedule.time is only used with schedule.include"}},
-		{"neither include nor cron, 9am", types.ScheduleConfig{Time: "9am"}, []string{`schedule.time "9am" must be HH:MM`}},
+		{"neither include nor cron", types.ScheduleConfig{Time: "09:00"}, []string{scheduleRequired, "schedule.time is only used with schedule.include"}},
+		{"neither include nor cron, 9am", types.ScheduleConfig{Time: "9am"}, []string{scheduleRequired, `schedule.time "9am" must be HH:MM`}},
 		{"cron", types.ScheduleConfig{Cron: "0 8 * * *", Time: "08:30"}, []string{cronMsg}},
 		{"cron, 9am", types.ScheduleConfig{Cron: "0 8 * * *", Time: "9am"}, []string{cronMsg}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg := types.PipelineConfig{Pipeline: types.PipelineIdentity{ID: "orders"}, Schedule: tt.schedule}
+			assert.Equal(t, tt.wantErrs, validate(&cfg))
+		})
+	}
+}
+
+const scheduleRequired = "schedule.cron or schedule.include is required: Interlock watches each run against its expected times"
+
+// TestValidate_ScheduleRequired: every pipeline has a cron or include dates,
+// and a relative SLA works beside either.
+func TestValidate_ScheduleRequired(t *testing.T) {
+	include := &types.InclusionConfig{Dates: []string{"2026-03-31"}}
+	tests := []struct {
+		name     string
+		schedule types.ScheduleConfig
+		sla      *types.SLAConfig
+		wantErrs []string
+	}{
+		{"neither cron nor include", types.ScheduleConfig{}, nil, []string{scheduleRequired}},
+		{"maxDuration without a schedule", types.ScheduleConfig{}, &types.SLAConfig{MaxDuration: "2h"}, []string{scheduleRequired}},
+		{"cron", types.ScheduleConfig{Cron: "0 6 * * *"}, nil, nil},
+		{"include", types.ScheduleConfig{Include: include}, nil, nil},
+		{"include without dates", types.ScheduleConfig{Include: &types.InclusionConfig{}}, nil, []string{"schedule.include.dates must not be empty"}},
+		{"blank cron", types.ScheduleConfig{Cron: " "}, nil, []string{`schedule.cron " " is not a valid five-field cron expression`}},
+		{"maxDuration with a cron", types.ScheduleConfig{Cron: "0 6 * * *"}, &types.SLAConfig{MaxDuration: "2h"}, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := types.PipelineConfig{
+				Pipeline: types.PipelineIdentity{ID: "orders"},
+				Schedule: tt.schedule,
+				SLA:      tt.sla,
+				Job:      types.JobConfig{Type: types.TriggerGlue, Config: map[string]interface{}{"jobName": "etl"}},
+			}
+			cfg.Schedule.Trigger = &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}
+			assert.Equal(t, tt.wantErrs, ValidatePipelineConfig(&cfg))
+		})
+	}
+}
+
+// TestValidate_ScheduleOrderAndPeriod: schedule.order and schedule.period
+// take their named values or nothing.
+func TestValidate_ScheduleOrderAndPeriod(t *testing.T) {
+	tests := []struct {
+		name, order, period string
+		wantErrs            []string
+	}{
+		{"defaults", "", "", nil},
+		{"linear", types.ScheduleOrderLinear, "", nil},
+		{"concurrent", types.ScheduleOrderConcurrent, "", nil},
+		{"unknown order", "parallel", "", []string{`schedule.order "parallel" must be linear or concurrent`}},
+		{"order in the wrong case", "Linear", "", []string{`schedule.order "Linear" must be linear or concurrent`}},
+		{"previous", "", types.SchedulePeriodPrevious, nil},
+		{"current", "", types.SchedulePeriodCurrent, nil},
+		{"unknown period", "", "prev", []string{`schedule.period "prev" must be previous or current`}},
+		{"period in the wrong case", "", "Previous", []string{`schedule.period "Previous" must be previous or current`}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := types.PipelineConfig{
+				Pipeline: types.PipelineIdentity{ID: "orders"},
+				Schedule: types.ScheduleConfig{Cron: "0 6 * * *", Order: tt.order, Period: tt.period},
+			}
 			assert.Equal(t, tt.wantErrs, validate(&cfg))
 		})
 	}

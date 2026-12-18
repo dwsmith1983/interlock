@@ -60,8 +60,8 @@ func TestHandleWatchdog_Reads(t *testing.T) {
 		{get, 1, 1},             // mapping row, first config load
 		{query, 3, 781},         // reconciliation: GetSensorsWithPrefix, trigger key rows only, 30 + 720 + 31
 		{query, 3, 8 + 193 + 9}, // reconciliation: ListTriggersConsistent over dates up to 8 days past their cutoff, daily 22 to 29, hourly 22T09 to 30T09, relative 22 to 30
-		{query, 1, 9},           // start-by: ListRuns, daily, 2026-11-22 to today
-		{query, 1, 8},           // start-by: ListTriggersConsistent, daily, 8 rows 2026-11-22 to 29 (none today)
+		{query, 3, 9 + 202},     // start-by: ListRuns for all three, 9 daily and 202 hourly keys from 2026-11-22, none for relative
+		{query, 1 + 1, 8 + 202}, // start-by: ListTriggersConsistent, daily 22 to 29 (none today) and hourly 22T00 to 30T09
 		{get, 1, 1},             // start-by: schedule-missed marker, today not started
 		{query, 1, 9},           // SLA: ListRuns, daily
 		{get, 1, 1},             // SLA: GetTrigger, today only (every other breach has passed)
@@ -97,8 +97,9 @@ func TestHandleWatchdog_Reads(t *testing.T) {
 //     completed date, today not started (schedule-missed marker and an open
 //     SCHEDULE_MISSED problem);
 //   - hourly: 720 hourly runs with RUN# rows, 2026-10-31T10 through
-//     2026-11-30T09 (no cron or SLA, so only the cutoff reads them);
-//   - relative: sla.maxDuration 2h and a first-sensor-arrival row at 07:00
+//     2026-11-30T09, an hourly cron and no SLA;
+//   - relative: cron 06:00 start-by with no RUN# rows, sla.maxDuration 2h
+//     and a first-sensor-arrival row at 07:00
 //     per date; today RUNNING past its 09:00 breach (breach marker and an
 //     open RELATIVE_SLA_BREACH problem).
 func readsFixture(t *testing.T, s *store.Store, mem *storetest.Mem) {
@@ -110,9 +111,9 @@ func readsFixture(t *testing.T, s *store.Store, mem *storetest.Mem) {
 		SLA:      &types.SLAConfig{Deadline: "12:00", ExpectedDuration: "1h"},
 		PostRun:  &types.PostRunConfig{Rules: []types.ValidationRule{{Key: "daily-quality", Check: exists}}, SensorTimeout: "4h"}})
 	putReadsConfig(t, mem, types.PipelineConfig{Pipeline: types.PipelineIdentity{ID: "hourly"},
-		Schedule: types.ScheduleConfig{Trigger: &types.TriggerCondition{Key: "hourly-upstream", Check: exists, Cutoff: ":59"}}})
+		Schedule: types.ScheduleConfig{Cron: "0 * * * *", Trigger: &types.TriggerCondition{Key: "hourly-upstream", Check: exists, Cutoff: ":59"}}})
 	putReadsConfig(t, mem, types.PipelineConfig{Pipeline: types.PipelineIdentity{ID: "relative"},
-		Schedule: types.ScheduleConfig{Trigger: &types.TriggerCondition{Key: "relative-upstream", Check: exists, Cutoff: "23:59"}},
+		Schedule: types.ScheduleConfig{Cron: "0 6 * * *", Trigger: &types.TriggerCondition{Key: "relative-upstream", Check: exists, Cutoff: "23:59"}},
 		SLA:      &types.SLAConfig{MaxDuration: "2h"}})
 
 	start := time.Date(2026, 10, 31, 0, 0, 0, 0, time.UTC)
@@ -128,24 +129,24 @@ func readsFixture(t *testing.T, s *store.Store, mem *storetest.Mem) {
 		putCompleted(t, mem, "daily", types.TriggerSK("cron", date), at.Add(6*time.Hour))
 		putSensor(t, mem, "daily", "daily-upstream#"+date, map[string]interface{}{"date": date})
 		putSensor(t, mem, "daily", "postrun-check#"+date, map[string]interface{}{"arrived": "true"})
-		putCompleted(t, mem, "relative", types.TriggerSK("stream", date), at.Add(7*time.Hour))
+		putCompleted(t, mem, "relative", types.TriggerSK("cron", date), at.Add(7*time.Hour))
 	}
 	for hour := range 720 {
 		at := start.Add(time.Duration(10+hour) * time.Hour)
 		key := at.Format("2006-01-02T15")
 		putRow(t, mem, types.ControlRecord{PK: types.PipelinePK("hourly"), SK: types.RunSK(key)})
-		putCompleted(t, mem, "hourly", types.TriggerSK("stream", key), at)
+		putCompleted(t, mem, "hourly", types.TriggerSK("cron", key), at)
 		putSensor(t, mem, "hourly", "hourly-upstream#"+key, map[string]interface{}{"date": at.Format("2006-01-02"), "hour": at.Format("15")})
 	}
 
 	putSensor(t, mem, "daily", "schedule-missed-check#2026-11-30", map[string]interface{}{"alerted": "true"})
 	putSensor(t, mem, "relative", "relative-sla-breach-check#2026-11-30", map[string]interface{}{"alerted": "true"})
 	ctx := context.Background()
-	_, err := s.AcquireTriggerLock(ctx, "relative", "stream", "2026-11-30", 2*time.Hour)
+	_, err := s.AcquireTriggerLock(ctx, "relative", "cron", "2026-11-30", 2*time.Hour)
 	must(t, err)
-	must(t, s.MarkTriggerStarted(ctx, "relative", "stream", "2026-11-30", time.Date(2026, 11, 30, 7, 5, 0, 0, time.UTC), ""))
+	must(t, s.MarkTriggerStarted(ctx, "relative", "cron", "2026-11-30", time.Date(2026, 11, 30, 7, 5, 0, 0, time.UTC), ""))
 	must(t, s.OpenProblem(ctx, store.Problem{PipelineID: "daily", Schedule: "cron", Date: "2026-11-30", Type: string(types.EventScheduleMissed)}))
-	must(t, s.OpenProblem(ctx, store.Problem{PipelineID: "relative", Schedule: "stream", Date: "2026-11-30", Type: string(types.EventRelativeSLABreach)}))
+	must(t, s.OpenProblem(ctx, store.Problem{PipelineID: "relative", Schedule: "cron", Date: "2026-11-30", Type: string(types.EventRelativeSLABreach)}))
 }
 
 // putReadsConfig stores cfg as a CONFIG row with a glue job.

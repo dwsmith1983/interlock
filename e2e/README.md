@@ -279,6 +279,12 @@ code path first and assert the exact values it produces.
   the grace and failures, a breaker row deleted with its cleared problem, the
   console steps of the Stopping Reminders guide and real SNS delivery. Unit
   tests cover all but the last two.
+- Part of `CONFIG_INVALID`. `TestScenarioBadConfigIsolated` writes rows
+  with a bad pipeline ID, an unknown job type, an unknown time zone and no
+  schedule (neither `schedule.cron` nor `schedule.include`), with a malformed
+  row beside them: each is reported once per marker period and never
+  launches, while a good pipeline in the same table runs. Not run: the other
+  validation rules, which unit tests cover.
 - Part of Slack delivery. `TestScenarioSlackThreads` checks one post per alert
   with its text, token and channel, a date's second alert replying in its
   thread, and dateless `CONFIG_INVALID` alerts sharing a thread of their own,

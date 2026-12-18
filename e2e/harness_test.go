@@ -286,11 +286,11 @@ func launches(t *testing.T, pipeline string) []string {
 
 // reportJob writes the JOB# row an http job writes to report its result:
 // SK JOB#<schedule>#<date>#<millis> with the simulated clock's millis, and
-// the run ID the trigger sent. The row is on the stream schedule, the one of
-// every pipeline without a cron; reportJobOn takes the schedule.
+// the run ID the trigger sent. The row is on the cron schedule, the one of
+// scenarioConfig and smokeConfig; reportJobOn takes the schedule.
 func reportJob(t *testing.T, pipeline, date, runID, event string) {
 	t.Helper()
-	reportJobOn(t, streamSchedule, pipeline, date, runID, event)
+	reportJobOn(t, cronScheduleID, pipeline, date, runID, event)
 }
 
 func reportJobOn(t *testing.T, schedule, pipeline, date, runID, event string) {
@@ -475,7 +475,7 @@ func triggerStatus(t *testing.T, pipeline, date string) string {
 	t.Helper()
 	ctx, cancel := callCtx()
 	defer cancel()
-	sk := types.TriggerSK(streamSchedule, date)
+	sk := types.TriggerSK(cronScheduleID, date)
 	out, err := ddb.GetItem(ctx, &dynamodb.GetItemInput{
 		TableName:      aws.String(controlTable),
 		ConsistentRead: aws.Bool(true),

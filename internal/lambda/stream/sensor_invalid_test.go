@@ -47,7 +47,7 @@ func TestSensorEvent_Dateless(t *testing.T) {
 	world := func(t *testing.T, dry bool) (*datedEventBridge, *countingSFN, *storetest.Mem, func(string, map[string]events.DynamoDBAttributeValue) error) {
 		d, mem, sfnFake, inner := jobWorld(t, types.PipelineConfig{
 			Pipeline: types.PipelineIdentity{ID: "p"},
-			Schedule: types.ScheduleConfig{Trigger: trigger},
+			Schedule: types.ScheduleConfig{Cron: "0 6 * * *", Trigger: trigger},
 			Job:      types.JobConfig{Type: types.TriggerHTTP, Config: httpJobConfig},
 			DryRun:   dry,
 		})
@@ -168,7 +168,7 @@ func TestPostRunSensor_Dateless(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			d, mem, _, eb := jobWorld(t, types.PipelineConfig{
 				Pipeline: types.PipelineIdentity{ID: "p"},
-				Schedule: types.ScheduleConfig{Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}},
+				Schedule: types.ScheduleConfig{Cron: "0 6 * * *", Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}},
 				Job:      types.JobConfig{Type: types.TriggerHTTP, Config: httpJobConfig},
 				PostRun:  &types.PostRunConfig{Rules: []types.ValidationRule{{Key: "row-count", Check: types.CheckExists}}},
 				DryRun:   dry,
@@ -208,7 +208,7 @@ func TestPostRunSensor_Dateless(t *testing.T) {
 func TestRuleSensor_Dateless(t *testing.T) {
 	cfg := types.PipelineConfig{
 		Pipeline: types.PipelineIdentity{ID: "p"},
-		Schedule: types.ScheduleConfig{Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckEquals, Field: "status", Value: "ready", Cutoff: "23:59", CutoffDayOffset: 7}},
+		Schedule: types.ScheduleConfig{Cron: "0 6 * * *", Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckEquals, Field: "status", Value: "ready", Cutoff: "23:59", CutoffDayOffset: 7}},
 		Validation: types.ValidationConfig{Trigger: "ALL", Rules: []types.ValidationRule{
 			{Key: "orders", Check: types.CheckExists}, {Key: "upstream", Check: types.CheckExists}}},
 		Job: types.JobConfig{Type: types.TriggerHTTP, Config: httpJobConfig},
