@@ -2,13 +2,8 @@ package sla
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
-
-	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/service/scheduler"
-	schedulerTypes "github.com/aws/aws-sdk-go-v2/service/scheduler/types"
 
 	lambda "github.com/dwsmith1983/interlock/internal/lambda"
 	"github.com/dwsmith1983/interlock/pkg/types"
@@ -26,23 +21,8 @@ import (
 func handleSLACancel(ctx context.Context, d *lambda.Deps, input lambda.SLAMonitorInput) (lambda.SLAMonitorOutput, error) {
 	// Schedule names need only the execution date, so delete them first: a
 	// config read error below must not leave them to fire.
-	if d.Scheduler != nil && !lambda.SkipScheduler() {
-		for _, suffix := range []string{"warning", "breach"} {
-			name := lambda.SLAScheduleName(input.PipelineID, input.ScheduleID, input.Date, suffix)
-			_, err := d.Scheduler.DeleteSchedule(ctx, &scheduler.DeleteScheduleInput{
-				Name:      aws.String(name),
-				GroupName: aws.String(d.SchedulerGroupName),
-			})
-			if err != nil {
-				var rnf *schedulerTypes.ResourceNotFoundException
-				if !errors.As(err, &rnf) {
-					d.Logger.WarnContext(ctx, "delete schedule failed", "name", name, "error", err)
-				}
-			}
-		}
-	} else if lambda.SkipScheduler() {
-		d.Logger.InfoContext(ctx, "SKIP_SCHEDULER set, no-op DeleteSchedule for SLA cancel",
-			"pipeline", input.PipelineID, "date", input.Date)
+	if err := lambda.DeleteSLASchedules(ctx, d, input.PipelineID, input.ScheduleID, input.Date); err != nil {
+		d.Logger.WarnContext(ctx, "delete schedule failed", "pipeline", input.PipelineID, "date", input.Date, "error", err)
 	}
 
 	// Each branch adds what the verdict is judged against: a relative verdict
