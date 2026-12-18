@@ -11,8 +11,11 @@ import (
 	"github.com/dwsmith1983/interlock/pkg/types"
 )
 
-// hourlyKeyLayout is the time layout of an hourly run key.
-const hourlyKeyLayout = "2006-01-02T15"
+// The time layouts of a daily and an hourly run key.
+const (
+	dailyKeyLayout  = "2006-01-02"
+	hourlyKeyLayout = "2006-01-02T15"
+)
 
 // ResolveTimezone loads the time.Location for the given timezone name.
 // Returns time.UTC if tz is empty or cannot be loaded. Configs from the
@@ -85,29 +88,53 @@ func StartByTime(expr, runKey string, loc *time.Location) (time.Time, bool, erro
 	if err != nil {
 		return time.Time{}, false, err
 	}
-	layout := "2006-01-02"
-	if len(runKey) == len(hourlyKeyLayout) {
-		layout = hourlyKeyLayout
-	}
-	key, err := time.Parse(layout, runKey)
-	if err != nil {
+	s, ok := parseSlot(runKey)
+	if !ok {
 		return time.Time{}, false, fmt.Errorf("run key %q is not YYYY-MM-DD or YYYY-MM-DDThh", runKey)
 	}
-	y, m, d := key.Date()
-	start := localHourStart(y, m, d, 0, loc)
-	end := localHourStart(y, m, d+1, 0, loc)
-	if layout == hourlyKeyLayout {
-		start = localHourStart(y, m, d, key.Hour(), loc)
-		end = localHourStart(y, m, d, key.Hour()+1, loc)
+	start, end := s.bounds(loc)
+	next, ok := firstFire(sched, start, end)
+	return next, ok, nil
+}
+
+// slot is one run key's period: a local day, or a local hour of it.
+type slot struct {
+	day  time.Time // the local date, as midnight UTC
+	hour int       // the local hour, or -1 for a daily key
+}
+
+// parseSlot reads a daily or an hourly run key.
+func parseSlot(runKey string) (slot, bool) {
+	if len(runKey) == len(hourlyKeyLayout) {
+		t, err := time.Parse(hourlyKeyLayout, runKey)
+		return slot{day: t.Truncate(24 * time.Hour), hour: t.Hour()}, err == nil
 	}
-	// Next is strictly after its argument, at whole seconds, and reads the
-	// schedule in the argument's location; it returns the zero time when
-	// nothing fires within five years.
-	next := sched.Next(start.Add(-time.Second))
-	if next.IsZero() || !next.Before(end) {
-		return time.Time{}, false, nil
+	t, err := time.Parse(dailyKeyLayout, runKey)
+	return slot{day: t, hour: -1}, err == nil
+}
+
+func (s slot) key() string {
+	if s.hour < 0 {
+		return s.day.Format(dailyKeyLayout)
 	}
-	return next, true, nil
+	return s.day.Add(time.Duration(s.hour) * time.Hour).Format(hourlyKeyLayout)
+}
+
+// bounds returns the slot's period in loc, as StartByTime describes it.
+func (s slot) bounds(loc *time.Location) (start, end time.Time) {
+	y, m, d := s.day.Date()
+	if s.hour < 0 {
+		return localHourStart(y, m, d, 0, loc), localHourStart(y, m, d+1, 0, loc)
+	}
+	return localHourStart(y, m, d, s.hour, loc), localHourStart(y, m, d, s.hour+1, loc)
+}
+
+// next returns the slot of the same cadence that follows s.
+func (s slot) next() slot {
+	if s.hour < 0 || s.hour == 23 {
+		return slot{s.day.AddDate(0, 0, 1), min(s.hour, 0)}
+	}
+	return slot{s.day, s.hour + 1}
 }
 
 // localHourStart returns the instant StartByTime uses as the boundary at
