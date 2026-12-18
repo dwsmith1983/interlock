@@ -230,10 +230,10 @@ func TestRelativeSLARunDates(t *testing.T) {
 					t.Fatalf("write arrival: %v", err)
 				}
 				if tt.trigger != "" {
-					mem.Put("control", sItem("PK", pk, "SK", types.TriggerSK("stream", date), "status", tt.trigger))
+					mem.Put("control", sItem("PK", pk, "SK", types.TriggerSK("cron", date), "status", tt.trigger))
 				}
 				if tt.jobRow != "" {
-					mem.Put("joblog", sItem("PK", pk, "SK", types.JobSK("stream", date, "1773129600000"), "event", tt.jobRow))
+					mem.Put("joblog", sItem("PK", pk, "SK", types.JobSK("cron", date, "1773129600000"), "event", tt.jobRow))
 				}
 			}
 			fake := d.Store.Client.(*storetest.FakeDynamo)
@@ -288,8 +288,8 @@ func TestRelativeSLAQueryError(t *testing.T) {
 	d.Logger = slog.New(slog.NewTextHandler(&logs, nil))
 	ctx, pk := context.Background(), types.PipelinePK("q")
 	mem.Put("control", storetest.ConfigRow(pk,
-		`{"pipeline":{"id":"q"},"job":{"type":"glue","config":{"jobName":"etl"}},"schedule":{"trigger":{"key":"upstream","check":"exists","cutoff":"23:59"}},"sla":{"maxDuration":"1h"}}`))
-	mem.Put("control", sItem("PK", pk, "SK", types.TriggerSK("stream", slaTestDate), "status", types.TriggerStatusRunning))
+		`{"pipeline":{"id":"q"},"job":{"type":"glue","config":{"jobName":"etl"}},"schedule":{"cron":"0 6 * * *","trigger":{"key":"upstream","check":"exists","cutoff":"23:59"}},"sla":{"maxDuration":"1h"}}`))
+	mem.Put("control", sItem("PK", pk, "SK", types.TriggerSK("cron", slaTestDate), "status", types.TriggerStatusRunning))
 	for _, id := range []string{"p", "q"} {
 		if err := d.Store.WriteSensor(ctx, id, "first-sensor-arrival#"+slaTestDate,
 			map[string]interface{}{"arrivedAt": "2026-03-10T07:00:00Z"}); err != nil {

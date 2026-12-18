@@ -60,7 +60,7 @@ func TestHandleRerunRequest_SkipsBadRows(t *testing.T) {
 	for _, sk := range []string{
 		"RERUN_REQUEST#stream",                     // no date
 		"RERUN_REQUEST#stream#2026-03-07T24",       // bad date
-		types.RerunRequestSK("cron", testDate),     // the pipeline has no cron
+		types.RerunRequestSK("stream", testDate),   // the pipeline's schedule is cron
 		types.RerunRequestSK("", testDate),         // empty schedule
 		types.RerunRequestSK("stream/x", testDate), // forbidden character
 	} {
@@ -120,7 +120,7 @@ func TestRerunRequest_WatchWindow(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg := types.PipelineConfig{
 				Pipeline: types.PipelineIdentity{ID: "p"},
-				Schedule: types.ScheduleConfig{Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}},
+				Schedule: types.ScheduleConfig{Cron: "0 6 * * *", Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}},
 				Job:      types.JobConfig{Type: types.TriggerHTTP, Config: httpJobConfig},
 				PostRun:  &types.PostRunConfig{WatchWindow: "6h"},
 			}
@@ -135,7 +135,7 @@ func TestRerunRequest_WatchWindow(t *testing.T) {
 			mem.Put("control", row)
 			mem.Put("joblog", map[string]ddbtypes.AttributeValue{
 				"PK":    &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK("p")},
-				"SK":    &ddbtypes.AttributeValueMemberS{Value: types.JobSK("stream", date, "1773129600000")},
+				"SK":    &ddbtypes.AttributeValueMemberS{Value: types.JobSK("cron", date, "1773129600000")},
 				"event": &ddbtypes.AttributeValueMemberS{Value: types.JobEventSuccess}})
 			// Mem has no FilterExpression, so rerun-table queries (the budget
 			// counts) answer zero, or one when the budget is spent.
@@ -165,7 +165,7 @@ func TestRerunRequest_WatchWindow(t *testing.T) {
 				SequenceNumber: "1",
 				Keys: map[string]events.DynamoDBAttributeValue{
 					"PK": events.NewStringAttribute(types.PipelinePK("p")),
-					"SK": events.NewStringAttribute(types.RerunRequestSK("stream", date)),
+					"SK": events.NewStringAttribute(types.RerunRequestSK("cron", date)),
 				},
 				NewImage: map[string]events.DynamoDBAttributeValue{"reason": events.NewStringAttribute(tt.reason)},
 			}}
@@ -201,7 +201,7 @@ func TestRerunRequest_WatchWindow(t *testing.T) {
 			if got, want := len(mem.Items("rerun")), wantStarts; got != want {
 				t.Errorf("rerun rows = %d, want %d", got, want)
 			}
-			status := mem.Get("control", types.PipelinePK("p"), types.TriggerSK("stream", date))["status"].(*ddbtypes.AttributeValueMemberS).Value
+			status := mem.Get("control", types.PipelinePK("p"), types.TriggerSK("cron", date))["status"].(*ddbtypes.AttributeValueMemberS).Value
 			if status != wantStatus {
 				t.Errorf("trigger status = %q, want %q", status, wantStatus)
 			}
@@ -215,7 +215,7 @@ func putReruns(mem *storetest.Mem, reasons ...string) {
 	for i, reason := range reasons {
 		mem.Put("rerun", map[string]ddbtypes.AttributeValue{
 			"PK":     &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK("p")},
-			"SK":     &ddbtypes.AttributeValueMemberS{Value: types.RerunSK("stream", "2026-03-10", i)},
+			"SK":     &ddbtypes.AttributeValueMemberS{Value: types.RerunSK("cron", "2026-03-10", i)},
 			"reason": &ddbtypes.AttributeValueMemberS{Value: reason}})
 	}
 }
@@ -375,7 +375,7 @@ func TestRerunRequest_Outcomes(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg := types.PipelineConfig{
 				Pipeline: types.PipelineIdentity{ID: "p"},
-				Schedule: types.ScheduleConfig{Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}},
+				Schedule: types.ScheduleConfig{Cron: "0 6 * * *", Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}},
 				Job:      types.JobConfig{Type: types.TriggerHTTP, Config: httpJobConfig},
 				PostRun:  &types.PostRunConfig{WatchWindow: "6h"},
 			}
@@ -391,7 +391,7 @@ func TestRerunRequest_Outcomes(t *testing.T) {
 			}
 			if tt.job != noJob {
 				row := map[string]ddbtypes.AttributeValue{"PK": pk,
-					"SK":    &ddbtypes.AttributeValueMemberS{Value: types.JobSK("stream", date, "1773129600000")},
+					"SK":    &ddbtypes.AttributeValueMemberS{Value: types.JobSK("cron", date, "1773129600000")},
 					"event": &ddbtypes.AttributeValueMemberS{Value: cmp.Or(tt.job, success)}}
 				if tt.category != "" {
 					row["category"] = &ddbtypes.AttributeValueMemberS{Value: string(tt.category)}
@@ -400,7 +400,7 @@ func TestRerunRequest_Outcomes(t *testing.T) {
 			}
 			for i, reason := range tt.reruns {
 				mem.Put("rerun", map[string]ddbtypes.AttributeValue{"PK": pk,
-					"SK":     &ddbtypes.AttributeValueMemberS{Value: types.RerunSK("stream", date, i)},
+					"SK":     &ddbtypes.AttributeValueMemberS{Value: types.RerunSK("cron", date, i)},
 					"reason": &ddbtypes.AttributeValueMemberS{Value: reason}})
 			}
 			ctx := context.Background()
@@ -424,7 +424,7 @@ func TestRerunRequest_Outcomes(t *testing.T) {
 				SequenceNumber: "1",
 				Keys: map[string]events.DynamoDBAttributeValue{
 					"PK": events.NewStringAttribute(types.PipelinePK("p")),
-					"SK": events.NewStringAttribute(types.RerunRequestSK("stream", date)),
+					"SK": events.NewStringAttribute(types.RerunRequestSK("cron", date)),
 				},
 				NewImage: map[string]events.DynamoDBAttributeValue{"reason": events.NewStringAttribute(tt.reason)},
 			}}
@@ -457,7 +457,7 @@ func TestRerunRequest_Outcomes(t *testing.T) {
 				t.Errorf("rerun rows = %d, want %d", got, tt.wantReruns)
 			}
 			var status string
-			if row := mem.Get("control", pk.Value, types.TriggerSK("stream", date)); row != nil {
+			if row := mem.Get("control", pk.Value, types.TriggerSK("cron", date)); row != nil {
 				status = row["status"].(*ddbtypes.AttributeValueMemberS).Value
 			}
 			if status != tt.wantStatus {
@@ -544,14 +544,14 @@ func rerunWorld(t *testing.T, updatedAt string, now *time.Time) (*lambda.Deps, *
 	const date = "2026-03-10"
 	d, mem, sfnFake, eb := jobWorld(t, types.PipelineConfig{
 		Pipeline: types.PipelineIdentity{ID: "p"},
-		Schedule: types.ScheduleConfig{Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}},
+		Schedule: types.ScheduleConfig{Cron: "0 6 * * *", Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}},
 		Job:      types.JobConfig{Type: types.TriggerHTTP, Config: httpJobConfig},
 		PostRun:  &types.PostRunConfig{WatchWindow: "6h"},
 	})
 	mem.Put("control", completedRow(date, "2026-03-10T12:00:00Z"))
 	mem.Put("joblog", map[string]ddbtypes.AttributeValue{
 		"PK":    &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK("p")},
-		"SK":    &ddbtypes.AttributeValueMemberS{Value: types.JobSK("stream", date, "1773129600000")},
+		"SK":    &ddbtypes.AttributeValueMemberS{Value: types.JobSK("cron", date, "1773129600000")},
 		"event": &ddbtypes.AttributeValueMemberS{Value: types.JobEventSuccess}})
 	if err := d.Store.WriteSensor(context.Background(), "p", "upstream", map[string]interface{}{"status": "ready", "updatedAt": updatedAt}); err != nil {
 		t.Fatal(err)
@@ -568,7 +568,7 @@ func rerunRequestRecord(reason, requestedAt string) events.DynamoDBEventRecord {
 		SequenceNumber: "1",
 		Keys: map[string]events.DynamoDBAttributeValue{
 			"PK": events.NewStringAttribute(types.PipelinePK("p")),
-			"SK": events.NewStringAttribute(types.RerunRequestSK("stream", "2026-03-10")),
+			"SK": events.NewStringAttribute(types.RerunRequestSK("cron", "2026-03-10")),
 		},
 		NewImage: map[string]events.DynamoDBAttributeValue{
 			"reason":      events.NewStringAttribute(reason),
@@ -603,7 +603,7 @@ func TestRerunRequest_MaxAutoRerunAge(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			d, mem, sfnFake, eb := jobWorld(t, types.PipelineConfig{
 				Pipeline: types.PipelineIdentity{ID: "p"},
-				Schedule: types.ScheduleConfig{Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}},
+				Schedule: types.ScheduleConfig{Cron: "0 6 * * *", Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}},
 				Job:      types.JobConfig{Type: types.TriggerHTTP, Config: httpJobConfig, MaxAutoRerunAge: "24h"},
 				PostRun:  &types.PostRunConfig{WatchWindow: cmp.Or(tt.window, "200h")},
 			})
@@ -614,7 +614,7 @@ func TestRerunRequest_MaxAutoRerunAge(t *testing.T) {
 			mem.Put("control", completedRow(date, completedAt))
 			mem.Put("joblog", map[string]ddbtypes.AttributeValue{
 				"PK":    &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK("p")},
-				"SK":    &ddbtypes.AttributeValueMemberS{Value: types.JobSK("stream", date, "1773129600000")},
+				"SK":    &ddbtypes.AttributeValueMemberS{Value: types.JobSK("cron", date, "1773129600000")},
 				"event": &ddbtypes.AttributeValueMemberS{Value: types.JobEventSuccess}})
 			logs := &bytes.Buffer{}
 			d.Logger = slog.New(slog.NewTextHandler(logs, nil))
@@ -643,7 +643,7 @@ func TestRerunRequest_MaxAutoRerunAge(t *testing.T) {
 			if got := len(mem.Items("rerun")); got != wantStarts {
 				t.Errorf("rerun rows = %d, want %d", got, wantStarts)
 			}
-			status := mem.Get("control", types.PipelinePK("p"), types.TriggerSK("stream", date))["status"].(*ddbtypes.AttributeValueMemberS).Value
+			status := mem.Get("control", types.PipelinePK("p"), types.TriggerSK("cron", date))["status"].(*ddbtypes.AttributeValueMemberS).Value
 			if status != wantStatus {
 				t.Errorf("trigger status = %q, want %q", status, wantStatus)
 			}
@@ -719,7 +719,7 @@ func TestRerunRequest_RepeatedAfterBreakerRejection(t *testing.T) {
 	d, mem, sfnFake, eb := rerunWorld(t, "1773100800000", &now)
 	mem.Put("joblog", map[string]ddbtypes.AttributeValue{
 		"PK":    &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK("p")},
-		"SK":    &ddbtypes.AttributeValueMemberS{Value: types.JobSK("stream", "2026-03-10", "1773129600001")},
+		"SK":    &ddbtypes.AttributeValueMemberS{Value: types.JobSK("cron", "2026-03-10", "1773129600001")},
 		"event": &ddbtypes.AttributeValueMemberS{Value: types.JobEventRerunRejected}})
 	ctx := context.Background()
 
@@ -747,7 +747,7 @@ func TestRerunRequest_RepeatedAfterBreakerRejection(t *testing.T) {
 	if got := jobEvents(mem); !slices.Equal(got, wantJobs) {
 		t.Errorf("job rows = %v, want %v", got, wantJobs)
 	}
-	status := mem.Get("control", types.PipelinePK("p"), types.TriggerSK("stream", "2026-03-10"))["status"].(*ddbtypes.AttributeValueMemberS).Value
+	status := mem.Get("control", types.PipelinePK("p"), types.TriggerSK("cron", "2026-03-10"))["status"].(*ddbtypes.AttributeValueMemberS).Value
 	if status != types.TriggerStatusCompleted {
 		t.Errorf("trigger status = %q, want COMPLETED", status)
 	}
@@ -836,7 +836,7 @@ func TestRerunRequest_RunningDateIsRefused(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg := types.PipelineConfig{
 				Pipeline: types.PipelineIdentity{ID: "p"},
-				Schedule: types.ScheduleConfig{Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}},
+				Schedule: types.ScheduleConfig{Cron: "0 6 * * *", Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}},
 				Job:      types.JobConfig{Type: types.TriggerHTTP, Config: httpJobConfig},
 				PostRun:  &types.PostRunConfig{WatchWindow: "6h"},
 			}
@@ -846,16 +846,16 @@ func TestRerunRequest_RunningDateIsRefused(t *testing.T) {
 			d, mem, sfnFake, eb := jobWorld(t, cfg)
 			pk := &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK("p")}
 			mem.Put("control", map[string]ddbtypes.AttributeValue{"PK": pk,
-				"SK":        &ddbtypes.AttributeValueMemberS{Value: types.TriggerSK("stream", date)},
+				"SK":        &ddbtypes.AttributeValueMemberS{Value: types.TriggerSK("cron", date)},
 				"status":    &ddbtypes.AttributeValueMemberS{Value: types.TriggerStatusRunning},
 				"staleAt":   &ddbtypes.AttributeValueMemberN{Value: "1773160200"},
 				"startedAt": &ddbtypes.AttributeValueMemberS{Value: "2026-03-10T12:30:00Z"}})
 			mem.Put("joblog", map[string]ddbtypes.AttributeValue{"PK": pk,
-				"SK":    &ddbtypes.AttributeValueMemberS{Value: types.JobSK("stream", date, "1773129600000")},
+				"SK":    &ddbtypes.AttributeValueMemberS{Value: types.JobSK("cron", date, "1773129600000")},
 				"event": &ddbtypes.AttributeValueMemberS{Value: cmp.Or(tt.job, types.JobEventFail)}})
 			for i, reason := range tt.reruns {
 				mem.Put("rerun", map[string]ddbtypes.AttributeValue{"PK": pk,
-					"SK":     &ddbtypes.AttributeValueMemberS{Value: types.RerunSK("stream", date, i)},
+					"SK":     &ddbtypes.AttributeValueMemberS{Value: types.RerunSK("cron", date, i)},
 					"reason": &ddbtypes.AttributeValueMemberS{Value: reason}})
 			}
 			ctx := context.Background()
@@ -901,7 +901,7 @@ func TestRerunRequest_RunningDateIsRefused(t *testing.T) {
 			if baseline, err := d.Store.GetSensorData(ctx, "p", baselineKey); err != nil || baseline == nil {
 				t.Errorf("post-run baseline = %v, %v; want it kept", baseline, err)
 			}
-			row := mem.Get("control", pk.Value, types.TriggerSK("stream", date))
+			row := mem.Get("control", pk.Value, types.TriggerSK("cron", date))
 			got := [3]string{strAttr(row["status"]), numAttr(row["staleAt"]), strAttr(row["startedAt"])}
 			if want := [3]string{types.TriggerStatusRunning, "1773160200", "2026-03-10T12:30:00Z"}; got != want {
 				t.Errorf("trigger status/staleAt/startedAt = %v, want %v", got, want)
@@ -973,7 +973,7 @@ func failedStartWorld(t *testing.T, status string, startErr error) (*lambda.Deps
 
 // triggerRow is p's trigger row for 2026-03-10.
 func triggerRow(mem *storetest.Mem) map[string]ddbtypes.AttributeValue {
-	return mem.Get("control", types.PipelinePK("p"), types.TriggerSK("stream", "2026-03-10"))
+	return mem.Get("control", types.PipelinePK("p"), types.TriggerSK("cron", "2026-03-10"))
 }
 
 // baselineKept reports whether the date's post-run baseline is still there.
@@ -1027,7 +1027,7 @@ func TestRerunRequest_FailedStartThenRedelivery(t *testing.T) {
 		t.Errorf("after the redelivery: trigger status %q, starts %d; want RUNNING and 1", got, sfnFake.calls)
 	}
 	reruns := mem.Items("rerun")
-	if len(reruns) != 1 || strAttr(reruns[0]["SK"]) != types.RerunSK("stream", "2026-03-10", 0) {
+	if len(reruns) != 1 || strAttr(reruns[0]["SK"]) != types.RerunSK("cron", "2026-03-10", 0) {
 		t.Errorf("after the redelivery: rerun rows = %v, want one at attempt 0", reruns)
 	}
 	if got, want := jobEvents(mem), []string{types.JobEventSuccess, types.JobEventRerunAccepted}; !slices.Equal(got, want) {
@@ -1039,7 +1039,7 @@ func TestRerunRequest_FailedStartThenRedelivery(t *testing.T) {
 	if baselineKept(t, d) {
 		t.Error("after the redelivery: post-run baseline kept, want it deleted")
 	}
-	want := fmt.Sprintf("%s-%s-%s-rerun%d-%d", "p", "stream", "2026-03-10", 0, created.Unix())
+	want := fmt.Sprintf("%s-%s-%s-rerun%d-%d", "p", "cron", "2026-03-10", 0, created.Unix())
 	if !slices.Equal(sfnFake.names, []string{want}) {
 		t.Errorf("execution names = %v, want [%s]", sfnFake.names, want)
 	}

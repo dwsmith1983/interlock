@@ -54,14 +54,14 @@ func runningRow(pk, sk, staleAt string) map[string]ddbtypes.AttributeValue {
 // gets one SFN_TIMEOUT and turns FAILED_FINAL without staleAt or ttl, also
 // when its pipeline is now dry-run. A row with only a ttl is never stale, and
 // a COMPLETED row left on the live index is not acted on. The clock is 09:00
-// on slaTestDate (1773133200) and each row is on TriggerSK("stream",
+// on slaTestDate (1773133200) and each row is on TriggerSK("cron",
 // slaTestDate) of pipeline p unless a case says otherwise.
 func TestDetectStaleTriggers(t *testing.T) {
 	const now = 1773133200
 	epoch := func(e int64) string { return strconv.FormatInt(e, 10) }
 	tests := []struct {
 		name    string
-		pk, sk  string // "" means PipelinePK("p") and TriggerSK("stream", slaTestDate)
+		pk, sk  string // "" means PipelinePK("p") and TriggerSK("cron", slaTestDate)
 		status  string // "" means RUNNING
 		staleAt string // raw N value; "" means no staleAt attribute
 		ttl     string // raw N value; "" means no ttl attribute
@@ -87,7 +87,7 @@ func TestDetectStaleTriggers(t *testing.T) {
 			}
 			d, mem, rec := slaDeps(t, "", "", tweaks...)
 			d.NowFunc = func() time.Time { return time.Unix(now, 0).UTC() }
-			pk, sk, status := cmp.Or(tt.pk, types.PipelinePK("p")), cmp.Or(tt.sk, types.TriggerSK("stream", slaTestDate)), cmp.Or(tt.status, types.TriggerStatusRunning)
+			pk, sk, status := cmp.Or(tt.pk, types.PipelinePK("p")), cmp.Or(tt.sk, types.TriggerSK("cron", slaTestDate)), cmp.Or(tt.status, types.TriggerStatusRunning)
 			row := sItem("PK", pk, "SK", sk, "status", status, types.LiveAttr, types.LiveRunning)
 			if tt.staleAt != "" {
 				row["staleAt"] = &ddbtypes.AttributeValueMemberN{Value: tt.staleAt}
@@ -110,7 +110,7 @@ func TestDetectStaleTriggers(t *testing.T) {
 			}
 			want := map[string]interface{}{"source": "watchdog", "actionHint": "step function passed its stale deadline: check SFN execution history",
 				"staleAt": "2026-03-10T08:00:00Z"}
-			wantMsg := "step function timed out for p/stream/" + slaTestDate
+			wantMsg := "step function timed out for p/cron/" + slaTestDate
 			if len(rec.events) != 1 || rec.events[0] != string(types.EventSFNTimeout) || rec.details[0].Date != slaTestDate ||
 				rec.details[0].Message != wantMsg || !maps.Equal(rec.details[0].Detail, want) {
 				t.Fatalf("events %v with %+v, want one SFN_TIMEOUT for %s, %q with %v", rec.events, rec.details, slaTestDate, wantMsg, want)
@@ -129,7 +129,7 @@ func TestDetectStaleTriggers(t *testing.T) {
 func TestDetectStaleTriggers_PublishFailureRetries(t *testing.T) {
 	d, mem, rec := slaDeps(t, "", "")
 	d.NowFunc = func() time.Time { return time.Unix(1773133200, 0).UTC() }
-	pk, sk := types.PipelinePK("p"), types.TriggerSK("stream", slaTestDate)
+	pk, sk := types.PipelinePK("p"), types.TriggerSK("cron", slaTestDate)
 	row := runningRow(pk, sk, "1773129600")
 	mem.Put("control", row)
 	rec.failEvents = 1
@@ -158,16 +158,16 @@ func TestDetectStaleTriggers_PublishFailureRetries(t *testing.T) {
 // SFN_TIMEOUT is already out, but the conditional write still leaves the row
 // alone and does not recreate a released one.
 func TestDetectStaleTriggers_RunChanged(t *testing.T) {
-	pk, sk := types.PipelinePK("p"), types.TriggerSK("stream", slaTestDate)
+	pk, sk := types.PipelinePK("p"), types.TriggerSK("cron", slaTestDate)
 	changes := map[string]func(context.Context, *lambda.Deps) error{
 		"completed": func(ctx context.Context, d *lambda.Deps) error {
-			return d.Store.MarkTriggerCompleted(ctx, "p", "stream", slaTestDate, d.Now())
+			return d.Store.MarkTriggerCompleted(ctx, "p", "cron", slaTestDate, d.Now())
 		},
 		"released": func(ctx context.Context, d *lambda.Deps) error {
-			return d.Store.ReleaseTriggerLock(ctx, "p", "stream", slaTestDate)
+			return d.Store.ReleaseTriggerLock(ctx, "p", "cron", slaTestDate)
 		},
 		"staleAt refreshed": func(ctx context.Context, d *lambda.Deps) error {
-			_, err := d.Store.RefreshRunningTriggerLock(ctx, "p", "stream", slaTestDate, time.Hour)
+			_, err := d.Store.RefreshRunningTriggerLock(ctx, "p", "cron", slaTestDate, time.Hour)
 			return err
 		},
 	}
@@ -217,7 +217,7 @@ func TestDetectStaleTriggers_RunChanged(t *testing.T) {
 func TestDetectStaleTriggers_RereadFails(t *testing.T) {
 	d, mem, rec := slaDeps(t, "", "")
 	d.NowFunc = func() time.Time { return time.Unix(1773133200, 0).UTC() }
-	pk, sk := types.PipelinePK("p"), types.TriggerSK("stream", slaTestDate)
+	pk, sk := types.PipelinePK("p"), types.TriggerSK("cron", slaTestDate)
 	row := runningRow(pk, sk, "1773129600")
 	mem.Put("control", row)
 	fake := d.Store.Client.(*storetest.FakeDynamo)
@@ -282,7 +282,7 @@ func TestReconcile_Cutoff(t *testing.T) {
 			d.SFNClient, d.NowFunc = sfnFake, func() time.Time { return tt.now }
 			pk := types.PipelinePK("p")
 			if tt.newer != "" {
-				mem.Put("joblog", sItem("PK", pk, "SK", types.JobSK("stream", slaTestDate, "1773129700000"), "event", tt.newer))
+				mem.Put("joblog", sItem("PK", pk, "SK", types.JobSK("cron", slaTestDate, "1773129700000"), "event", tt.newer))
 			}
 			mem.Put("control", map[string]ddbtypes.AttributeValue{
 				"PK": &ddbtypes.AttributeValueMemberS{Value: pk}, "SK": &ddbtypes.AttributeValueMemberS{Value: types.SensorSK("upstream")},
@@ -306,7 +306,7 @@ func TestReconcile_Cutoff(t *testing.T) {
 				t.Errorf("event %+v, want source reconciliation for %s", rec.details[0], tt.date)
 			}
 			var status string
-			if row := mem.Get("control", pk, types.TriggerSK("stream", tt.date)); row != nil {
+			if row := mem.Get("control", pk, types.TriggerSK("cron", tt.date)); row != nil {
 				status = row["status"].(*ddbtypes.AttributeValueMemberS).Value
 			}
 			if status != tt.wantStatus {
@@ -328,7 +328,7 @@ func TestReconcile_RestartsAfterRelease(t *testing.T) {
 	tests := []struct {
 		name       string
 		now        time.Time
-		cron       string // schedule.cron of the pipeline
+		cron       string // schedule.cron of the pipeline; empty is slaDeps's daily cron
 		notStarted bool   // no evaluation-released job row
 		olderRow   string // a job row older than the evaluation-released one
 		newerRow   string // a job row newer than the evaluation-released one
@@ -343,8 +343,6 @@ func TestReconcile_RestartsAfterRelease(t *testing.T) {
 			wantSFN: 1, wantStatus: types.TriggerStatusRunning, wantEvents: []string{triggered}},
 		{name: "released, then a rejected rerun", now: at(13, 0), newerRow: types.JobEventRerunRejected,
 			wantSFN: 1, wantStatus: types.TriggerStatusRunning, wantEvents: []string{triggered}},
-		{name: "released, cron pipeline", now: at(13, 0), cron: "0 8 * * *",
-			wantSFN: 1, wantStatus: types.TriggerStatusRunning, wantEvents: []string{triggered}},
 		{name: "cron pipeline, never started", now: at(13, 0), cron: "0 8 * * *", notStarted: true,
 			wantSFN: 1, wantStatus: types.TriggerStatusRunning, wantEvents: []string{recovered}},
 	}
@@ -356,7 +354,7 @@ func TestReconcile_RestartsAfterRelease(t *testing.T) {
 			sfnFake := &countingSFN{}
 			d.SFNClient, d.NowFunc = sfnFake, func() time.Time { return tt.now }
 			pk := types.PipelinePK("p")
-			schedule := lambda.ResolveScheduleID(&types.PipelineConfig{Schedule: types.ScheduleConfig{Cron: tt.cron}})
+			const schedule = "cron"
 			if tt.olderRow != "" {
 				mem.Put("joblog", sItem("PK", pk, "SK", types.JobSK(schedule, slaTestDate, "1773129500000"), "event", tt.olderRow))
 			}
@@ -460,7 +458,7 @@ func TestReconcile_Gating(t *testing.T) {
 				wantRows = append(wantRows, slaTestDate)
 			}
 			if tt.running != "" {
-				mem.Put("control", sItem("PK", pk, "SK", types.TriggerSK("stream", tt.running), "status", types.TriggerStatusRunning))
+				mem.Put("control", sItem("PK", pk, "SK", types.TriggerSK("cron", tt.running), "status", types.TriggerStatusRunning))
 				wantRows = append(wantRows, tt.running)
 			}
 
@@ -482,7 +480,7 @@ func TestReconcile_Gating(t *testing.T) {
 			var gotRows []string
 			for _, item := range mem.Items("control") {
 				if sk := item["SK"].(*ddbtypes.AttributeValueMemberS).Value; strings.HasPrefix(sk, "TRIGGER#") {
-					gotRows = append(gotRows, strings.TrimPrefix(sk, "TRIGGER#stream#"))
+					gotRows = append(gotRows, strings.TrimPrefix(sk, "TRIGGER#cron#"))
 				}
 			}
 			slices.Sort(wantRows)

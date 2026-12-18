@@ -16,9 +16,12 @@ import (
 )
 
 // seedConfig inserts a CONFIG row into the mock for the given pipeline, with
-// a trigger that has a cutoff and a glue job when cfg has none, so the row
-// passes validation.
+// a daily cron, a trigger that has a cutoff and a glue job when cfg has none,
+// so the row passes validation.
 func seedConfig(mock *mockDDB, cfg types.PipelineConfig) {
+	if cfg.Schedule.Cron == "" && cfg.Schedule.Include == nil {
+		cfg.Schedule.Cron = "0 6 * * *"
+	}
 	if cfg.Schedule.Trigger == nil {
 		cfg.Schedule.Trigger = &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}
 	}

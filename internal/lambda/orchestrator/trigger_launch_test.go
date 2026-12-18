@@ -74,7 +74,7 @@ func TestHandleTrigger(t *testing.T) {
 	setup := func(t *testing.T, job types.JobConfig, withRow bool, exec *fakeExecutor) (*lambda.Deps, *storetest.Mem, *recorder) {
 		t.Helper()
 		d, mem, rec := memDeps(t, types.PipelineConfig{Pipeline: types.PipelineIdentity{ID: "p"}, Job: job,
-			Schedule: types.ScheduleConfig{Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}}})
+			Schedule: types.ScheduleConfig{Cron: "0 6 * * *", Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}}})
 		d.TriggerRunner = exec
 		if withRow {
 			if ok, err := d.Store.AcquireTriggerLock(context.Background(), "p", "s", ctDate, time.Hour); !ok || err != nil {

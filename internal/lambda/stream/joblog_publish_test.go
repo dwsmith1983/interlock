@@ -45,12 +45,12 @@ func TestStreamJobRows_PublishGates(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg := types.PipelineConfig{Pipeline: types.PipelineIdentity{ID: cmpOr(tt.pipeline, "p")}, Job: types.JobConfig{Type: types.TriggerHTTP, Config: httpJobConfig}, DryRun: tt.dryRun,
-				Schedule: types.ScheduleConfig{Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}}}
+				Schedule: types.ScheduleConfig{Cron: "0 6 * * *", Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}}}
 			d, mem, _, eb := jobWorld(t, cfg)
 			if !tt.noTrigger {
 				mem.Put("control", map[string]ddbtypes.AttributeValue{
 					"PK":     &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK("p")},
-					"SK":     &ddbtypes.AttributeValueMemberS{Value: types.TriggerSK("stream", tt.date)},
+					"SK":     &ddbtypes.AttributeValueMemberS{Value: types.TriggerSK("cron", tt.date)},
 					"status": &ddbtypes.AttributeValueMemberS{Value: types.TriggerStatusRunning},
 				})
 			}
@@ -86,9 +86,9 @@ func cmpOr(s, def string) string {
 // boundary before it reaches the message or the detail.
 func TestStreamJobFail_TruncatesError(t *testing.T) {
 	d, mem, _, eb := jobWorld(t, types.PipelineConfig{Pipeline: types.PipelineIdentity{ID: "p"}, Job: types.JobConfig{Type: types.TriggerHTTP, Config: httpJobConfig},
-		Schedule: types.ScheduleConfig{Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}}})
+		Schedule: types.ScheduleConfig{Cron: "0 6 * * *", Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}}})
 	mem.Put("control", map[string]ddbtypes.AttributeValue{
-		"PK": &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK("p")}, "SK": &ddbtypes.AttributeValueMemberS{Value: types.TriggerSK("stream", testDate)},
+		"PK": &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK("p")}, "SK": &ddbtypes.AttributeValueMemberS{Value: types.TriggerSK("cron", testDate)},
 	})
 	record := jobRecord("INSERT", testDate, types.JobEventFail, "")
 	long := strings.Repeat("a", 2047) + strings.Repeat("é", 1000) // byte 2048 falls inside an é
@@ -134,9 +134,9 @@ func TestStreamJobCancelled(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			d, mem, _, eb := jobWorld(t, types.PipelineConfig{Pipeline: types.PipelineIdentity{ID: "p"}, Job: types.JobConfig{Type: tt.jobType, Config: tt.conf, MaxRetries: 2},
-				Schedule: types.ScheduleConfig{Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}}})
+				Schedule: types.ScheduleConfig{Cron: "0 6 * * *", Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}}})
 			mem.Put("control", map[string]ddbtypes.AttributeValue{
-				"PK": &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK("p")}, "SK": &ddbtypes.AttributeValueMemberS{Value: types.TriggerSK("stream", testDate)},
+				"PK": &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK("p")}, "SK": &ddbtypes.AttributeValueMemberS{Value: types.TriggerSK("cron", testDate)},
 			})
 			eb.fail = tt.ebFail
 
@@ -166,9 +166,9 @@ func TestStreamJobCancelled(t *testing.T) {
 // no JOB_FAILED.
 func TestStreamJobOutcomeUnknown(t *testing.T) {
 	d, mem, _, eb := jobWorld(t, types.PipelineConfig{Pipeline: types.PipelineIdentity{ID: "p"}, Job: types.JobConfig{Type: types.TriggerHTTP, Config: httpJobConfig, MaxRetries: 2},
-		Schedule: types.ScheduleConfig{Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}}})
+		Schedule: types.ScheduleConfig{Cron: "0 6 * * *", Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}}})
 	mem.Put("control", map[string]ddbtypes.AttributeValue{
-		"PK": &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK("p")}, "SK": &ddbtypes.AttributeValueMemberS{Value: types.TriggerSK("stream", testDate)},
+		"PK": &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK("p")}, "SK": &ddbtypes.AttributeValueMemberS{Value: types.TriggerSK("cron", testDate)},
 	})
 
 	err := handleRecord(context.Background(), d, jobRecord("INSERT", testDate, types.JobEventFail, types.FailureOutcomeUnknown))

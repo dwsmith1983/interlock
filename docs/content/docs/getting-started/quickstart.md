@@ -20,6 +20,7 @@ pipeline:
   description: Gold-tier revenue aggregation pipeline
 
 schedule:
+  cron: "0 6 * * *"
   timezone: UTC
   trigger:
     key: upstream-complete
@@ -56,6 +57,7 @@ job:
 
 What it does:
 
+- `schedule.cron`: each run is expected to start by 06:00 in `schedule.timezone`. Every pipeline needs a cron, or `schedule.include` dates for one that runs only on chosen dates. The cron starts nothing itself.
 - `schedule.trigger`: a write to the `upstream-complete` sensor with `status: ready` starts a run for the date the sensor names. `cutoff` is the last time (23:00 in `schedule.timezone`) a sensor can start a run for that date. Every pipeline needs a trigger with a cutoff.
 - `schedule.evaluation`: once started, the rules are checked every 5 minutes for up to 1 hour.
 - `validation`: with `ALL`, every rule must pass. A rule reads the sensor named by its own `key`, so each key a rule uses must be written (step 3).
@@ -73,6 +75,7 @@ pipeline:
   description: Silver-tier orders ingestion pipeline
 
 schedule:
+  cron: "0 6 * * *"
   trigger:
     key: orders-landed
     check: exists
@@ -238,7 +241,7 @@ The trigger write sets off the rest:
 
 ## 5. Check That It Ran
 
-**Step Functions console**: open the state machine `production-interlock-pipeline` (module output `sfn_name`). The run has an execution named `gold-revenue-stream-<run date>-<unix time>`, and its graph shows each step. It ends `Succeeded` when it reaches the end of the state machine, which a run whose job failed can do too, so read the job's own result from the events.
+**Step Functions console**: open the state machine `production-interlock-pipeline` (module output `sfn_name`). The run has an execution named `gold-revenue-cron-<run date>-<unix time>`, and its graph shows each step. It ends `Succeeded` when it reaches the end of the state machine, which a run whose job failed can do too, so read the job's own result from the events.
 
 **Events table**: every event Interlock publishes is written to `production-interlock-events` (module output `events_table_name`), keyed by pipeline:
 
@@ -270,7 +273,7 @@ Push the sensors from step 3 again first: that refreshes `updatedAt`, which the 
 
 ```bash
 aws dynamodb put-item --table-name production-interlock-control --item \
-  "{\"PK\": {\"S\": \"PIPELINE#gold-revenue\"}, \"SK\": {\"S\": \"RERUN_REQUEST#stream#$(date -u +%Y-%m-%d)\"}, \"reason\": {\"S\": \"manual\"}, \"requestedAt\": {\"S\": \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}}"
+  "{\"PK\": {\"S\": \"PIPELINE#gold-revenue\"}, \"SK\": {\"S\": \"RERUN_REQUEST#cron#$(date -u +%Y-%m-%d)\"}, \"reason\": {\"S\": \"manual\"}, \"requestedAt\": {\"S\": \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}}"
 ```
 
 A manual rerun spends the `job.maxManualReruns` budget (1 by default).

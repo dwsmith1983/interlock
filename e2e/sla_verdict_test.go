@@ -19,7 +19,7 @@ func triggerVerdict(t *testing.T, pipeline, date string) string {
 	t.Helper()
 	ctx, cancel := callCtx()
 	defer cancel()
-	sk := types.TriggerSK(streamSchedule, date)
+	sk := types.TriggerSK(cronScheduleID, date)
 	out, err := ddb.GetItem(ctx, &dynamodb.GetItemInput{
 		TableName:      aws.String(controlTable),
 		ConsistentRead: aws.Bool(true),
@@ -92,7 +92,7 @@ func TestScenarioSLAVerdictFirstRun(t *testing.T) {
 
 	putItem(t, map[string]ddbtypes.AttributeValue{
 		"PK":          &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK(id)},
-		"SK":          &ddbtypes.AttributeValueMemberS{Value: types.RerunRequestSK(streamSchedule, date)},
+		"SK":          &ddbtypes.AttributeValueMemberS{Value: types.RerunRequestSK(cronScheduleID, date)},
 		"reason":      &ddbtypes.AttributeValueMemberS{Value: "manual"},
 		"requestedAt": &ddbtypes.AttributeValueMemberS{Value: mockNow(t).UTC().Format(time.RFC3339)},
 	})

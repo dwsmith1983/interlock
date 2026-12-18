@@ -23,6 +23,7 @@ pipeline:
 dryRun: true
 
 schedule:
+  cron: "0 5 * * *"
   timezone: "UTC"
   trigger:
     key: files-landed

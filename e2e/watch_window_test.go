@@ -103,7 +103,7 @@ func TestScenarioLateDataWatchWindow(t *testing.T) {
 	writeSensor(t, id, scenarioSensor, map[string]interface{}{"status": "ready", "date": date, "attempt": 4})
 	putItem(t, map[string]ddbtypes.AttributeValue{
 		"PK":          &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK(id)},
-		"SK":          &ddbtypes.AttributeValueMemberS{Value: types.RerunRequestSK(streamSchedule, date)},
+		"SK":          &ddbtypes.AttributeValueMemberS{Value: types.RerunRequestSK(cronScheduleID, date)},
 		"reason":      &ddbtypes.AttributeValueMemberS{Value: "manual"},
 		"requestedAt": &ddbtypes.AttributeValueMemberS{Value: mockNow(t).UTC().Format(time.RFC3339)},
 	})
@@ -135,7 +135,7 @@ func rerunRequestRow(t *testing.T, pipeline, date string) map[string]ddbtypes.At
 		ConsistentRead: aws.Bool(true),
 		Key: map[string]ddbtypes.AttributeValue{
 			"PK": &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK(pipeline)},
-			"SK": &ddbtypes.AttributeValueMemberS{Value: types.RerunRequestSK(streamSchedule, date)},
+			"SK": &ddbtypes.AttributeValueMemberS{Value: types.RerunRequestSK(cronScheduleID, date)},
 		},
 	})
 	if err != nil {
@@ -207,7 +207,7 @@ func TestScenarioDriftWatchWindow(t *testing.T) {
 	manualRequest := func() {
 		putItem(t, map[string]ddbtypes.AttributeValue{
 			"PK":          &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK(id)},
-			"SK":          &ddbtypes.AttributeValueMemberS{Value: types.RerunRequestSK(streamSchedule, date)},
+			"SK":          &ddbtypes.AttributeValueMemberS{Value: types.RerunRequestSK(cronScheduleID, date)},
 			"reason":      &ddbtypes.AttributeValueMemberS{Value: "manual"},
 			"requestedAt": &ddbtypes.AttributeValueMemberS{Value: mockNow(t).UTC().Format(time.RFC3339)},
 		})
@@ -226,7 +226,7 @@ func TestScenarioDriftWatchWindow(t *testing.T) {
 	writeSensor(t, id, postRunSensor, map[string]interface{}{"count": 120, "date": date})
 	run(2, map[string]int{jt: 3, vp: 2, jc: 2, base: 2, drift: 1, accepted: 1})
 	// Read before the next drift request overwrites the row.
-	assertOwnRowTTL(t, id, types.RerunRequestSK(streamSchedule, date), at(6, 20))
+	assertOwnRowTTL(t, id, types.RerunRequestSK(cronScheduleID, date), at(6, 20))
 	m := arrivalMarker(t, id, date)
 	if v, ok := m["arrived"].(*ddbtypes.AttributeValueMemberS); !ok || v.Value != "true" {
 		t.Fatalf("postrun-check marker = %#v, want arrived true", m)

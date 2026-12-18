@@ -38,7 +38,7 @@ func configRow(pk string, config ddbtypes.AttributeValue) map[string]ddbtypes.At
 
 // validConfig is a CONFIG attribute that passes validation for pipeline id.
 func validConfig(id string) string {
-	return `{"pipeline":{"id":"` + id + `"},"job":{"type":"glue","config":{"jobName":"etl"}},"schedule":{"trigger":{"key":"upstream","check":"exists","cutoff":"23:59","cutoffDayOffset":7}}}`
+	return `{"pipeline":{"id":"` + id + `"},"job":{"type":"glue","config":{"jobName":"etl"}},"schedule":{"cron":"0 6 * * *","trigger":{"key":"upstream","check":"exists","cutoff":"23:59","cutoffDayOffset":7}}}`
 }
 
 func shortSHA(s string) string {
@@ -161,14 +161,16 @@ func TestListConfigs_Pages(t *testing.T) {
 func TestConfigCache_RejectsInvalidConfig(t *testing.T) {
 	fake, mem := storetest.NewMem()
 	invalid := strings.Replace(validConfig("bad"), `"job":{`, `"job":{"maxRetries":11,`, 1)
-	noCutoff := `{"pipeline":{"id":"no-cutoff"},"job":{"type":"glue","config":{"jobName":"etl"}},"schedule":{"trigger":{"key":"upstream","check":"exists"}}}`
-	noJobType := `{"pipeline":{"id":"no-job-type"},"schedule":{"trigger":{"key":"upstream","check":"exists","cutoff":"23:59","cutoffDayOffset":7}}}`
-	noTrigger := `{"pipeline":{"id":"no-trigger"},"job":{"type":"glue","config":{"jobName":"etl"}}}`
+	noCutoff := `{"pipeline":{"id":"no-cutoff"},"job":{"type":"glue","config":{"jobName":"etl"}},"schedule":{"cron":"0 6 * * *","trigger":{"key":"upstream","check":"exists"}}}`
+	noJobType := `{"pipeline":{"id":"no-job-type"},"schedule":{"cron":"0 6 * * *","trigger":{"key":"upstream","check":"exists","cutoff":"23:59","cutoffDayOffset":7}}}`
+	noTrigger := `{"pipeline":{"id":"no-trigger"},"job":{"type":"glue","config":{"jobName":"etl"}},"schedule":{"cron":"0 6 * * *"}}`
+	noSchedule := `{"pipeline":{"id":"no-schedule"},"job":{"type":"glue","config":{"jobName":"etl"}},"schedule":{"trigger":{"key":"upstream","check":"exists","cutoff":"23:59","cutoffDayOffset":7}}}`
 	mem.Put("control", configRow(types.PipelinePK("good"), sAttr(validConfig("good"))))
 	mem.Put("control", configRow(types.PipelinePK("bad"), sAttr(invalid)))
 	mem.Put("control", configRow(types.PipelinePK("no-cutoff"), sAttr(noCutoff)))
 	mem.Put("control", configRow(types.PipelinePK("no-job-type"), sAttr(noJobType)))
 	mem.Put("control", configRow(types.PipelinePK("no-trigger"), sAttr(noTrigger)))
+	mem.Put("control", configRow(types.PipelinePK("no-schedule"), sAttr(noSchedule)))
 	cache := store.NewConfigCache(storetest.NewStore(fake), time.Minute)
 	ctx := context.Background()
 
@@ -184,6 +186,7 @@ func TestConfigCache_RejectsInvalidConfig(t *testing.T) {
 		{PK: types.PipelinePK("bad"), PipelineID: "bad", Reason: "job.maxRetries 11 out of range [0,10]", Hash: shortSHA(invalid)},
 		{PK: types.PipelinePK("no-cutoff"), PipelineID: "no-cutoff", Reason: "schedule.trigger.cutoff is required", Hash: shortSHA(noCutoff)},
 		{PK: types.PipelinePK("no-job-type"), PipelineID: "no-job-type", Reason: "job.type is required", Hash: shortSHA(noJobType)},
+		{PK: types.PipelinePK("no-schedule"), PipelineID: "no-schedule", Reason: "schedule.cron or schedule.include is required: Interlock watches each run against its expected times", Hash: shortSHA(noSchedule)},
 		{PK: types.PipelinePK("no-trigger"), PipelineID: "no-trigger", Reason: "schedule.trigger is required", Hash: shortSHA(noTrigger)},
 	}
 	if err != nil || !slices.Equal(rejected, want) {

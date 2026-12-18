@@ -73,7 +73,7 @@ func TestScenarioSlackRateLimited(t *testing.T) {
 	start, date := startDay(t)
 	scriptSlack(t, pipeline, slackReply{Status: http.StatusTooManyRequests, Error: "ratelimited", RetryAfter: retryAfterSeconds})
 
-	ev := types.InterlockEvent{PipelineID: pipeline, ScheduleID: streamSchedule, Date: date, Message: "job failed", Timestamp: start}
+	ev := types.InterlockEvent{PipelineID: pipeline, ScheduleID: cronScheduleID, Date: date, Message: "job failed", Timestamp: start}
 	posted := postAlert(t, types.EventJobFailed, ev, 2)
 	assertPost(t, posted, types.EventJobFailed, ev, "", false)
 
@@ -89,7 +89,7 @@ func TestScenarioSlackRateLimited(t *testing.T) {
 	if gap < (retryAfterSeconds-1)*time.Second {
 		t.Errorf("retry came %s after the refusal, want at least Retry-After (%d s)", gap, retryAfterSeconds)
 	}
-	if rows, want := threadRows(t, pipeline), "THREAD#"+streamSchedule+"#"+date; !slices.Equal(rows, []string{want}) {
+	if rows, want := threadRows(t, pipeline), "THREAD#"+cronScheduleID+"#"+date; !slices.Equal(rows, []string{want}) {
 		t.Errorf("thread rows = %v, want only %s", rows, want)
 	}
 }
@@ -107,7 +107,7 @@ func TestScenarioSlackDLQ(t *testing.T) {
 	}
 	scriptSlack(t, pipeline, replies...)
 
-	ev := types.InterlockEvent{PipelineID: pipeline, ScheduleID: streamSchedule, Date: date, Message: "job failed", Timestamp: start}
+	ev := types.InterlockEvent{PipelineID: pipeline, ScheduleID: cronScheduleID, Date: date, Message: "job failed", Timestamp: start}
 	putAlertEvent(t, types.EventJobFailed, ev)
 
 	// Every other scenario's alerts are posted, so only this pipeline's

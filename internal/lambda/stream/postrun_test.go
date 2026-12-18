@@ -108,7 +108,7 @@ func TestPostRunSensor_WatchWindow(t *testing.T) {
 			threshold, field := 0.0, cmp.Or(tt.field, "count")
 			cfg := types.PipelineConfig{
 				Pipeline: types.PipelineIdentity{ID: "p"},
-				Schedule: types.ScheduleConfig{Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}},
+				Schedule: types.ScheduleConfig{Cron: "0 6 * * *", Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}},
 				Job:      types.JobConfig{Type: types.TriggerHTTP, Config: httpJobConfig},
 				PostRun: &types.PostRunConfig{
 					Rules:      []types.ValidationRule{{Key: "row-count", Check: types.CheckExists}},
@@ -163,7 +163,7 @@ func TestPostRunSensor_WatchWindow(t *testing.T) {
 					assertDriftDetail(t, e.Detail, "postRun.watchWindow", field, false)
 				}
 			}
-			req := mem.Get("control", types.PipelinePK("p"), types.RerunRequestSK("stream", date))
+			req := mem.Get("control", types.PipelinePK("p"), types.RerunRequestSK("cron", date))
 			if (req != nil) != tt.wantRerun {
 				t.Fatalf("rerun request written = %v, want %v", req != nil, tt.wantRerun)
 			}
@@ -187,7 +187,7 @@ func TestPostRunSensor_WatchWindow(t *testing.T) {
 func jobRow(date, event string) map[string]ddbtypes.AttributeValue {
 	return map[string]ddbtypes.AttributeValue{
 		"PK":    &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK("p")},
-		"SK":    &ddbtypes.AttributeValueMemberS{Value: types.JobSK("stream", date, "1773129600000")},
+		"SK":    &ddbtypes.AttributeValueMemberS{Value: types.JobSK("cron", date, "1773129600000")},
 		"event": &ddbtypes.AttributeValueMemberS{Value: event}}
 }
 
@@ -225,7 +225,7 @@ func TestPostRunSensor_MaxAutoRerunAge(t *testing.T) {
 	pk := types.PipelinePK("p")
 	manual := map[string]ddbtypes.AttributeValue{
 		"PK":          &ddbtypes.AttributeValueMemberS{Value: pk},
-		"SK":          &ddbtypes.AttributeValueMemberS{Value: types.RerunRequestSK("stream", date)},
+		"SK":          &ddbtypes.AttributeValueMemberS{Value: types.RerunRequestSK("cron", date)},
 		"reason":      &ddbtypes.AttributeValueMemberS{Value: "manual"},
 		"requestedAt": &ddbtypes.AttributeValueMemberS{Value: "2026-03-11T12:30:00Z"},
 	}
@@ -256,7 +256,7 @@ func TestPostRunSensor_MaxAutoRerunAge(t *testing.T) {
 			threshold := 0.0
 			cfg := types.PipelineConfig{
 				Pipeline: types.PipelineIdentity{ID: "p"},
-				Schedule: types.ScheduleConfig{Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}},
+				Schedule: types.ScheduleConfig{Cron: "0 6 * * *", Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}},
 				Job:      types.JobConfig{Type: types.TriggerHTTP, Config: httpJobConfig, MaxAutoRerunAge: "24h"},
 				PostRun: &types.PostRunConfig{
 					Rules:      []types.ValidationRule{{Key: "row-count", Check: types.CheckExists}},
@@ -311,7 +311,7 @@ func TestPostRunSensor_MaxAutoRerunAge(t *testing.T) {
 					}
 				}
 			}
-			req := mem.Get("control", pk, types.RerunRequestSK("stream", date))
+			req := mem.Get("control", pk, types.RerunRequestSK("cron", date))
 			if got := strAttr(req["reason"]); got != tt.wantReason {
 				t.Errorf("rerun request reason = %q, want %q", got, tt.wantReason)
 			}
@@ -353,7 +353,7 @@ func TestPostRunSensor_DriftBudget(t *testing.T) {
 			threshold := 0.0
 			cfg := types.PipelineConfig{
 				Pipeline: types.PipelineIdentity{ID: "p"},
-				Schedule: types.ScheduleConfig{Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}},
+				Schedule: types.ScheduleConfig{Cron: "0 6 * * *", Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}},
 				Job:      types.JobConfig{Type: types.TriggerHTTP, Config: httpJobConfig, MaxDriftReruns: tt.budget},
 				PostRun: &types.PostRunConfig{
 					Rules:      []types.ValidationRule{{Key: "row-count", Check: types.CheckExists}},
@@ -396,7 +396,7 @@ func TestPostRunSensor_DriftBudget(t *testing.T) {
 					t.Errorf("detail rerunCount %v, budget %v; want %v and %v", e.Detail["rerunCount"], e.Detail["budget"], tt.wantCount, tt.wantBudget)
 				}
 			}
-			if req := mem.Get("control", types.PipelinePK("p"), types.RerunRequestSK("stream", date)); (req != nil) != tt.wantRerun {
+			if req := mem.Get("control", types.PipelinePK("p"), types.RerunRequestSK("cron", date)); (req != nil) != tt.wantRerun {
 				t.Errorf("rerun request written = %v, want %v", req != nil, tt.wantRerun)
 			}
 			want := map[string]interface{}{"row-count": map[string]interface{}{"count": 100.0}}
@@ -418,7 +418,7 @@ func firstWriteWorld(t *testing.T, ruleKeys ...string) (*lambda.Deps, *storetest
 	threshold := 0.0
 	cfg := types.PipelineConfig{
 		Pipeline: types.PipelineIdentity{ID: "p"},
-		Schedule: types.ScheduleConfig{Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}},
+		Schedule: types.ScheduleConfig{Cron: "0 6 * * *", Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}},
 		Job:      types.JobConfig{Type: types.TriggerHTTP, Config: httpJobConfig},
 		PostRun:  &types.PostRunConfig{DriftField: "count", DriftThreshold: &threshold, WatchWindow: "6h"},
 	}
@@ -458,7 +458,7 @@ func TestPostRunSensor_FirstWriteAfterCompletion(t *testing.T) {
 	}
 	wantEntry := map[string]interface{}{"date": date, "count": 5000.0, seededField: true}
 	rerun := func() map[string]ddbtypes.AttributeValue {
-		return mem.Get("control", types.PipelinePK("p"), types.RerunRequestSK("stream", date))
+		return mem.Get("control", types.PipelinePK("p"), types.RerunRequestSK("cron", date))
 	}
 
 	passed, drift := string(types.EventPostRunPassed), string(types.EventPostRunDrift)
@@ -699,7 +699,7 @@ func TestPostRunSensor_RuleKeyBoundary(t *testing.T) {
 			if got := eventTypes(eb.events); !slices.Equal(got, tt.wantEvents) {
 				t.Errorf("events %v, want %v", got, tt.wantEvents)
 			}
-			if req := mem.Get("control", types.PipelinePK("p"), types.RerunRequestSK("stream", date)); req != nil {
+			if req := mem.Get("control", types.PipelinePK("p"), types.RerunRequestSK("cron", date)); req != nil {
 				t.Errorf("rerun request written: %v", req)
 			}
 		})

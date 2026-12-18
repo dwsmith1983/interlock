@@ -70,7 +70,7 @@ The `id` is 1 to 31 characters of `A-Z`, `a-z`, `0-9`, `_` and `-`. Step Functio
 
 ### `schedule`
 
-Controls when and how often the pipeline is evaluated. See [Schedules](../schedules/) for full details.
+Controls when and how often the pipeline is evaluated. Every pipeline sets `schedule.cron` or `schedule.include`, the times its runs are expected, and a config with neither is rejected as `CONFIG_INVALID`. `schedule.order` (`linear` or `concurrent`) and `schedule.period` (`previous` or `current`) are validated too. See [Schedules](../schedules/#schedule-fields) for full details.
 
 ### `sla`
 

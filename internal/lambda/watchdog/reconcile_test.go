@@ -125,7 +125,7 @@ func TestReconcile_DaysAfterCutoff(t *testing.T) {
 				t.Errorf("events %v, %d trigger Queries; want %v and %d", rec.events, q.triggers["p"], wantEvents, wantQueries)
 			}
 			var status string
-			if row := mem.Get("control", types.PipelinePK("p"), types.TriggerSK("stream", tt.date)); row != nil {
+			if row := mem.Get("control", types.PipelinePK("p"), types.TriggerSK("cron", tt.date)); row != nil {
 				status = row["status"].(*ddbtypes.AttributeValueMemberS).Value
 			}
 			if status != tt.wantStatus {
@@ -163,12 +163,12 @@ func TestReconcile_TriggerWrittenAfterQuery(t *testing.T) {
 	must(t, d.Store.WriteSensor(context.Background(), "p", "upstream", map[string]interface{}{"date": slaTestDate}))
 	q := watchReconcileQueries(t, d)
 	q.afterTrig = func() {
-		mem.Put("control", sItem("PK", types.PipelinePK("p"), "SK", types.TriggerSK("stream", slaTestDate), "status", types.TriggerStatusRunning, "startedAt", "other"))
+		mem.Put("control", sItem("PK", types.PipelinePK("p"), "SK", types.TriggerSK("cron", slaTestDate), "status", types.TriggerStatusRunning, "startedAt", "other"))
 	}
 
 	must(t, reconcileSensorTriggers(context.Background(), d))
 
-	startedAt, _ := mem.Get("control", types.PipelinePK("p"), types.TriggerSK("stream", slaTestDate))["startedAt"].(*ddbtypes.AttributeValueMemberS)
+	startedAt, _ := mem.Get("control", types.PipelinePK("p"), types.TriggerSK("cron", slaTestDate))["startedAt"].(*ddbtypes.AttributeValueMemberS)
 	if sfnFake.calls != 0 || len(rec.events) != 0 || q.triggers["p"] != 1 || startedAt == nil || startedAt.Value != "other" {
 		t.Errorf("%d starts, events %v, %d trigger Queries, startedAt %v; want none, none, 1 and the other run's", sfnFake.calls, rec.events, q.triggers["p"], startedAt)
 	}
@@ -218,7 +218,7 @@ func TestReconcile_SensorQueryFails(t *testing.T) {
 	}
 	var rows []string
 	for _, date := range []string{"2026-03-09", slaTestDate} {
-		if mem.Get("control", types.PipelinePK(failed), types.TriggerSK("stream", date)) != nil {
+		if mem.Get("control", types.PipelinePK(failed), types.TriggerSK("cron", date)) != nil {
 			rows = append(rows, date)
 		}
 	}
@@ -275,7 +275,7 @@ func TestReconcile_SkipsDatelessRow(t *testing.T) {
 	if want := []string{string(types.EventTriggerRecovered)}; sfnFake.calls != 1 || !slices.Equal(rec.events, want) {
 		t.Fatalf("%d starts, events %v; want 1 and %v", sfnFake.calls, rec.events, want)
 	}
-	if mem.Get("control", types.PipelinePK("p"), types.TriggerSK("stream", "2026-03-09")) == nil {
+	if mem.Get("control", types.PipelinePK("p"), types.TriggerSK("cron", "2026-03-09")) == nil {
 		t.Error("no trigger row for 2026-03-09")
 	}
 	for _, want := range []string{

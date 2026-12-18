@@ -36,7 +36,7 @@ func TestScenarioOutcomeUnknown(t *testing.T) {
 		t.Helper()
 		putItem(t, map[string]ddbtypes.AttributeValue{
 			"PK":     &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK(id)},
-			"SK":     &ddbtypes.AttributeValueMemberS{Value: types.TriggerSK(streamSchedule, date)},
+			"SK":     &ddbtypes.AttributeValueMemberS{Value: types.TriggerSK(cronScheduleID, date)},
 			"status": &ddbtypes.AttributeValueMemberS{Value: status},
 		})
 	}
@@ -46,7 +46,7 @@ func TestScenarioOutcomeUnknown(t *testing.T) {
 	ctx, cancel := callCtx()
 	_, err := ddb.PutItem(ctx, &dynamodb.PutItemInput{TableName: aws.String(joblogTable), Item: map[string]ddbtypes.AttributeValue{
 		"PK":       &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK(id)},
-		"SK":       &ddbtypes.AttributeValueMemberS{Value: types.JobSK(streamSchedule, date, strconv.FormatInt(now.UnixMilli(), 10))},
+		"SK":       &ddbtypes.AttributeValueMemberS{Value: types.JobSK(cronScheduleID, date, strconv.FormatInt(now.UnixMilli(), 10))},
 		"event":    &ddbtypes.AttributeValueMemberS{Value: types.JobEventFail},
 		"runId":    &ddbtypes.AttributeValueMemberS{Value: id + "-run"},
 		"category": &ddbtypes.AttributeValueMemberS{Value: string(types.FailureOutcomeUnknown)},

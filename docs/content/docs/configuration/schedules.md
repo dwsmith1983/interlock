@@ -27,13 +27,17 @@ schedule:
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `cron` | string | no | Five-field cron expression (minute, hour, day of month, month, day of week), evaluated in `timezone` |
+| `cron` | string | `cron` or `include` | Five-field cron expression (minute, hour, day of month, month, day of week), evaluated in `timezone`. A fire is a run's start-by time, not its start: a sensor write starts the run (see [Sensor-Started Runs](#sensor-started-runs)) |
 | `timezone` | string | no | IANA time zone name (for example `America/New_York`) for the cron, the cutoff, exclusions and inclusion dates; `sla.deadline` uses `sla.timezone`. Empty means `UTC`, except that the cutoff then uses `sla.timezone` when that is set. An unknown name, or `Local`, rejects the config as `CONFIG_INVALID` |
 | `trigger` | object | yes | Condition that activates the evaluation loop, with the [cutoff](#cutoff) for its latest automatic start (see below). A config without one is rejected as `CONFIG_INVALID` |
 | `evaluation` | object | no | Window and interval settings for the evaluation loop |
 | `exclude` | object | no | Dates the pipeline does not run (see [Calendar Exclusions](#calendar-exclusions)) |
-| `include` | object | no | `dates` (`YYYY-MM-DD` list) the pipeline is expected to run on; the watchdog publishes `IRREGULAR_SCHEDULE_MISSED` for a date with no trigger row once that date has begun in `timezone` (UTC when unset). It checks only dates from the last 8 days, at most the 3 most recent, so a missed date older than that is not reported. It does not stop runs on other dates. Not allowed with `cron` |
+| `include` | object | `cron` or `include` | `dates` (`YYYY-MM-DD` list) the pipeline is expected to run on; the watchdog publishes `IRREGULAR_SCHEDULE_MISSED` for a date with no trigger row once that date has begun in `timezone` (UTC when unset). It checks only dates from the last 8 days, at most the 3 most recent, so a missed date older than that is not reported. It does not stop runs on other dates. Not allowed with `cron` |
 | `time` | string | no | `HH:MM` with a two-digit hour (`00:00` to `23:59`) in `timezone`: on an `include` date, the missed-date check waits until this time. Without it the check fires at local midnight of the date, so set `time` to avoid an alert before the run is due. Used only with `include`. Another format (`9:00`, `24:00`, `:30`), `time` without `include`, or `time` with `cron` rejects the config as `CONFIG_INVALID` |
+| `order` | string | no | `linear` (the default) when each run follows the one before it, `concurrent` when runs are independent of each other. Interlock validates the value and does not act on it yet. Another value rejects the config as `CONFIG_INVALID` |
+| `period` | string | no | `previous` (the default) or `current`. Interlock validates the value and does not act on it yet: the start-by check uses the cron's first fire on the run date itself (see [Cron-Based Schedules](#cron-based-schedules)). Another value rejects the config as `CONFIG_INVALID` |
+
+Every pipeline sets `cron` or `include`, so that Interlock can watch each run against its expected times. A config with neither is rejected as `CONFIG_INVALID` with the reason `schedule.cron or schedule.include is required: Interlock watches each run against its expected times`. The schedule ID in trigger rows, execution names and events is `cron` for a pipeline with `cron` and `stream` for one with `include`.
 
 ### Times and DST
 
@@ -131,12 +135,13 @@ Both are Go durations in whole seconds of at least `1s` (`90s` and `2m` are acce
 
 If the validation rules are not satisfied within the evaluation window, the execution ends without launching the job: before the date's cutoff a first run is released (`EVALUATION_RELEASED`) and can start again, at or after it the date closes with `SENSOR_DEADLINE_EXPIRED`, and a rerun ends with `VALIDATION_EXHAUSTED` (see [Cutoff](#cutoff)).
 
-### Event-Driven Schedules
+### Sensor-Started Runs
 
-Pipelines can omit the `cron` field entirely and rely solely on sensor writes to trigger evaluation. When a sensor record is written to DynamoDB, the stream-router Lambda starts the Step Functions execution.
+Every run starts from a sensor write: when a trigger sensor record is written to DynamoDB, the stream-router Lambda starts the Step Functions execution for the date the record names. The cron starts nothing. Its fire is the time by which the run is expected to have started, which the watchdog checks for run dates with a `RUN#` row (see [Expected Run Dates](#expected-run-dates)). A pipeline that evaluates as soon as upstream data lands still sets a cron, at the time the data is due:
 
 ```yaml
 schedule:
+  cron: "0 6 * * *"
   trigger:
     key: orders-landed
     check: exists
@@ -146,7 +151,7 @@ schedule:
     interval: 2m
 ```
 
-This pattern is useful for event-driven pipelines that should evaluate immediately when upstream data arrives.
+The run starts whenever `orders-landed` is written before the 23:00 cutoff, and a run date with a `RUN#` row that has not started by 06:00 gets `SCHEDULE_MISSED`.
 
 ### Execution Granularity
 
@@ -273,11 +278,11 @@ A pass that fails to create an entry is made up by the next one. `SLA_WARNING` i
 An entry keeps the time it was created with. A change to the SLA's `deadline`, `expectedDuration`, `timezone` or `deadlineDayOffset` reaches every date that has no entries yet and leaves existing entries alone. To move those, wait 5 minutes for the watchdog's cached configs to expire, then delete both:
 
 ```sh
-aws scheduler delete-schedule --group-name production-interlock-sla --name gold-revenue-stream-2026-03-10-sla-warning
-aws scheduler delete-schedule --group-name production-interlock-sla --name gold-revenue-stream-2026-03-10-sla-breach
+aws scheduler delete-schedule --group-name production-interlock-sla --name gold-revenue-cron-2026-03-10-sla-warning
+aws scheduler delete-schedule --group-name production-interlock-sla --name gold-revenue-cron-2026-03-10-sla-breach
 ```
 
-The names are `<pipeline>-stream-<runKey>-sla-warning` and `-sla-breach`, with `cron` in place of `stream` for a pipeline that sets `schedule.cron`. The watchdog creates them again at the new times, by the rules above. A warning that already fired is sent again if its new time is still ahead.
+The names are `<pipeline>-cron-<runKey>-sla-warning` and `-sla-breach`, with `stream` in place of `cron` for a pipeline with `schedule.include`. The watchdog creates them again at the new times, by the rules above. A warning that already fired is sent again if its new time is still ahead.
 
 When the pipeline job completes (or all retries are exhausted), the state machine cancels any unfired Scheduler entries. `SLA_MET` is published only when the run ends before the breach time and completed. The state machine passes the cancel step how its own run ended, because late data or drift handled in the seconds between the run's completion and the cancel step can start a rerun that has already set the trigger row `RUNNING`; when CompleteTrigger itself failed, the step passes nothing and the trigger row must be `COMPLETED`. A run that did not complete (it ended `FAILED_FINAL` or its final status could not be recorded), or whose trigger row could not be read, gets no `SLA_MET`; `SLA_BREACH` is still published when the breach time has passed. Besides the cancel step's verdict, a run whose final status could not be recorded keeps its SLA alerts while its row is `RUNNING` (see [Expected Run Dates](#expected-run-dates)). A date that fails before its breach time gets its failure alert (`RETRY_EXHAUSTED`, `JOB_FAILED` and the like) and neither `SLA_MET` nor `SLA_BREACH`, because the cancel step removes the breach schedule.
 
@@ -318,7 +323,7 @@ Example event:
   "detail-type": "SLA_BREACH",
   "detail": {
     "pipelineId": "gold-revenue",
-    "scheduleId": "stream",
+    "scheduleId": "cron",
     "date": "2026-03-01",
     "message": "pipeline gold-revenue: SLA_BREACH",
     "timestamp": "2026-03-01T10:00:01.204Z",
@@ -336,7 +341,7 @@ Example event:
 }
 ```
 
-The inner `detail` also carries an `actionHint`, a short hint for the reader. `status` is the trigger row's status, or `not started` when the date has none. `scheduleId` is `stream` here; it is `cron` for a pipeline that sets `schedule.cron`, such as the example on the [Pipelines](../pipelines/) page.
+The inner `detail` also carries an `actionHint`, a short hint for the reader. `status` is the trigger row's status, or `not started` when the date has none. `scheduleId` is `cron` for a pipeline that sets `schedule.cron`, such as the example on the [Pipelines](../pipelines/) page, and `stream` for one with `schedule.include`.
 
 The event's details (deadline, time zone, breach time) are listed under [Event Sink](../../reference/alerting/#event-sink).
 

@@ -34,6 +34,7 @@ type ScheduleConfig struct {
 	Include    *InclusionConfig  `yaml:"include,omitempty" json:"include,omitempty"`
 	Time       string            `yaml:"time,omitempty" json:"time,omitempty"`
 	Period     string            `yaml:"period,omitempty" json:"period,omitempty"` // a SchedulePeriod value; empty means previous
+	Order      string            `yaml:"order,omitempty" json:"order,omitempty"`   // a ScheduleOrder value; empty means linear
 	Evaluation EvaluationWindow  `yaml:"evaluation" json:"evaluation"`
 }
 
@@ -42,6 +43,13 @@ type ScheduleConfig struct {
 const (
 	SchedulePeriodPrevious = "previous"
 	SchedulePeriodCurrent  = "current"
+)
+
+// The schedule.order values: a linear pipeline's runs follow one another, and
+// a concurrent pipeline's runs are independent.
+const (
+	ScheduleOrderLinear     = "linear"
+	ScheduleOrderConcurrent = "concurrent"
 )
 
 // InclusionConfig defines explicit dates when a pipeline SHOULD run.

@@ -37,11 +37,13 @@ const (
 )
 
 // scenarioConfig is a sensor-triggered pipeline whose http job is the mock,
-// like smokeConfig. Its 23:00 cutoff falls after every scenario's first start.
+// like smokeConfig. Its 23:00 start-by and cutoff fall after every
+// scenario's first start.
 func scenarioConfig(id string) types.PipelineConfig {
 	return types.PipelineConfig{
 		Pipeline: types.PipelineIdentity{ID: id},
 		Schedule: types.ScheduleConfig{
+			Cron:       "0 23 * * *",
 			Trigger:    &types.TriggerCondition{Key: scenarioSensor, Check: types.CheckEquals, Field: "status", Value: "ready", Cutoff: "23:00"},
 			Evaluation: types.EvaluationWindow{Window: "60s", Interval: "5s"},
 		},
@@ -228,7 +230,9 @@ func assertNothingFires(t *testing.T, pipeline string, at time.Time) {
 // pipeline has not started, and the 09:00 run's cancel publishes its own
 // SLA_BREACH verdict. With offset 1 ("sla-met") the deadline is 08:00 the next
 // day, so the 06:00 pass schedules nothing (the warning is 25h away) and the
-// next day's 02:00 pass does. The 03:00 run finishes before the warning:
+// next day's 02:00 pass does. Its cron puts the start-by at 23:00 on the run
+// date, so that pass also publishes SCHEDULE_MISSED. The 03:00 run finishes
+// before the warning:
 // CancelSLASchedules deletes both schedules and publishes SLA_MET, so nothing
 // is left to fire. A third ("sla-no-row") has the same-day SLA and no row, so
 // the watchdog schedules nothing for it and it gets no alerts. The mapping row
@@ -268,8 +272,8 @@ func TestScenarioSLAMet(t *testing.T) {
 			}
 		}
 		want := map[string]time.Time{
-			id + "-stream-" + date + "-sla-warning": breachAt.Add(-time.Hour),
-			id + "-stream-" + date + "-sla-breach":  breachAt,
+			id + "-" + cronScheduleID + "-" + date + "-sla-warning": breachAt.Add(-time.Hour),
+			id + "-" + cronScheduleID + "-" + date + "-sla-breach":  breachAt,
 		}
 		if scanned != 2 || !maps.EqualFunc(got, want, time.Time.Equal) {
 			t.Fatalf("%s schedules after the watchdog = %v (scanned %d), want %v", id, got, scanned, want)
@@ -310,7 +314,9 @@ func TestScenarioSLAMet(t *testing.T) {
 	assertScheduled(metID, at(1, 8))
 	advanceTo(t, at(1, 3))
 	run(metID)
-	waitEvents(t, metID, date, map[string]int{jt: 2, vp: 1, jc: 1, met: 1}, []string{vp, jc}, []string{vp, met})
+	missed := string(types.EventScheduleMissed)
+	waitEvents(t, metID, date, map[string]int{missed: 1, jt: 2, vp: 1, jc: 1, met: 1},
+		[]string{missed, vp, jc}, []string{vp, met})
 	assertDetails(t, metID, met, slaDetail("cancel", types.TriggerStatusCompleted, at(1, 8)))
 
 	assertNothingFires(t, metID, at(1, 7))
@@ -318,7 +324,7 @@ func TestScenarioSLAMet(t *testing.T) {
 	if scanned, fired := fireDueSchedules(t, sameDayID); scanned != 0 || fired != 0 {
 		t.Fatalf("%s schedules scanned=%d fired=%d, want 0 and 0", sameDayID, scanned, fired)
 	}
-	waitAlerts(t, metID, alert{metID, date, jc}, alert{metID, date, met})
+	waitAlerts(t, metID, alert{metID, date, missed}, alert{metID, date, jc}, alert{metID, date, met})
 	waitAlerts(t, sameDayID, alert{sameDayID, date, warn}, alert{sameDayID, date, breach},
 		alert{sameDayID, date, jc}, alert{sameDayID, date, breach})
 	for _, id := range []string{metID, sameDayID} {
@@ -658,7 +664,7 @@ func assertReleased(t *testing.T, id, date string, n int) {
 	if got, want := jobEvents(t, id), slices.Repeat([]string{types.JobEventEvaluationReleased}, n); !slices.Equal(got, want) {
 		t.Fatalf("%s job log = %v, want %v", id, got, want)
 	}
-	names := executionNames(t, id+"-"+streamSchedule+"-")
+	names := executionNames(t, id+"-"+cronScheduleID+"-")
 	if len(names) != n {
 		t.Fatalf("%s executions = %v, want %d", id, names, n)
 	}
@@ -960,20 +966,24 @@ func TestScenarioSLAWarningDuringRetry(t *testing.T) {
 // pass after the marker's 24 h TTL reports again, so exactly two alerts and
 // two events arrive (a report from the second pass would make three). A
 // pipeline whose ID breaks the ID rule, one whose job.type is not a trigger
-// type (command), and one whose schedule.timezone is not a zone name
-// (America/NewYork) are reported the same way and never launch, though their
-// sensors are ready. The bad ID is not a pipeline ID, so its reports carry no
-// pipeline and name the ID only in the message. A CONFIG row written without
-// live = CONFIG is reported once, by the stream-router on its write.
+// type (command), one whose schedule.timezone is not a zone name
+// (America/NewYork), and one with neither a cron nor include dates are
+// reported the same way and never launch, though their sensors are ready.
+// The bad ID is not a pipeline ID, so its reports carry no pipeline and name
+// the ID only in the message. A CONFIG row written without live = CONFIG is
+// reported once, by the stream-router on its write.
 func TestScenarioBadConfigIsolated(t *testing.T) {
 	const id, bad, badID, badType, badZone = "bad-config-neighbour", "bad-config", "bad.config-id", "bad-config-type", "bad-config-zone"
 	const noLive = "bad-config-no-live" // off the live index: the stream-router reports its write once
+	const badSchedule = "bad-config-schedule"
 	typeCfg := scenarioConfig(badType)
 	typeCfg.Job = types.JobConfig{Type: "command", Config: map[string]interface{}{"command": "true"}}
 	zoneCfg := scenarioConfig(badZone)
 	zoneCfg.Schedule.Timezone = "America/NewYork"
+	scheduleCfg := scenarioConfig(badSchedule)
+	scheduleCfg.Schedule.Cron = ""
 	badConfigs := map[string]string{bad: `{"pipeline":{"id":"bad-config"},"job":{"maxRetries":"3"}}`}
-	for pipeline, cfg := range map[string]types.PipelineConfig{badID: scenarioConfig(badID), badType: typeCfg, badZone: zoneCfg} {
+	for pipeline, cfg := range map[string]types.PipelineConfig{badID: scenarioConfig(badID), badType: typeCfg, badZone: zoneCfg, badSchedule: scheduleCfg} {
 		data, err := json.Marshal(cfg)
 		if err != nil {
 			t.Fatalf("marshal config: %v", err)
@@ -1008,6 +1018,7 @@ func TestScenarioBadConfigIsolated(t *testing.T) {
 	writeReady(t, badID, date)
 	writeReady(t, badType, date)
 	writeReady(t, badZone, date)
+	writeReady(t, badSchedule, date)
 	writeReady(t, id, date)
 	reportJob(t, id, date, waitLaunch(t, id, 1), types.JobEventSuccess)
 	waitCompleted(t, id, date)
@@ -1020,11 +1031,12 @@ func TestScenarioBadConfigIsolated(t *testing.T) {
 	waitIDReports(t, badID, 1)
 	waitEvents(t, badType, "", map[string]int{invalid: 1})
 	waitEvents(t, badZone, "", map[string]int{invalid: 1})
+	waitEvents(t, badSchedule, "", map[string]int{invalid: 1})
 	advanceTo(t, start.Add(time.Hour))
 	invokeWatchdog(t) // the marker holds: no report
 	advanceTo(t, start.Add(25*time.Hour))
 	invokeWatchdog(t) // the marker has expired: the sentinel report
-	for _, b := range []string{bad, badType, badZone} {
+	for _, b := range []string{bad, badType, badZone, badSchedule} {
 		waitEvents(t, b, "", map[string]int{invalid: 2})
 		waitAlerts(t, b, alert{b, "", invalid}, alert{b, "", invalid})
 	}
@@ -1040,6 +1052,7 @@ func TestScenarioBadConfigIsolated(t *testing.T) {
 	assertLaunches(t, badID, 0)
 	assertLaunches(t, badType, 0)
 	assertLaunches(t, badZone, 0)
+	assertLaunches(t, badSchedule, 0)
 }
 
 // waitIDReports waits until the events with no pipeline hold exactly n

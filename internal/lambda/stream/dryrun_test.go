@@ -86,7 +86,7 @@ func TestStreamDryRunRerunRequest(t *testing.T) {
 			cfg := types.PipelineConfig{
 				Pipeline: types.PipelineIdentity{ID: "p"},
 				DryRun:   true,
-				Schedule: types.ScheduleConfig{Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}},
+				Schedule: types.ScheduleConfig{Cron: "0 6 * * *", Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}},
 				Job:      types.JobConfig{Type: types.TriggerHTTP, Config: httpJobConfig},
 			}
 			if tt.tweak != nil {
@@ -102,14 +102,14 @@ func TestStreamDryRunRerunRequest(t *testing.T) {
 			if tt.job != "" {
 				mem.Put("joblog", map[string]ddbtypes.AttributeValue{
 					"PK":    &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK("p")},
-					"SK":    &ddbtypes.AttributeValueMemberS{Value: types.JobSK("stream", date, "1773129600000")},
+					"SK":    &ddbtypes.AttributeValueMemberS{Value: types.JobSK("cron", date, "1773129600000")},
 					"event": &ddbtypes.AttributeValueMemberS{Value: tt.job}})
 				wantJobs = []string{tt.job}
 			}
 			for i, event := range tt.above {
 				mem.Put("joblog", map[string]ddbtypes.AttributeValue{
 					"PK":    &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK("p")},
-					"SK":    &ddbtypes.AttributeValueMemberS{Value: types.JobSK("stream", date, strconv.Itoa(1773129600001+i))},
+					"SK":    &ddbtypes.AttributeValueMemberS{Value: types.JobSK("cron", date, strconv.Itoa(1773129600001+i))},
 					"event": &ddbtypes.AttributeValueMemberS{Value: event}})
 				wantJobs = append(wantJobs, event)
 			}
@@ -124,7 +124,7 @@ func TestStreamDryRunRerunRequest(t *testing.T) {
 				SequenceNumber: "1",
 				Keys: map[string]events.DynamoDBAttributeValue{
 					"PK": events.NewStringAttribute(types.PipelinePK("p")),
-					"SK": events.NewStringAttribute(types.RerunRequestSK("stream", date)),
+					"SK": events.NewStringAttribute(types.RerunRequestSK("cron", date)),
 				},
 				NewImage: map[string]events.DynamoDBAttributeValue{"reason": events.NewStringAttribute(tt.reason)},
 			}}
@@ -159,7 +159,7 @@ func sameEvents(got, want []publishedEvent) bool {
 // dryRunMarkerAt is the triggeredAt of pipeline p's DRY_RUN# marker for date,
 // or "" when there is none.
 func dryRunMarkerAt(mem *storetest.Mem, date string) string {
-	row := mem.Get("control", types.PipelinePK("p"), types.DryRunSK("stream", date))
+	row := mem.Get("control", types.PipelinePK("p"), types.DryRunSK("cron", date))
 	if row == nil {
 		return ""
 	}
@@ -170,7 +170,7 @@ func dryRunMarkerAt(mem *storetest.Mem, date string) string {
 func seedDryRunMarker(mem *storetest.Mem, date, triggeredAt string) {
 	mem.Put("control", map[string]ddbtypes.AttributeValue{
 		"PK": &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK("p")},
-		"SK": &ddbtypes.AttributeValueMemberS{Value: types.DryRunSK("stream", date)},
+		"SK": &ddbtypes.AttributeValueMemberS{Value: types.DryRunSK("cron", date)},
 		"data": &ddbtypes.AttributeValueMemberM{Value: map[string]ddbtypes.AttributeValue{
 			"triggeredAt": &ddbtypes.AttributeValueMemberS{Value: triggeredAt}}},
 	})
@@ -318,7 +318,7 @@ func TestStreamDryRunTrigger(t *testing.T) {
 			cfg := types.PipelineConfig{
 				Pipeline:   types.PipelineIdentity{ID: "p"},
 				DryRun:     true,
-				Schedule:   types.ScheduleConfig{Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}},
+				Schedule:   types.ScheduleConfig{Cron: "0 6 * * *", Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}},
 				Validation: types.ValidationConfig{Trigger: "ALL", Rules: []types.ValidationRule{{Key: "upstream", Check: types.CheckExists}}},
 				Job:        types.JobConfig{Type: types.TriggerHTTP, Config: httpJobConfig},
 			}
@@ -354,7 +354,7 @@ func TestStreamDryRunTrigger(t *testing.T) {
 			get := fake.GetItemFn
 			fake.GetItemFn = func(ctx context.Context, in *dynamodb.GetItemInput) (*dynamodb.GetItemOutput, error) {
 				switch in.Key["SK"].(*ddbtypes.AttributeValueMemberS).Value {
-				case types.DryRunSK("stream", runDate):
+				case types.DryRunSK("cron", runDate):
 					if tt.lostRace {
 						return &dynamodb.GetItemOutput{}, nil
 					}
@@ -415,7 +415,7 @@ func TestStreamDryRunTrigger(t *testing.T) {
 			if live := mem.Get("control", types.PipelinePK("p"), types.SensorSK("first-sensor-arrival#"+runDate)); live != nil {
 				t.Errorf("live first-sensor-arrival row = %v, want none", live)
 			}
-			trigger := mem.Get("control", types.PipelinePK("p"), types.TriggerSK("stream", runDate))
+			trigger := mem.Get("control", types.PipelinePK("p"), types.TriggerSK("cron", runDate))
 			if sfnFake.calls != 0 || trigger != nil || len(jobEvents(mem)) != 0 {
 				t.Errorf("StartExecution calls %d, trigger row %v, job rows %v; want 0, none and none",
 					sfnFake.calls, trigger, jobEvents(mem))
@@ -491,7 +491,7 @@ func TestStreamDryRunPostRunSensor(t *testing.T) {
 			d, mem, sfnFake, eb := jobWorld(t, types.PipelineConfig{
 				Pipeline: types.PipelineIdentity{ID: "p"},
 				DryRun:   true,
-				Schedule: types.ScheduleConfig{Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}},
+				Schedule: types.ScheduleConfig{Cron: "0 6 * * *", Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}},
 				Job:      types.JobConfig{Type: types.TriggerHTTP, Config: httpJobConfig},
 				PostRun:  &types.PostRunConfig{Rules: []types.ValidationRule{{Key: "audit-result", Check: types.CheckExists}}},
 			})
@@ -515,7 +515,7 @@ func TestStreamDryRunPostRunSensor(t *testing.T) {
 			if !sameEvents(eb.events, tt.wantEvents) {
 				t.Errorf("events = %+v, want %+v", eb.events, tt.wantEvents)
 			}
-			rerun := mem.Get("control", types.PipelinePK("p"), types.RerunRequestSK("stream", date))
+			rerun := mem.Get("control", types.PipelinePK("p"), types.RerunRequestSK("cron", date))
 			if sfnFake.calls != 0 || rerun != nil || len(jobEvents(mem)) != 0 {
 				t.Errorf("StartExecution calls %d, rerun request %v, job rows %v; want 0, none and none",
 					sfnFake.calls, rerun, jobEvents(mem))
@@ -534,7 +534,7 @@ func TestStreamDryRunPostRunSensor_FirstWriteSeeds(t *testing.T) {
 	d, mem, sfnFake, eb := jobWorld(t, types.PipelineConfig{
 		Pipeline: types.PipelineIdentity{ID: "p"},
 		DryRun:   true,
-		Schedule: types.ScheduleConfig{Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}},
+		Schedule: types.ScheduleConfig{Cron: "0 6 * * *", Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}},
 		Job:      types.JobConfig{Type: types.TriggerHTTP, Config: httpJobConfig},
 		PostRun:  &types.PostRunConfig{Rules: []types.ValidationRule{{Key: "audit-result", Check: types.CheckExists}}},
 	})
@@ -569,7 +569,7 @@ func TestStreamDryRunPostRunSensor_FirstWriteSeeds(t *testing.T) {
 	if !sameEvents(eb.events, want) {
 		t.Errorf("events = %+v, want %+v", eb.events, want)
 	}
-	rerun := mem.Get("control", types.PipelinePK("p"), types.RerunRequestSK("stream", date))
+	rerun := mem.Get("control", types.PipelinePK("p"), types.RerunRequestSK("cron", date))
 	if sfnFake.calls != 0 || rerun != nil {
 		t.Errorf("StartExecution calls %d, rerun request %v; want 0 and none", sfnFake.calls, rerun)
 	}

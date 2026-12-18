@@ -63,9 +63,10 @@ var triggerTypes = map[types.TriggerType]bool{
 }
 
 // ValidatePipelineConfig checks a pipeline config before it is used: the
-// pipeline ID, required blocks such as schedule.trigger with its cutoff, the
-// trigger condition and rules, the job type and its config, schedule, SLA and
-// post-run settings, and that retry and timeout fields are within safe bounds.
+// pipeline ID, required blocks such as a cron or include dates and
+// schedule.trigger with its cutoff, the trigger condition and rules, the job
+// type and its config, schedule, SLA and post-run settings, and that retry
+// and timeout fields are within safe bounds.
 // Returns a list of human-readable validation errors, empty for a valid config.
 func ValidatePipelineConfig(cfg *types.PipelineConfig) []string {
 	var errs []string
@@ -128,9 +129,22 @@ func ValidatePipelineConfig(cfg *types.PipelineConfig) []string {
 		errs = append(errs, fmt.Sprintf("sla.timezone %q is not an IANA time zone name", cfg.SLA.Timezone))
 	}
 
-	// Cron and Include are mutually exclusive.
-	if cfg.Schedule.Cron != "" && cfg.Schedule.Include != nil {
+	// Cron and Include are mutually exclusive, and one of them is required.
+	switch s := cfg.Schedule; {
+	case s.Cron != "" && s.Include != nil:
 		errs = append(errs, "schedule.cron and schedule.include are mutually exclusive")
+	case s.Cron == "" && s.Include == nil:
+		errs = append(errs, "schedule.cron or schedule.include is required: Interlock watches each run against its expected times")
+	}
+	switch o := cfg.Schedule.Order; o {
+	case "", types.ScheduleOrderLinear, types.ScheduleOrderConcurrent:
+	default:
+		errs = append(errs, fmt.Sprintf("schedule.order %q must be %s or %s", o, types.ScheduleOrderLinear, types.ScheduleOrderConcurrent))
+	}
+	switch p := cfg.Schedule.Period; p {
+	case "", types.SchedulePeriodPrevious, types.SchedulePeriodCurrent:
+	default:
+		errs = append(errs, fmt.Sprintf("schedule.period %q must be %s or %s", p, types.SchedulePeriodPrevious, types.SchedulePeriodCurrent))
 	}
 	// schedule.time holds the missed-date check back on an inclusion date.
 	switch tm := cfg.Schedule.Time; {

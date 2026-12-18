@@ -82,8 +82,8 @@ func TestHandleWatchdog_ReportsInvalidConfig(t *testing.T) {
 
 	pass(0, 1)
 	want := []string{
-		lambda.SLAScheduleName("p", "stream", slaTestDate, "warning"),
-		lambda.SLAScheduleName("p", "stream", slaTestDate, "breach"),
+		lambda.SLAScheduleName("p", "cron", slaTestDate, "warning"),
+		lambda.SLAScheduleName("p", "cron", slaTestDate, "breach"),
 	}
 	if !slices.Equal(rec.schedules, want) || rec.order[len(rec.order)-1] != string(types.EventConfigInvalid) {
 		t.Fatalf("schedules = %v, call order %v: want p's %v, then the report last", rec.schedules, rec.order, want)

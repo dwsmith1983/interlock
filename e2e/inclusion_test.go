@@ -20,7 +20,7 @@ func TestScenarioInclusionLookback(t *testing.T) {
 	tooOld := start.AddDate(0, 0, -9).Format(smokeDateLayout)
 	oldest := start.AddDate(0, 0, -8).Format(smokeDateLayout)
 	cfg := scenarioConfig(id)
-	cfg.Schedule.Include = &types.InclusionConfig{Dates: []string{tooOld, oldest}}
+	cfg.Schedule.Cron, cfg.Schedule.Include = "", &types.InclusionConfig{Dates: []string{tooOld, oldest}}
 	putConfig(t, cfg)
 
 	invokeWatchdog(t)

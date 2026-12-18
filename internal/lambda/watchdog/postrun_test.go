@@ -77,7 +77,7 @@ func TestDetectMissingPostRunSensors(t *testing.T) {
 		{name: "excluded dates", rows: append(done("2026-03-10T11", noon), done(slaTestDate, noon)...), tweak: excludeToday},
 		{name: "dry run", rows: done(slaTestDate, noon), tweak: dryRunHTTP},
 		{name: "no post-run rules", rows: done(slaTestDate, noon), tweak: func(c *types.PipelineConfig) { c.PostRun.Rules = nil }},
-		{name: "other schedule ID", rows: []row{{key: slaTestDate, completedAt: noon, schedule: "cron"}}},
+		{name: "other schedule ID", rows: []row{{key: slaTestDate, completedAt: noon, schedule: "stream"}}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -91,7 +91,7 @@ func TestDetectMissingPostRunSensors(t *testing.T) {
 			pk := types.PipelinePK("p")
 			completedAt := map[string]string{}
 			for _, r := range tt.rows {
-				item := []string{"PK", pk, "SK", types.TriggerSK(cmp.Or(r.schedule, "stream"), r.key), "status", cmp.Or(r.status, types.TriggerStatusCompleted)}
+				item := []string{"PK", pk, "SK", types.TriggerSK(cmp.Or(r.schedule, "cron"), r.key), "status", cmp.Or(r.status, types.TriggerStatusCompleted)}
 				if r.completedAt != "" {
 					item = append(item, "completedAt", r.completedAt)
 				}
@@ -151,7 +151,7 @@ func TestDetectMissingPostRunSensors_PublishFailureRetries(t *testing.T) {
 		c.SLA = nil
 		c.PostRun = &types.PostRunConfig{Rules: []types.ValidationRule{{Key: "row-count", Check: types.CheckExists}}}
 	})
-	mem.Put("control", sItem("PK", types.PipelinePK("p"), "SK", types.TriggerSK("stream", slaTestDate),
+	mem.Put("control", sItem("PK", types.PipelinePK("p"), "SK", types.TriggerSK("cron", slaTestDate),
 		"status", types.TriggerStatusCompleted, "completedAt", "2026-03-10T12:00:00Z"))
 	ctx := context.Background()
 	d.NowFunc = func() time.Time { return time.Date(2026, 3, 10, 14, 30, 0, 0, time.UTC) }
@@ -192,7 +192,7 @@ func postRunDeps(t *testing.T, pipelines, dates []string) (*lambda.Deps, *storet
 		}
 		mem.Put("control", storetest.ConfigRow(types.PipelinePK(id), string(data)))
 		for _, date := range dates {
-			mem.Put("control", sItem("PK", types.PipelinePK(id), "SK", types.TriggerSK("stream", date),
+			mem.Put("control", sItem("PK", types.PipelinePK(id), "SK", types.TriggerSK("cron", date),
 				"status", types.TriggerStatusCompleted, "completedAt", "2026-03-10T12:00:00Z"))
 		}
 	}
@@ -210,7 +210,7 @@ func TestDetectMissingPostRunSensors_TriggerQueryFails(t *testing.T) {
 	query, failed := fake.QueryFn, ""
 	fake.QueryFn = func(ctx context.Context, in *dynamodb.QueryInput) (*dynamodb.QueryOutput, error) {
 		if from, ok := in.ExpressionAttributeValues[":from"].(*ddbtypes.AttributeValueMemberS); ok && failed == "" &&
-			strings.HasPrefix(from.Value, types.TriggerSK("stream", "")) {
+			strings.HasPrefix(from.Value, types.TriggerSK("cron", "")) {
 			failed = strings.TrimPrefix(in.ExpressionAttributeValues[":pk"].(*ddbtypes.AttributeValueMemberS).Value, types.PipelinePK(""))
 			return nil, errors.New("query failed")
 		}
@@ -294,9 +294,9 @@ func TestDetectMissingPostRunSensors_DriftRerun(t *testing.T) {
 	d.NowFunc = func() time.Time { return now }
 	complete := func() {
 		t.Helper()
-		mem.Put("control", sItem("PK", types.PipelinePK("p"), "SK", types.TriggerSK("stream", slaTestDate),
+		mem.Put("control", sItem("PK", types.PipelinePK("p"), "SK", types.TriggerSK("cron", slaTestDate),
 			"status", types.TriggerStatusCompleted, "completedAt", now.Format(time.RFC3339)))
-		if err := lambda.CapturePostRunBaseline(ctx, d, "p", "stream", slaTestDate); err != nil {
+		if err := lambda.CapturePostRunBaseline(ctx, d, "p", "cron", slaTestDate); err != nil {
 			t.Fatalf("CapturePostRunBaseline: %v", err)
 		}
 	}

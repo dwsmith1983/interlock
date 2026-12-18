@@ -33,7 +33,7 @@ func manualRerunWorld(t *testing.T, conf map[string]interface{}, outcome string,
 	t.Helper()
 	cfg := types.PipelineConfig{
 		Pipeline: types.PipelineIdentity{ID: "p"},
-		Schedule: types.ScheduleConfig{Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}},
+		Schedule: types.ScheduleConfig{Cron: "0 6 * * *", Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}},
 		Job:      types.JobConfig{Type: types.TriggerHTTP, Config: conf, MaxAutoRerunAge: "24h"},
 		PostRun:  &types.PostRunConfig{WatchWindow: "200h"},
 	}
@@ -46,7 +46,7 @@ func manualRerunWorld(t *testing.T, conf map[string]interface{}, outcome string,
 	mem.Put("control", row)
 	mem.Put("joblog", map[string]ddbtypes.AttributeValue{
 		"PK":    &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK("p")},
-		"SK":    &ddbtypes.AttributeValueMemberS{Value: types.JobSK("stream", manualDate, "1773144000000")},
+		"SK":    &ddbtypes.AttributeValueMemberS{Value: types.JobSK("cron", manualDate, "1773144000000")},
 		"event": &ddbtypes.AttributeValueMemberS{Value: outcome},
 		"runId": &ddbtypes.AttributeValueMemberS{Value: "run-1"}})
 	d.NowFunc = func() time.Time { return manualRerunNow }
@@ -117,7 +117,7 @@ func TestManualRerunRequired_LateData(t *testing.T) {
 		"startedAt": "2026-03-10T11:00:00Z", "completedAt": "2026-03-10T12:00:00Z", "finishedAgo": "25h0m0s",
 		"maxAutoRerunAge": "24h0m0s", "watchWindow": "200h0m0s",
 		"sensorKey": "upstream", "sensorData": map[string]interface{}{"date": manualDate}, "arrivedAt": "2026-03-11T12:59:30Z",
-		"rerunRequest": map[string]interface{}{"table": "control", "PK": "PIPELINE#p", "SK": "RERUN_REQUEST#stream#2026-03-10", "reason": "manual"},
+		"rerunRequest": map[string]interface{}{"table": "control", "PK": "PIPELINE#p", "SK": "RERUN_REQUEST#cron#2026-03-10", "reason": "manual"},
 		"actionHint":   manualRerunHint,
 	}
 	if got := eb.events[1].Detail; !reflect.DeepEqual(got, want) {
@@ -126,7 +126,7 @@ func TestManualRerunRequired_LateData(t *testing.T) {
 	if got := markerCompletedAt(mem, "late-data"); got != "2026-03-10T12:00:00Z" {
 		t.Errorf("marker completedAt = %q, want the run's", got)
 	}
-	if mem.Get("control", types.PipelinePK("p"), types.RerunRequestSK("stream", manualDate)) != nil {
+	if mem.Get("control", types.PipelinePK("p"), types.RerunRequestSK("cron", manualDate)) != nil {
 		t.Error("a rerun request was written")
 	}
 }

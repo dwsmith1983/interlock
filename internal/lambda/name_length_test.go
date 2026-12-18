@@ -34,7 +34,7 @@ const maxRerunAttempt = 999
 
 // TestNamesFitAtMaxInputs builds every live execution and schedule name from
 // the longest inputs a config and the stream accept: a MaxPipelineIDLen ID,
-// schedule "stream", an hourly date, a 10-digit Unix time, rerun attempt 999
+// schedule "stream" (an include pipeline), an hourly date, a 10-digit Unix time, rerun attempt 999
 // and a -r99 retry. Each must fit its AWS limit as built, and two IDs that
 // differ only in their first character must never share a name.
 func TestNamesFitAtMaxInputs(t *testing.T) {
@@ -107,11 +107,12 @@ func (n *nameSFN) StartExecution(_ context.Context, in *sfn.StartExecutionInput,
 	return &sfn.StartExecutionOutput{}, nil
 }
 
-// nameConfig is a valid config for pipeline id.
+// nameConfig is a valid config for pipeline id. Its include dates give it
+// schedule ID "stream", the longest there is.
 func nameConfig(id string) *types.PipelineConfig {
 	return &types.PipelineConfig{Pipeline: types.PipelineIdentity{ID: id},
 		Job:      types.JobConfig{Type: types.TriggerGlue, Config: map[string]interface{}{"jobName": "etl"}},
-		Schedule: types.ScheduleConfig{Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}}}
+		Schedule: types.ScheduleConfig{Include: &types.InclusionConfig{Dates: []string{"2026-03-03"}}, Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}}}
 }
 
 // newNameDeps returns deps fixed at now, with a config and a FAILED_FINAL

@@ -29,7 +29,7 @@ func markerWorld(t *testing.T, runDate, status, now string, dryRun bool) (*lambd
 	threshold := 0.0
 	d, mem, _, eb := jobWorld(t, types.PipelineConfig{
 		Pipeline: types.PipelineIdentity{ID: "p"},
-		Schedule: types.ScheduleConfig{Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}},
+		Schedule: types.ScheduleConfig{Cron: "0 6 * * *", Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}},
 		Job:      types.JobConfig{Type: types.TriggerHTTP, Config: httpJobConfig},
 		PostRun: &types.PostRunConfig{Rules: []types.ValidationRule{{Key: "row-count", Check: types.CheckExists}},
 			DriftField: "count", DriftThreshold: &threshold, WatchWindow: "6h"},
@@ -166,7 +166,7 @@ func TestPostRunSensor_ArrivalMarker(t *testing.T) {
 			if tt.want == nil && slices.ContainsFunc(puts, func(sk string) bool { return strings.HasPrefix(sk, types.SensorSK("postrun-check#")) }) {
 				t.Errorf("rows put %v; want no postrun-check marker for any date", puts)
 			}
-			rerunAt := slices.Index(puts, types.RerunRequestSK("stream", runDate))
+			rerunAt := slices.Index(puts, types.RerunRequestSK("cron", runDate))
 			if (rerunAt >= 0) != tt.wantRerun {
 				t.Fatalf("rows put %v; want a rerun request %v", puts, tt.wantRerun)
 			}
@@ -213,7 +213,7 @@ func TestPostRunSensor_ArrivalMarkerWriteFails(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), `record post-run arrival for "p" on `+date) {
 				t.Fatalf("handleRecord = %v, want the marker write error naming p and %s", err, date)
 			}
-			req := mem.Get("control", types.PipelinePK("p"), types.RerunRequestSK("stream", date))
+			req := mem.Get("control", types.PipelinePK("p"), types.RerunRequestSK("cron", date))
 			if len(eb.events) != 0 || req != nil || controlQueries != 0 {
 				t.Errorf("events %v, rerun request %v, control queries %d; want none, none and 0", eventTypes(eb.events), req, controlQueries)
 			}

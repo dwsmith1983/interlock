@@ -63,7 +63,7 @@ configured `headers` so config cannot override them. The same values expand in
 | Header | Variable | Value |
 |---|---|---|
 | `X-Interlock-Pipeline-Id` | `${INTERLOCK_PIPELINE_ID}` | pipeline ID |
-| `X-Interlock-Schedule-Id` | `${INTERLOCK_SCHEDULE_ID}` | schedule ID: `stream` for sensor-triggered pipelines, `cron` for cron ones |
+| `X-Interlock-Schedule-Id` | `${INTERLOCK_SCHEDULE_ID}` | schedule ID: `cron` when the pipeline has `schedule.cron`, `stream` when it has `schedule.include` |
 | `X-Interlock-Date` | `${INTERLOCK_DATE}` | execution date: `2026-03-01`, or `2026-03-01T05` for an hourly run |
 | `X-Interlock-Run-Id` | `${INTERLOCK_RUN_ID}` | run ID (the Step Functions execution name) |
 
@@ -112,7 +112,7 @@ request runs it again.
 ```sh
 aws dynamodb put-item --table-name prod-interlock-joblog --item '{
   "PK": {"S": "PIPELINE#my-pipeline"},
-  "SK": {"S": "JOB#stream#2026-03-01#1772366400000"},
+  "SK": {"S": "JOB#cron#2026-03-01#1772366400000"},
   "event": {"S": "success"},
   "runId": {"S": "<X-Interlock-Run-Id>"},
   "ttl": {"N": "1774958400"}
