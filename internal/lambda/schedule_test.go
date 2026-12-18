@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/dwsmith1983/interlock/pkg/types"
 )
@@ -73,4 +74,51 @@ func TestResolveTriggerLockTTL_NegativeFallsBackToDefault(t *testing.T) {
 	t.Setenv("SFN_TIMEOUT_SECONDS", "-100")
 	got := ResolveTriggerLockTTL()
 	assert.Equal(t, 4*time.Hour+30*time.Minute, got)
+}
+
+func TestExpectedRuns_DropsExclusions(t *testing.T) {
+	cfg := &types.PipelineConfig{Schedule: types.ScheduleConfig{
+		Cron: "0 1 * * *", Period: types.SchedulePeriodCurrent,
+		Exclude: &types.ExclusionConfig{Weekends: true, Dates: []string{"2026-03-11"}},
+	}}
+	from := time.Date(2026, 3, 9, 0, 0, 0, 0, time.UTC) // a Monday
+	recs, err := ExpectedRuns(cfg, from, from.AddDate(0, 0, 7))
+	require.NoError(t, err)
+	require.Len(t, recs, 4)
+	assert.Equal(t, []string{"2026-03-09", "2026-03-10", "2026-03-12", "2026-03-13"},
+		[]string{recs[0].RunKey, recs[1].RunKey, recs[2].RunKey, recs[3].RunKey})
+}
+
+// TestExpectedRuns_SameTimesAsToday: with period current, each run's times
+// are the ones the watchdog computes for its key from the config.
+func TestExpectedRuns_SameTimesAsToday(t *testing.T) {
+	cfg := &types.PipelineConfig{
+		Schedule: types.ScheduleConfig{
+			Cron: "30 1 * * *", Timezone: "America/New_York", Period: types.SchedulePeriodCurrent,
+			Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "02:30", CutoffDayOffset: 1},
+		},
+		SLA: &types.SLAConfig{Deadline: "09:00", DeadlineDayOffset: 1, ExpectedDuration: "45m", Timezone: "Europe/London"},
+	}
+	loc := ResolveTimezone(cfg.Schedule.Timezone)
+	// Over New York's spring-forward day, so the 02:30 cutoff falls in the gap once.
+	from := time.Date(2026, 3, 4, 0, 0, 0, 0, loc)
+	recs, err := ExpectedRuns(cfg, from, from.AddDate(0, 0, 8))
+	require.NoError(t, err)
+	require.Len(t, recs, 8)
+	for _, r := range recs {
+		startBy, ok, err := StartByTime(cfg.Schedule.Cron, r.RunKey, loc)
+		require.NoError(t, err)
+		require.True(t, ok, r.RunKey)
+		assert.True(t, startBy.Equal(r.StartBy), "%s start-by %s, want %s", r.RunKey, r.StartBy, startBy)
+		assert.True(t, ResolveCutoffTime(cfg, r.RunKey).Equal(r.CutoffAt), "%s cutoff", r.RunKey)
+
+		calc, err := HandleSLACalculate(SLAMonitorInput{
+			Date: ResolveSLADate(cfg, r.RunKey), Deadline: cfg.SLA.Deadline,
+			ExpectedDuration: cfg.SLA.ExpectedDuration, Timezone: cfg.SLA.Timezone,
+		}, from)
+		require.NoError(t, err)
+		require.True(t, r.SLABreachAt != nil && r.SLAWarningAt != nil, r.RunKey)
+		assert.Equal(t, calc.BreachAt, r.SLABreachAt.Format(time.RFC3339), r.RunKey)
+		assert.Equal(t, calc.WarningAt, r.SLAWarningAt.Format(time.RFC3339), r.RunKey)
+	}
 }

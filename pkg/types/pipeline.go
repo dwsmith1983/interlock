@@ -33,8 +33,16 @@ type ScheduleConfig struct {
 	Exclude    *ExclusionConfig  `yaml:"exclude,omitempty" json:"exclude,omitempty"`
 	Include    *InclusionConfig  `yaml:"include,omitempty" json:"include,omitempty"`
 	Time       string            `yaml:"time,omitempty" json:"time,omitempty"`
+	Period     string            `yaml:"period,omitempty" json:"period,omitempty"` // a SchedulePeriod value; empty means previous
 	Evaluation EvaluationWindow  `yaml:"evaluation" json:"evaluation"`
 }
+
+// The schedule.period values: a cron fire starts the run of the period (local
+// day or hour) just before the one holding it, or of the one holding it.
+const (
+	SchedulePeriodPrevious = "previous"
+	SchedulePeriodCurrent  = "current"
+)
 
 // InclusionConfig defines explicit dates when a pipeline SHOULD run.
 // Mutually exclusive with Cron.

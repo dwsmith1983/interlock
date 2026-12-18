@@ -2,6 +2,7 @@ package lambda
 
 import (
 	"os"
+	"slices"
 	"strconv"
 	"time"
 
@@ -62,4 +63,14 @@ func ResolveTriggerLockTTL() time.Duration {
 		return DefaultTriggerLockTTL
 	}
 	return time.Duration(sec)*time.Second + TriggerLockBuffer
+}
+
+// ExpectedRuns is schedule.ExpectedRuns without the runs whose dates
+// schedule.exclude drops (weekends, dates, calendars).
+func ExpectedRuns(cfg *types.PipelineConfig, from, to time.Time) ([]types.RunRecord, error) {
+	runs, err := schedule.ExpectedRuns(cfg, from, to)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(runs, func(r types.RunRecord) bool { return IsExcludedDate(cfg, r.RunKey) }), nil
 }
