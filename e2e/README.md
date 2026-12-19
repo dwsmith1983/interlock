@@ -247,6 +247,14 @@ code path first and assert the exact values it produces.
   CompleteTrigger without starting a retry goes through `SetRunStatus`;
   `SetRunStatusFailedFinal`, after the trigger runs out of launch attempts, is
   not run.
+- Part of the check a scheduled SLA alert makes when it fires.
+  `TestScenarioSLAAlertChecksRun` lets four pipelines' warnings go out, then
+  deletes one's `RUN#` row, switches one to dry run before it starts, and
+  starts a third before switching it to dry run. The breach schedules of the
+  first two fire and publish nothing. The run in progress and the untouched
+  pipeline each get `SLA_BREACH`, published and alerted. Not run: a run whose
+  trigger row is under the other schedule ID, an hourly date, and a failed
+  config, trigger or `RUN#` read (each alerts). Unit tests cover these.
 - Part of the dry-run SLA projection. `TestScenarioDryRunRelativeSLA`
   projects a relative SLA (`maxDuration` 2h) for a dry run whose rules pass
   on the first trigger write (`met`, the recorded first sensor arrival equal

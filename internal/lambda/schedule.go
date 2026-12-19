@@ -10,6 +10,11 @@ import (
 	"github.com/dwsmith1983/interlock/pkg/types"
 )
 
+// ScheduleIDs are the schedule ids ResolveScheduleID can return. A pipeline
+// whose schedule changed from cron to include or back can have TRIGGER# rows
+// and SLA schedules under both.
+var ScheduleIDs = []string{"cron", "stream"}
+
 // ResolveScheduleID returns "cron" if the pipeline uses a cron schedule,
 // otherwise returns "stream".
 func ResolveScheduleID(cfg *types.PipelineConfig) string {

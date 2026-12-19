@@ -273,6 +273,15 @@ Before that the date has no entries in the `<environment>-interlock-sla` schedul
 
 Each Scheduler entry invokes the sla-monitor Lambda at the exact timestamp to publish the corresponding event, whether or not the watchdog is running by then. Entries auto-delete after firing.
 
+The sla-monitor reads the run's state before it publishes, and an entry that fires sends nothing when:
+
+- it is for a dry run that has not started (the date has no trigger row)
+- the calendar excludes the run date
+- the run has finished or the date has an SLA verdict
+- the run is no longer expected: the date has no `RUN#` row and no trigger row
+
+A run that started before its pipeline was switched to dry run is a real run and still gets its alerts. A failed read of the config, the `RUN#` row or a trigger row does not hold the alert back, although after a failed config read the finished, verdict and no longer expected checks can still stop it. A `RUN#` row with a time that does not parse counts as a row. An entry whose time no longer matches a changed deadline still alerts (see below).
+
 A pass that fails to create an entry is made up by the next one. `SLA_WARNING` is lost when no pass creates its entry between 6 hours before the warning and the warning itself, and `SLA_BREACH` when no pass from the same point up to the breach does: a watchdog outage, a `watchdog_schedule` slower than 6 hours, a config that stays rejected (`CONFIG_INVALID`) or in dry run, Scheduler throttling, or a missing `RUN#` row (keep its `ttl` past the breach). Neither the verdict when a run ends (below) nor the [cutoff](#cutoff) depends on the entries.
 
 An entry keeps the time it was created with. A change to the SLA's `deadline`, `expectedDuration`, `timezone` or `deadlineDayOffset` reaches every date that has no entries yet and leaves existing entries alone. To move those, wait 5 minutes for the watchdog's cached configs to expire, then delete both:

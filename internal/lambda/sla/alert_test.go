@@ -1,10 +1,14 @@
 package sla_test
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"errors"
+	"log/slog"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,6 +20,19 @@ import (
 	"github.com/dwsmith1983/interlock/internal/store/storetest"
 	"github.com/dwsmith1983/interlock/pkg/types"
 )
+
+// putRun writes pipeline p's RUN# row for key, with extra string attributes
+// as name, value pairs.
+func putRun(mem *storetest.Mem, key string, attrs ...string) {
+	row := map[string]ddbtypes.AttributeValue{
+		"PK": &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK("p")},
+		"SK": &ddbtypes.AttributeValueMemberS{Value: types.RunSK(key)},
+	}
+	for i := 0; i+1 < len(attrs); i += 2 {
+		row[attrs[i]] = &ddbtypes.AttributeValueMemberS{Value: attrs[i+1]}
+	}
+	mem.Put("control", row)
+}
 
 // TestSLAFireAlert_RetryKeepsAlerts pins that a retry does not silence the
 // SLA: while the trigger row is RUNNING the warning and breach publish,
@@ -50,6 +67,7 @@ func TestSLAFireAlert_RetryKeepsAlerts(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			fake, mem := storetest.NewMem()
+			putRun(mem, date)
 			if tt.trigger != "" {
 				mem.Put("control", map[string]ddbtypes.AttributeValue{
 					"PK":     &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK("p")},
@@ -94,7 +112,7 @@ func TestSLAFireAlert_RetryKeepsAlerts(t *testing.T) {
 }
 
 // TestSLAFireAlert_Publish pins what fire-alert sends for each alert type on
-// a pipeline with no trigger or job rows, and how it fails.
+// a run with no trigger or job rows, and how it fails.
 func TestSLAFireAlert_Publish(t *testing.T) {
 	now := time.Date(2026, 3, 11, 9, 30, 0, 0, time.UTC)
 	tests := []struct {
@@ -118,7 +136,8 @@ func TestSLAFireAlert_Publish(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			fake, _ := storetest.NewMem()
+			fake, mem := storetest.NewMem()
+			putRun(mem, "2026-03-10")
 			d := testDeps(fake, now)
 			eb := &countingEventBridge{err: tt.ebErr}
 			if !tt.noEB {
@@ -187,6 +206,7 @@ func TestSLAFireAlert_EventDetail(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			fake, mem := storetest.NewMem()
+			putRun(mem, date)
 			if tt.trigger != "" {
 				mem.Put("control", map[string]ddbtypes.AttributeValue{
 					"PK":     &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK("p")},
@@ -258,6 +278,7 @@ func TestSLAFireAlert_ExcludedRunDate(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			fake, mem := storetest.NewMem()
+			putRun(mem, date)
 			if !tt.noConfig {
 				mem.Put("control", configItem(t, types.PipelineConfig{Pipeline: types.PipelineIdentity{ID: "p"},
 					Schedule: types.ScheduleConfig{Exclude: tt.exclude}}))
@@ -343,5 +364,95 @@ func TestSLAFireAlert_DateWithVerdict(t *testing.T) {
 				t.Fatalf("published %d events, want %d", eb.calls, tt.wantPublish)
 			}
 		})
+	}
+}
+
+// TestSLAFireAlert_RunCheck: for a run with no TRIGGER# row under either
+// schedule id, a warning or breach publishes nothing and logs why when the
+// pipeline is in dry run or the run has no RUN# row. A run that started
+// alerts, in dry run too. A RUN# row that cannot be parsed is a row, and a
+// failed config, trigger or RUN# read alerts.
+func TestSLAFireAlert_RunCheck(t *testing.T) {
+	const (
+		date, hour = "2026-03-10", "2026-03-10T05"
+		dropped    = `level=INFO msg="suppressing SLA alert" reason="run is no longer expected" pipeline=p schedule=stream date=`
+		dryRun     = `level=INFO msg="suppressing SLA alert" reason="dry run has not started" pipeline=p schedule=stream date=`
+		failed     = `level=WARN msg="run lookup failed in fire-alert, proceeding with alert" pipeline=p`
+	)
+	tests := []struct {
+		name, date string
+		dryRun     bool
+		run        string   // the RUN# row's key; "" means no row
+		attrs      []string // the RUN# row's other attributes
+		trigger    string   // schedule id of a RUNNING trigger row; "" means none
+		alertFor   string   // the alert's schedule id; "" means stream
+		failSK     string   // GetItem fails for this SK
+		wantQuiet  bool
+		wantLog    string
+	}{
+		{name: "run row", date: date, run: date},
+		{name: "no run or trigger row", date: date, wantQuiet: true, wantLog: dropped + date},
+		{name: "hourly run row", date: hour, run: hour},
+		{name: "hourly run with only a daily row", date: hour, run: date, wantQuiet: true, wantLog: dropped + hour},
+		{name: "run row with a bad time", date: date, run: date, attrs: []string{"slaBreachAt", "ten"}},
+		{name: "started under the alert's schedule", date: date, trigger: "stream"},
+		{name: "started under cron, include now", date: date, trigger: "cron"},
+		{name: "started under stream, cron now", date: date, trigger: "stream", alertFor: "cron"},
+		{name: "dry run", date: date, dryRun: true, run: date, wantQuiet: true, wantLog: dryRun + date},
+		{name: "dry run, started under the alert's schedule", date: date, dryRun: true, run: date, trigger: "stream"},
+		{name: "dry run, started under the other schedule", date: date, dryRun: true, run: date, trigger: "cron"},
+		{name: "dry run, trigger read fails for the alert's schedule", date: date, dryRun: true, run: date, failSK: types.TriggerSK("stream", date)},
+		{name: "dry run, trigger read fails for the other schedule", date: date, dryRun: true, run: date, failSK: types.TriggerSK("cron", date), wantLog: failed},
+		{name: "config read fails", date: date, dryRun: true, run: date, failSK: types.ConfigSK},
+		{name: "run read fails", date: date, failSK: types.RunSK(date), wantLog: failed},
+		{name: "trigger read fails for the alert's schedule", date: date, failSK: types.TriggerSK("stream", date)},
+		{name: "trigger read fails for the other schedule", date: date, failSK: types.TriggerSK("cron", date), wantLog: failed},
+	}
+	for _, tt := range tests {
+		for _, alertType := range []string{"SLA_WARNING", "SLA_BREACH"} {
+			t.Run(tt.name+"/"+alertType, func(t *testing.T) {
+				fake, mem := storetest.NewMem()
+				mem.Put("control", configItem(t, types.PipelineConfig{Pipeline: types.PipelineIdentity{ID: "p"}, DryRun: tt.dryRun}))
+				if tt.run != "" {
+					putRun(mem, tt.run, tt.attrs...)
+				}
+				if tt.trigger != "" {
+					mem.Put("control", map[string]ddbtypes.AttributeValue{
+						"PK":     &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK("p")},
+						"SK":     &ddbtypes.AttributeValueMemberS{Value: types.TriggerSK(tt.trigger, tt.date)},
+						"status": &ddbtypes.AttributeValueMemberS{Value: types.TriggerStatusRunning},
+					})
+				}
+				get := fake.GetItemFn
+				fake.GetItemFn = func(ctx context.Context, in *dynamodb.GetItemInput) (*dynamodb.GetItemOutput, error) {
+					if in.Key["SK"].(*ddbtypes.AttributeValueMemberS).Value == tt.failSK {
+						return nil, errors.New("get failed")
+					}
+					return get(ctx, in)
+				}
+				d, logs := testDeps(fake, time.Date(2026, 3, 11, 9, 30, 0, 0, time.UTC)), &bytes.Buffer{}
+				eb := &countingEventBridge{}
+				d.EventBridge, d.EventBusName, d.Logger = eb, "bus", slog.New(slog.NewTextHandler(logs, nil))
+
+				out, err := sla.HandleSLAMonitor(context.Background(), d, lambda.SLAMonitorInput{
+					Mode: "fire-alert", PipelineID: "p", ScheduleID: cmp.Or(tt.alertFor, "stream"), Date: tt.date,
+					AlertType: alertType, BreachAt: "2026-03-11T10:00:00Z",
+				})
+
+				if want := (lambda.SLAMonitorOutput{AlertType: alertType, FiredAt: "2026-03-11T09:30:00Z"}); err != nil || out != want {
+					t.Fatalf("fire-alert = %+v, %v, want %+v", out, err, want)
+				}
+				want := []string{alertType}
+				if tt.wantQuiet {
+					want = nil
+				}
+				if !slices.Equal(eb.detailTypes, want) {
+					t.Errorf("published %v, want %v", eb.detailTypes, want)
+				}
+				if !strings.Contains(logs.String(), tt.wantLog) {
+					t.Errorf("logs = %s, want a line with %s", logs, tt.wantLog)
+				}
+			})
+		}
 	}
 }
