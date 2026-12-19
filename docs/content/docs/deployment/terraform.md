@@ -482,7 +482,7 @@ aws lambda invoke --function-name dev-interlock-sla-monitor \
   --cli-binary-format raw-in-base64-out --payload file://input.json response.json
 ```
 
-A late replay is safe: before it publishes, the sla-monitor checks again that the date is not excluded by a calendar, has no SLA verdict, and that its run has not finished, and it drops a warning at or after the breach time. Replaying the same message twice while the run is still open publishes the alert twice.
+A late replay is safe: before it publishes, the sla-monitor checks again that it is not for a dry run that has not started, that the date is not excluded by a calendar, has no SLA verdict and still has a `RUN#` or trigger row, and that its run has not finished, and it drops a warning at or after the breach time. Replaying the same message twice while the run is still open publishes the alert twice.
 
 ## Module Outputs
 

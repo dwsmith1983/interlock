@@ -11,10 +11,16 @@ import (
 )
 
 // handleSLAFireAlert publishes an SLA alert event to EventBridge, unless the
-// run date is calendar-excluded, has an SLA verdict or its run has finished.
+// run date is calendar-excluded, has an SLA verdict or its run has finished,
+// or the run has not started and gets no alert (notStartedReason).
 func handleSLAFireAlert(ctx context.Context, d *lambda.Deps, input lambda.SLAMonitorInput) (lambda.SLAMonitorOutput, error) {
-	output := func() (lambda.SLAMonitorOutput, error) {
-		return lambda.SLAMonitorOutput{AlertType: input.AlertType, FiredAt: d.Now().UTC().Format(time.RFC3339)}, nil
+	output := func() lambda.SLAMonitorOutput {
+		return lambda.SLAMonitorOutput{AlertType: input.AlertType, FiredAt: d.Now().UTC().Format(time.RFC3339)}
+	}
+	suppress := func(reason string) lambda.SLAMonitorOutput {
+		d.Logger.InfoContext(ctx, "suppressing SLA alert", "reason", reason, "pipeline", input.PipelineID,
+			"schedule", input.ScheduleID, "date", input.Date, "alertType", input.AlertType)
+		return output()
 	}
 	var tr *types.ControlRecord
 	if d.Store != nil {
@@ -26,18 +32,18 @@ func handleSLAFireAlert(ctx context.Context, d *lambda.Deps, input lambda.SLAMon
 			d.Logger.WarnContext(ctx, "config lookup failed in fire-alert, proceeding with alert",
 				"pipeline", input.PipelineID, "error", err)
 		} else if cfg != nil && lambda.IsExcludedDate(cfg, input.Date) {
-			d.Logger.InfoContext(ctx, "suppressing SLA alert: run date excluded by calendar",
-				"pipeline", input.PipelineID, "date", input.Date, "alertType", input.AlertType)
-			return output()
+			return suppress("run date excluded by calendar"), nil
 		}
 		tr, err = d.Store.GetTrigger(ctx, input.PipelineID, input.ScheduleID, input.Date)
 		if err != nil {
 			d.Logger.WarnContext(ctx, "trigger lookup failed in fire-alert, proceeding with alert",
 				"pipeline", input.PipelineID, "error", err)
 		} else if over, reason := lambda.SLAAlertsOver(ctx, d, tr, input.PipelineID, input.ScheduleID, input.Date); over {
-			d.Logger.InfoContext(ctx, "suppressing SLA alert", "reason", reason,
-				"pipeline", input.PipelineID, "date", input.Date, "alertType", input.AlertType)
-			return output()
+			return suppress(reason), nil
+		} else if tr == nil {
+			if reason := notStartedReason(ctx, d, input, cfg != nil && cfg.DryRun); reason != "" {
+				return suppress(reason), nil
+			}
 		}
 	}
 
@@ -46,7 +52,7 @@ func handleSLAFireAlert(ctx context.Context, d *lambda.Deps, input lambda.SLAMon
 		if err == nil && !d.Now().UTC().Before(breachAt) {
 			d.Logger.InfoContext(ctx, "suppressing SLA_WARNING (past breach time)",
 				"pipeline", input.PipelineID, "breachAt", input.BreachAt)
-			return output()
+			return output(), nil
 		}
 	}
 
@@ -79,7 +85,38 @@ func handleSLAFireAlert(ctx context.Context, d *lambda.Deps, input lambda.SLAMon
 		return lambda.SLAMonitorOutput{}, fmt.Errorf("publish SLA event: %w", err)
 	}
 
-	return output()
+	return output(), nil
+}
+
+// notStartedReason returns why a run that has not started, with no TRIGGER#
+// row under either schedule id, gets no alert: it is a dry run, or it has no
+// RUN# row. It returns "" for a run that started, which is a real run even if
+// its pipeline is in dry run now. A failed read logs a warning and returns "",
+// so the alert goes out.
+func notStartedReason(ctx context.Context, d *lambda.Deps, input lambda.SLAMonitorInput, dryRun bool) string {
+	failed := func(err error) string {
+		d.Logger.WarnContext(ctx, "run lookup failed in fire-alert, proceeding with alert",
+			"pipeline", input.PipelineID, "schedule", input.ScheduleID, "date", input.Date, "error", err)
+		return ""
+	}
+	for _, scheduleID := range lambda.ScheduleIDs {
+		if tr, err := d.Store.GetTrigger(ctx, input.PipelineID, scheduleID, input.Date); err != nil {
+			return failed(err)
+		} else if tr != nil {
+			return ""
+		}
+	}
+	if dryRun {
+		return "dry run has not started"
+	}
+	exists, err := d.Store.RunExists(ctx, input.PipelineID, input.Date)
+	if err != nil {
+		return failed(err)
+	}
+	if !exists {
+		return "run is no longer expected"
+	}
+	return ""
 }
 
 // addDeadline adds the configured deadline, if any, and the time zone it is

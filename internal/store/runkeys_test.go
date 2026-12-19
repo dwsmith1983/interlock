@@ -69,6 +69,36 @@ func TestListRuns(t *testing.T) {
 	}
 }
 
+// TestRunExists: only the pipeline's own row for the exact key counts, read
+// strongly consistent, and a failed read is an error naming the run.
+func TestRunExists(t *testing.T) {
+	fake, mem := storetest.NewMem()
+	mem.Put("control", map[string]ddbtypes.AttributeValue{"PK": sAttr(types.PipelinePK("p")), "SK": sAttr(types.RunSK("2026-03-10"))})
+	consistent, get := true, fake.GetItemFn
+	fake.GetItemFn = func(ctx context.Context, in *dynamodb.GetItemInput) (*dynamodb.GetItemOutput, error) {
+		consistent = consistent && aws.ToBool(in.ConsistentRead)
+		return get(ctx, in)
+	}
+	s := storetest.NewStore(fake)
+	for _, tt := range []struct {
+		pipeline, key string
+		want          bool
+	}{{"p", "2026-03-10", true}, {"p", "2026-03-10T05", false}, {"q", "2026-03-10", false}} {
+		if got, err := s.RunExists(context.Background(), tt.pipeline, tt.key); err != nil || got != tt.want {
+			t.Errorf("RunExists(%s, %s) = %t, %v, want %t", tt.pipeline, tt.key, got, err, tt.want)
+		}
+	}
+	if !consistent {
+		t.Error("want strongly consistent reads")
+	}
+
+	throttled := errors.New("throttled")
+	fake.GetItemFn = func(context.Context, *dynamodb.GetItemInput) (*dynamodb.GetItemOutput, error) { return nil, throttled }
+	if _, err := s.RunExists(context.Background(), "p", "2026-03-10"); !errors.Is(err, throttled) || !strings.Contains(err.Error(), `"2026-03-10" for "p"`) {
+		t.Errorf("failed read: err = %v, want one naming the run", err)
+	}
+}
+
 // TestWriteRun: a RUN# row round trip with times stored as whole UTC
 // seconds, nil SLA times left out, an overwrite with fewer times, and
 // DeleteRun removing the row.

@@ -16,11 +16,6 @@ import (
 // created.
 const runRowsDaysAhead = 7
 
-// scheduleIDs are the schedule ids a pipeline's TRIGGER# rows and SLA
-// schedules can carry (lambda.ResolveScheduleID), for a pipeline whose
-// schedule changed from cron to include or back.
-var scheduleIDs = []string{"cron", "stream"}
-
 // reconcileRuns makes each loaded pipeline's RUN# rows follow its schedule,
 // dry runs included. It creates the missing row of an expected run whose
 // start-by, else its cutoff, is still ahead. It rewrites a row whose times or
@@ -112,7 +107,7 @@ func reconcilePipelineRuns(ctx context.Context, d *lambda.Deps, id string, cfg *
 // TRIGGER# row under either schedule id, read strongly consistent.
 func startedRuns(ctx context.Context, d *lambda.Deps, id, fromDate, toDate string) (map[string]bool, error) {
 	started := map[string]bool{}
-	for _, scheduleID := range scheduleIDs {
+	for _, scheduleID := range lambda.ScheduleIDs {
 		triggers, err := listTriggers(ctx, d, id, scheduleID, fromDate, toDate)
 		if err != nil {
 			return nil, err
@@ -132,7 +127,7 @@ func startedRuns(ctx context.Context, d *lambda.Deps, id, fromDate, toDate strin
 // because none are created for them. key is one that ListRuns returned, so the
 // names deleted hold only a valid run key.
 func changeRun(ctx context.Context, d *lambda.Deps, id string, cfg *types.PipelineConfig, key, change string, now time.Time, apply func() error) error {
-	for _, scheduleID := range scheduleIDs {
+	for _, scheduleID := range lambda.ScheduleIDs {
 		tr, err := d.Store.GetTrigger(ctx, id, scheduleID, key)
 		if err != nil || tr != nil {
 			return err
@@ -141,7 +136,7 @@ func changeRun(ctx context.Context, d *lambda.Deps, id string, cfg *types.Pipeli
 	lastDate := now.AddDate(0, 0, runKeysDaysAhead).Format("2006-01-02")
 	if !cfg.DryRun && key[:len(lastDate)] <= lastDate {
 		var errs []error
-		for _, scheduleID := range scheduleIDs {
+		for _, scheduleID := range lambda.ScheduleIDs {
 			errs = append(errs, lambda.DeleteSLASchedules(ctx, d, id, scheduleID, key))
 		}
 		if err := errors.Join(errs...); err != nil {

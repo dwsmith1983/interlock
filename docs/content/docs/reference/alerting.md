@@ -394,6 +394,8 @@ With `slack_bot_token`, `slack_secret_arn` and `slack_channel_id` all empty, the
 
 **SLA warning suppression**: when an SLA breach has already occurred, the `fire-alert` handler suppresses the corresponding `SLA_WARNING` to prevent duplicate notifications.
 
+**SLA run check**: a scheduled `SLA_WARNING` or `SLA_BREACH` reads the run's state when it fires. It sends nothing for a dry run that has not started, or for a date with no `RUN#` row and no trigger row. A run that started before its pipeline was switched to dry run still alerts. A failed read does not hold the alert back. [Deadline Evaluation](../../configuration/schedules/#deadline-evaluation) lists every check.
+
 ## Consumer Patterns
 
 Since EventBridge supports many target types, you can build any alert delivery pattern:

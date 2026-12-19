@@ -439,6 +439,23 @@ func (s *Store) DeleteRun(ctx context.Context, pipelineID, runKey string) error 
 	return nil
 }
 
+// RunExists reports whether the pipeline has a RUN# row for runKey, whatever
+// the row holds. The read is strongly consistent.
+func (s *Store) RunExists(ctx context.Context, pipelineID, runKey string) (bool, error) {
+	out, err := s.Client.GetItem(ctx, &dynamodb.GetItemInput{
+		TableName: &s.ControlTable,
+		Key: map[string]ddbtypes.AttributeValue{
+			"PK": &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK(pipelineID)},
+			"SK": &ddbtypes.AttributeValueMemberS{Value: types.RunSK(runKey)},
+		},
+		ConsistentRead: aws.Bool(true),
+	})
+	if err != nil {
+		return false, fmt.Errorf("get run row %q for %q: %w", runKey, pipelineID, err)
+	}
+	return out.Item != nil, nil
+}
+
 // ListRuns returns the pipeline's expected runs (RUN# rows) from fromDate
 // through toDate, hourly keys on toDate included, in SK order. A row written
 // without times (by hand) has zero times. A key that is not YYYY-MM-DD or
