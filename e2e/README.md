@@ -285,6 +285,15 @@ code path first and assert the exact values it produces.
   row beside them: each is reported once per marker period and never
   launches, while a good pipeline in the same table runs. Not run: the other
   validation rules, which unit tests cover.
+- Part of a `RUN#` row whose key is not a run date. `TestScenarioBadRunKey`
+  gives one pipeline a row for its date plus `x` and leaves another healthy;
+  both miss their start-by. The pass fails naming the key and publishes
+  `WATCHDOG_DEGRADED` for the start-by check, the healthy pipeline gets its
+  `SCHEDULE_MISSED` and the other none; once the row is deleted, the next pass
+  succeeds and alerts it. e2e runs only the start-by check with a bad key: the
+  cutoff and SLA scheduling checks with one, and a failed `RUN#` read, are
+  covered by unit tests only. Not run either: Lambda's retries of a failed
+  pass, since the harness invokes the watchdog synchronously.
 - Part of Slack delivery. `TestScenarioSlackThreads` checks one post per alert
   with its text, token and channel, a date's second alert replying in its
   thread, and dateless `CONFIG_INVALID` alerts sharing a thread of their own,

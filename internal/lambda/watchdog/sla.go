@@ -2,6 +2,7 @@ package watchdog
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -24,7 +25,8 @@ const slaScheduleLead = 6 * time.Hour
 
 // scheduleSLAAlerts proactively creates EventBridge Scheduler entries for
 // every expected run date (RUN# row) of each pipeline with an sla.deadline,
-// once the date's warning is at most slaScheduleLead away.
+// once the date's warning is at most slaScheduleLead away. A pipeline whose
+// RUN# rows cannot be read is skipped and its error returned.
 func scheduleSLAAlerts(ctx context.Context, d *lambda.Deps) error {
 	if d.Scheduler == nil {
 		return nil
@@ -43,6 +45,7 @@ func scheduleSLAAlerts(ctx context.Context, d *lambda.Deps) error {
 	from := now.UTC().AddDate(0, 0, -runKeysDaysBack).Format("2006-01-02")
 	to := now.UTC().AddDate(0, 0, runKeysDaysAhead).Format("2006-01-02")
 
+	var errs []error
 	for id, cfg := range configs {
 		// A relative-only SLA (maxDuration) has no absolute deadline to schedule.
 		if cfg.SLA == nil || cfg.SLA.Deadline == "" || cfg.DryRun {
@@ -52,6 +55,7 @@ func scheduleSLAAlerts(ctx context.Context, d *lambda.Deps) error {
 		runs, err := d.Store.ListRuns(ctx, id, from, to)
 		if err != nil {
 			d.Logger.Error("run key lookup failed in SLA scheduling", "pipelineId", id, "error", err)
+			errs = append(errs, err)
 			continue
 		}
 		if len(runs) == 0 {
@@ -61,17 +65,13 @@ func scheduleSLAAlerts(ctx context.Context, d *lambda.Deps) error {
 
 		for _, run := range runs {
 			key := run.RunKey
-			if !lambda.IsValidExecutionDate(key) {
-				d.Logger.Warn("skipping malformed RUN# key", "pipelineId", id, "runKey", key)
-				continue
-			}
 			if !lambda.SLADeadlineFitsDate(cfg.SLA.Deadline, key) || lambda.IsExcludedDate(cfg, key) {
 				continue
 			}
 			scheduleSLAForDate(ctx, d, id, cfg, key, now)
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // scheduleSLAForDate ensures the warning and breach schedules for one run

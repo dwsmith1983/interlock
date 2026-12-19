@@ -244,9 +244,9 @@ The watchdog schedules SLA alerts only for run dates the pipeline says it expect
 |---|---|---|
 | `PIPELINE#<id>` | `RUN#<runKey>` | `ttl` (optional): epoch seconds after which DynamoDB deletes the row |
 
-Leave `startBy`, `cutoffAt`, `slaWarningAt`, `slaBreachAt` and `scheduledFrom` out of a row you write: those attributes are reserved for the run times Interlock stores. A time attribute that is not RFC3339 is an error: the watchdog logs it and runs no cutoff, start-by or SLA check for that pipeline until the row is fixed or deleted.
+Leave `startBy`, `cutoffAt`, `slaWarningAt`, `slaBreachAt` and `scheduledFrom` out of a row you write: those attributes are reserved for the run times Interlock stores. A time attribute that is not RFC3339 is an error: the watchdog logs it, reports `WATCHDOG_DEGRADED` and runs no cutoff, start-by or SLA check for that pipeline until the row is fixed or deleted.
 
-`<runKey>` is the execution date: `YYYY-MM-DD` for a daily `HH:MM` deadline, `YYYY-MM-DDThh` (one row per hour) for an hourly `:MM` deadline. A key of the other form gets no SLA schedules and no verdict when its run ends (see [Deadline Evaluation](#deadline-evaluation)), though the watchdog still closes it at its cutoff (see [Cutoff](#cutoff)); a malformed key is skipped with a warning, and a key on an excluded date is skipped. Generate a calendar of rows ahead of time, or add each day's row before its deadline:
+`<runKey>` is the execution date: `YYYY-MM-DD` for a daily `HH:MM` deadline, `YYYY-MM-DDThh` (one row per hour) for an hourly `:MM` deadline. A key of the other form gets no SLA schedules and no verdict when its run ends (see [Deadline Evaluation](#deadline-evaluation)), though the watchdog still closes it at its cutoff (see [Cutoff](#cutoff)), and a key on an excluded date is skipped. A row inside the dates the watchdog reads (8 days before to 2 days after today, UTC) whose key is not a run date stops the start-by, cutoff and SLA checks for its pipeline (one that is not a dry run), and the watchdog reports `WATCHDOG_DEGRADED` on each pass while the other pipelines are still checked. A row outside those dates is not read. Generate a calendar of rows ahead of time, or add each day's row before its deadline:
 
 ```sh
 aws dynamodb put-item --table-name production-interlock-control --item '{

@@ -89,7 +89,7 @@ A dry-run pipeline never takes a trigger lock, so a `RUNNING` row for one is lef
 
 ## Missed Schedule Detection
 
-For a cron pipeline the cron time is a start-by checkpoint, not a trigger. The watchdog checks each expected run date (a `RUN#` row written by the user) and alerts when the job has not started by then.
+For a cron pipeline the cron time is a start-by checkpoint, not a trigger. The watchdog checks each expected run date (a `RUN#` row written by the user) and alerts when the job has not started by then. A `RUN#` row inside the dates the watchdog reads (8 days before to 2 days after today, UTC) whose key is not a run date stops the start-by, cutoff and SLA checks for its pipeline (one that is not a dry run), and the watchdog reports `WATCHDOG_DEGRADED` on each pass while the other pipelines are still checked. A row outside those dates is not read.
 
 ### Algorithm
 
@@ -98,10 +98,12 @@ Load all pipeline configs (via config cache)
 
 For each pipeline with schedule.cron that is not a dry run:
   List RUN# keys from 8 days before to 2 days after today (UTC)
+  (a key that is not a run date, or a failed read, is logged, skips the
+  pipeline and fails the check)
   No keys → skip the pipeline
 
   For each key:
-    Skip a malformed key (warning) or an excluded date
+    Skip an excluded date
     Start-by = the cron's first fire in the key's local day (or hour)
     No fire in that period, or now before start-by → skip
 
