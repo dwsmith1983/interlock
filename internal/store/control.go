@@ -374,6 +374,19 @@ type runRow struct {
 // hourlyRunKeyLayout is the time layout of an hourly run key.
 const hourlyRunKeyLayout = "2006-01-02T15"
 
+// runKeyTime reads a run key, YYYY-MM-DD or YYYY-MM-DDThh, as a time in UTC.
+func runKeyTime(key string) (time.Time, error) {
+	layout := "2006-01-02"
+	if len(key) == len(hourlyRunKeyLayout) {
+		layout = hourlyRunKeyLayout
+	}
+	t, err := time.Parse(layout, key)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("run key %q is not YYYY-MM-DD or YYYY-MM-DDThh", key)
+	}
+	return t, nil
+}
+
 // WriteRun writes the pipeline's RUN# row for rec, replacing any row for the
 // same run key. Each time is stored in UTC at whole seconds. The ttl is
 // retentionTTL after the latest of the stored times and the run key's own
@@ -381,13 +394,9 @@ const hourlyRunKeyLayout = "2006-01-02T15"
 // expires too. A run key that is neither YYYY-MM-DD nor YYYY-MM-DDThh is an
 // error.
 func (s *Store) WriteRun(ctx context.Context, pipelineID string, rec types.RunRecord) error {
-	layout := "2006-01-02"
-	if len(rec.RunKey) == len(hourlyRunKeyLayout) {
-		layout = hourlyRunKeyLayout
-	}
-	latest, err := time.Parse(layout, rec.RunKey)
+	latest, err := runKeyTime(rec.RunKey)
 	if err != nil {
-		return fmt.Errorf("run row %q for %q: run key is not YYYY-MM-DD or YYYY-MM-DDThh", rec.RunKey, pipelineID)
+		return fmt.Errorf("run row for %q: %w", pipelineID, err)
 	}
 	format := func(t *time.Time) string {
 		if t == nil || t.IsZero() {
@@ -431,10 +440,10 @@ func (s *Store) DeleteRun(ctx context.Context, pipelineID, runKey string) error 
 }
 
 // ListRuns returns the pipeline's expected runs (RUN# rows) from fromDate
-// through toDate, hourly keys on toDate included, in SK order. The keys are
-// returned as written, unvalidated. A row written without times (by hand)
-// has zero times. A time that is not RFC3339 is an error naming the
-// pipeline, key and attribute. Times are returned in UTC.
+// through toDate, hourly keys on toDate included, in SK order. A row written
+// without times (by hand) has zero times. A key that is not YYYY-MM-DD or
+// YYYY-MM-DDThh, or a time that is not RFC3339, is an error naming the
+// pipeline and key (and the attribute). Times are returned in UTC.
 func (s *Store) ListRuns(ctx context.Context, pipelineID, fromDate, toDate string) ([]types.RunRecord, error) {
 	var runs []types.RunRecord
 	err := QueryAll(ctx, s.Client, func(startKey map[string]ddbtypes.AttributeValue) *dynamodb.QueryInput {
@@ -472,10 +481,14 @@ func (s *Store) ListRuns(ctx context.Context, pipelineID, fromDate, toDate strin
 	return runs, nil
 }
 
-// record reads the row's times. One that is not RFC3339 is an error.
+// record reads the row's key and times. A key that is not YYYY-MM-DD or
+// YYYY-MM-DDThh, or a time that is not RFC3339, is an error.
 func (r runRow) record(pipelineID string) (types.RunRecord, error) {
 	key := strings.TrimPrefix(r.SK, types.RunSK(""))
-	var err error
+	_, err := runKeyTime(key)
+	if err != nil {
+		return types.RunRecord{}, fmt.Errorf("run row for %q: %w", pipelineID, err)
+	}
 	parse := func(attr, v string) *time.Time {
 		if v == "" || err != nil {
 			return nil

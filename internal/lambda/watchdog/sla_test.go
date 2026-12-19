@@ -432,8 +432,6 @@ func TestScheduleSLAAlerts_RunRows(t *testing.T) {
 		tweak     func(*types.PipelineConfig)
 		want      []string
 		wantExprs []string
-		wantLog   string
-		wantLevel string // level of the wantLog line; "" means WARN
 		wantNoLog string // text no ERROR line may contain
 	}{
 		{name: "RowForDate", keys: []string{slaTestDate}, want: names(slaTestDate),
@@ -441,8 +439,6 @@ func TestScheduleSLAAlerts_RunRows(t *testing.T) {
 		{name: "NoRows"},
 		{name: "OnlyTheDateInsideTheLead", keys: []string{slaTestDate, "2026-03-11", "2026-03-12"}, want: names(slaTestDate)},
 		{name: "BreachPassed", keys: []string{"2026-03-09"}},
-		{name: "MalformedKeys", keys: []string{"2026-3-10", "2026-03-10x", slaTestDate}, want: names(slaTestDate),
-			wantLog: "runKey=2026-03-10x"},
 		{name: "HourlyDeadline", keys: []string{slaTestDate, "2026-03-10T07", "2026-03-10T08", "2026-03-10T13"}, want: names("2026-03-10T07", "2026-03-10T08"),
 			wantExprs: []string{"at(2026-03-10T08:15:00)", "at(2026-03-10T08:30:00)", "at(2026-03-10T09:15:00)", "at(2026-03-10T09:30:00)"},
 			tweak:     func(c *types.PipelineConfig) { c.SLA.Deadline, c.SLA.ExpectedDuration = ":30", "15m" }},
@@ -495,11 +491,6 @@ func TestScheduleSLAAlerts_RunRows(t *testing.T) {
 			}
 			if tt.wantExprs != nil && !slices.Equal(rec.exprs, tt.wantExprs) {
 				t.Fatalf("schedule expressions = %v, want %v", rec.exprs, tt.wantExprs)
-			}
-			if tt.wantLog != "" && !slices.ContainsFunc(strings.Split(logs.String(), "\n"), func(line string) bool {
-				return strings.Contains(line, "level="+cmp.Or(tt.wantLevel, "WARN")) && strings.Contains(line, tt.wantLog)
-			}) {
-				t.Fatalf("logs = %q, want a %s line with %q", logs.String(), cmp.Or(tt.wantLevel, "WARN"), tt.wantLog)
 			}
 			if tt.wantNoLog != "" && slices.ContainsFunc(strings.Split(logs.String(), "\n"), func(line string) bool {
 				return strings.Contains(line, "level=ERROR") && strings.Contains(line, tt.wantNoLog)

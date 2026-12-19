@@ -2,6 +2,7 @@ package watchdog
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 // detectMissedSchedules is the start-by check for cron pipelines: for each RUN#
 // key whose start-by time (the cron time) passed before its job started, it
 // publishes SCHEDULE_MISSED once (a SENSOR# marker per key keeps later passes quiet).
+// A pipeline whose RUN# rows cannot be read is skipped and its error returned.
 func detectMissedSchedules(ctx context.Context, d *lambda.Deps) error {
 	configs, err := d.ConfigCache.GetAll(ctx)
 	if err != nil {
@@ -22,6 +24,7 @@ func detectMissedSchedules(ctx context.Context, d *lambda.Deps) error {
 	from := now.UTC().AddDate(0, 0, -runKeysDaysBack).Format("2006-01-02")
 	to := now.UTC().AddDate(0, 0, runKeysDaysAhead).Format("2006-01-02")
 
+	var errs []error
 	for id, cfg := range configs {
 		if cfg.Schedule.Cron == "" || cfg.DryRun {
 			continue
@@ -30,6 +33,7 @@ func detectMissedSchedules(ctx context.Context, d *lambda.Deps) error {
 		runs, err := d.Store.ListRuns(ctx, id, from, to)
 		if err != nil {
 			d.Logger.Error("run key lookup failed in start-by check", "pipelineId", id, "error", err)
+			errs = append(errs, err)
 			continue
 		}
 		if len(runs) == 0 {
@@ -42,10 +46,6 @@ func detectMissedSchedules(ctx context.Context, d *lambda.Deps) error {
 		var triggers map[string]*types.ControlRecord // read at the first key past its start-by
 		for _, run := range runs {
 			key := run.RunKey
-			if !lambda.IsValidExecutionDate(key) {
-				d.Logger.Warn("skipping malformed RUN# key", "pipelineId", id, "runKey", key)
-				continue
-			}
 			if lambda.IsExcludedDate(cfg, key) {
 				continue
 			}
@@ -66,7 +66,7 @@ func detectMissedSchedules(ctx context.Context, d *lambda.Deps) error {
 			checkStartBy(ctx, d, id, cfg, key, startBy, triggers[key])
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // checkStartBy publishes SCHEDULE_MISSED for one run key past its start-by

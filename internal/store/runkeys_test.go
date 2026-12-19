@@ -178,6 +178,13 @@ func TestRunRowErrors(t *testing.T) {
 	}{
 		{"invalid run key", "2026-3-10", healthy.WriteRun(ctx, "p", types.RunRecord{RunKey: "2026-3-10"})},
 		{"one-digit hour", "2026-03-10T7", healthy.WriteRun(ctx, "p", types.RunRecord{RunKey: "2026-03-10T7"})},
+		{"hour 24", "2026-03-10T24", healthy.WriteRun(ctx, "p", types.RunRecord{RunKey: "2026-03-10T24"})},
+		{"no such date", "2026-02-30", healthy.WriteRun(ctx, "p", types.RunRecord{RunKey: "2026-02-30"})},
+		{"trailing text", "2026-03-10x", healthy.WriteRun(ctx, "p", types.RunRecord{RunKey: "2026-03-10x"})},
+		{"one-digit hour, trailing text", "2026-03-10T7x", healthy.WriteRun(ctx, "p", types.RunRecord{RunKey: "2026-03-10T7x"})},
+		{"lowercase t", "2026-03-10t05", healthy.WriteRun(ctx, "p", types.RunRecord{RunKey: "2026-03-10t05"})},
+		{"no hour", "2026-03-10T", healthy.WriteRun(ctx, "p", types.RunRecord{RunKey: "2026-03-10T"})},
+		{"empty key", `""`, healthy.WriteRun(ctx, "p", types.RunRecord{})},
 		{"write fails", "2026-03-10", s.WriteRun(ctx, "p", types.RunRecord{RunKey: "2026-03-10"})},
 		{"delete fails", "2026-03-10", s.DeleteRun(ctx, "p", "2026-03-10")},
 	}
@@ -236,5 +243,23 @@ func TestListRuns_BadTime(t *testing.T) {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q does not name %s", err, want)
 		}
+	}
+}
+
+// TestListRuns_BadKey: a RUN# row whose key is not YYYY-MM-DD or
+// YYYY-MM-DDThh fails the call, with an error naming the pipeline and key.
+func TestListRuns_BadKey(t *testing.T) {
+	for _, key := range []string{"2026-3-10", "2026-02-30", "2026-03-10x", "2026-03-10T5", "2026-03-10T24", "2026-03-10T05x",
+		"2026-03-10T7x", "2026-03-10t05", "2026-03-10T", "tomorrow", ""} {
+		t.Run(key, func(t *testing.T) {
+			fake, mem := storetest.NewMem()
+			mem.Put("control", map[string]ddbtypes.AttributeValue{"PK": sAttr(types.PipelinePK("p")), "SK": sAttr(types.RunSK(key))})
+
+			runs, err := storetest.NewStore(fake).ListRuns(context.Background(), "p", "", "zzzz")
+
+			if err == nil || runs != nil || !strings.Contains(err.Error(), `"p"`) || !strings.Contains(err.Error(), `"`+key+`"`) {
+				t.Fatalf("ListRuns = %v, %v; want no runs and an error naming p and %q", runs, err, key)
+			}
+		})
 	}
 }
