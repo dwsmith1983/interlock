@@ -260,7 +260,7 @@ The watchdog reads from the control and joblog tables and writes only to the con
 | DynamoDB read (GetItem, Query, etc.; no Scan) | Control and joblog tables + indexes |
 | DynamoDB write (PutItem, UpdateItem, DeleteItem) | Control table only |
 | Step Functions StartExecution | Pipeline state machine |
-| EventBridge Scheduler CreateSchedule | SLA schedule group |
+| EventBridge Scheduler CreateSchedule, DeleteSchedule | SLA schedule group |
 | IAM PassRole | Scheduler SLA role (`{env}-interlock-scheduler-sla`) |
 | EventBridge PutEvents | Custom event bus |
 

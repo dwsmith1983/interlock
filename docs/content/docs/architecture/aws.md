@@ -344,7 +344,7 @@ Each Lambda function has its own IAM role with least-privilege policies:
 | stream-router | Read/write control, joblog, rerun + stream access | PutEvents | `states:StartExecution`, SQS SendMessage (DLQs) |
 | orchestrator | Read/write control, joblog, rerun | PutEvents | `states:StartExecution` (failure retries), conditional trigger permissions (Glue, EMR, etc.) |
 | sla-monitor | Read control, joblog; `PutItem` (`PROBLEM#` rows) and `UpdateItem` (`slaVerdict` on `TRIGGER#` rows) in control only | PutEvents | `scheduler:CreateSchedule`, `scheduler:DeleteSchedule`, `scheduler:GetSchedule`, `iam:PassRole` on the Scheduler role, SQS SendMessage (SLA schedule DLQ) |
-| watchdog | Read control, joblog (no Scan); write and delete in control only | PutEvents | `states:StartExecution` (reconciliation), `scheduler:CreateSchedule` (SLA schedules), `iam:PassRole` on the Scheduler role |
+| watchdog | Read control, joblog (no Scan); write and delete in control only | PutEvents | `states:StartExecution` (reconciliation), `scheduler:CreateSchedule`, `scheduler:DeleteSchedule` (SLA schedules), `iam:PassRole` on the Scheduler role |
 | event-sink | Write events table | -- | SQS SendMessage (its DLQ) |
 | alert-dispatcher | Read/write events table (thread storage) | -- | SQS ReceiveMessage/DeleteMessage/GetQueueAttributes/ChangeMessageVisibility, conditional `secretsmanager:GetSecretValue` |
 
