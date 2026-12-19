@@ -170,3 +170,33 @@ run "sla_schedule_queue_has_a_depth_alarm" {
     error_message = "The SLA schedule queue's alarm must be named like the other queue alarms."
   }
 }
+
+# The watchdog creates SLA schedules and deletes those of a run it rewrites or
+# deletes, in the SLA schedule group only.
+run "watchdog_creates_and_deletes_sla_schedules" {
+  command = plan
+
+  override_resource {
+    target          = aws_iam_role.scheduler_sla
+    override_during = plan
+    values = {
+      arn = "arn:aws:iam::123456789012:role/scheduler-sla-role"
+    }
+  }
+
+  assert {
+    condition = jsondecode(aws_iam_role_policy.watchdog_scheduler.policy).Statement == [
+      {
+        Effect   = "Allow"
+        Action   = ["scheduler:CreateSchedule", "scheduler:DeleteSchedule"]
+        Resource = ["arn:aws:scheduler:*:*:schedule/test-interlock-sla/*"]
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["iam:PassRole"]
+        Resource = ["arn:aws:iam::123456789012:role/scheduler-sla-role"]
+      },
+    ]
+    error_message = "The watchdog must be able to create and delete SLA schedules in the SLA group, and pass only the Scheduler role."
+  }
+}

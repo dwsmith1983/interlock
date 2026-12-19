@@ -85,7 +85,8 @@ resource "aws_iam_role_policy" "sla_monitor_scheduler" {
   policy = data.aws_iam_policy_document.scheduler_manage.json
 }
 
-# IAM policy for watchdog Lambda to create Scheduler schedules
+# IAM policy for watchdog Lambda to create SLA schedules, and to delete those
+# of a run whose RUN# row it rewrites or deletes
 resource "aws_iam_role_policy" "watchdog_scheduler" {
   name = "scheduler-create"
   role = aws_iam_role.lambda["watchdog"].id
@@ -94,7 +95,7 @@ resource "aws_iam_role_policy" "watchdog_scheduler" {
     Statement = [
       {
         Effect   = "Allow"
-        Action   = ["scheduler:CreateSchedule"]
+        Action   = ["scheduler:CreateSchedule", "scheduler:DeleteSchedule"]
         Resource = ["arn:aws:scheduler:*:*:schedule/${aws_scheduler_schedule_group.sla.name}/*"]
       },
       {
