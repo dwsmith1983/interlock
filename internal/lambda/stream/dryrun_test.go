@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,9 +20,45 @@ import (
 	"github.com/dwsmith1983/interlock/pkg/types"
 )
 
-// TestStreamDryRunRerunRequest: a dry-run pipeline's rerun request runs the
-// live checks in order (calendar, budget, run in progress, circuit breaker)
-// and publishes the verdict, but never starts a run or writes a rerun or job
+// dryRunConfig is dry-run pipeline p with a cron, a trigger sensor and an http job.
+func dryRunConfig() types.PipelineConfig {
+	return types.PipelineConfig{
+		Pipeline: types.PipelineIdentity{ID: "p"},
+		DryRun:   true,
+		Schedule: types.ScheduleConfig{Cron: "0 6 * * *", Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}},
+		Job:      types.JobConfig{Type: types.TriggerHTTP, Config: httpJobConfig},
+	}
+}
+
+// TestStreamDryRun_TriggerReadFails: whether the date started is then unknown,
+// so the record fails and the stream retries it.
+func TestStreamDryRun_TriggerReadFails(t *testing.T) {
+	for name, record := range map[string]events.DynamoDBEventRecord{
+		"failed job":    jobRecord("INSERT", testDate, types.JobEventFail, ""),
+		"rerun request": rerunRequestRecord("manual", ""),
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, mem, _, eb := jobWorld(t, dryRunConfig())
+			seedDryRunMarker(mem, testDate, "2026-03-07T07:00:00Z")
+			fake := d.Store.Client.(*storetest.FakeDynamo)
+			get := fake.GetItemFn
+			fake.GetItemFn = func(ctx context.Context, in *dynamodb.GetItemInput) (*dynamodb.GetItemOutput, error) {
+				if strings.HasPrefix(in.Key["SK"].(*ddbtypes.AttributeValueMemberS).Value, "TRIGGER#stream#") {
+					return nil, errors.New("throttled")
+				}
+				return get(ctx, in)
+			}
+
+			if err := handleRecord(context.Background(), d, record); err == nil || len(eb.events) != 0 {
+				t.Errorf("handleRecord = %v, events %+v, want an error and no events", err, eb.events)
+			}
+		})
+	}
+}
+
+// TestStreamDryRunRerunRequest: a dry-run pipeline's rerun request for a date
+// that has not started runs the live checks in order (calendar, budget, circuit
+// breaker) and publishes the verdict, but never starts a run or writes a rerun or job
 // row. Unless a row gives a reason the request has an empty one, so it counts
 // as manual; a late-data or data-drift request skips the circuit breaker,
 // and its budget (job.maxDriftReruns) is 2 when unset.
@@ -61,12 +98,7 @@ func TestStreamDryRunRerunRequest(t *testing.T) {
 		{name: "limit", job: types.JobEventFail, wantType: rejected,
 			tweak:      func(c *types.PipelineConfig) { zero := 0; c.Job.MaxManualReruns = &zero },
 			wantDetail: map[string]interface{}{"reason": "limit exceeded", "rerunCount": 0.0, "budget": 0.0}},
-		{name: "run in progress", job: types.JobEventFail, trigger: types.TriggerStatusRunning, wantType: rejected,
-			wantDetail: map[string]interface{}{"reason": "run in progress"}},
-		{name: "run in progress, budget spent", job: types.JobEventFail, trigger: types.TriggerStatusRunning, wantType: rejected,
-			tweak:      func(c *types.PipelineConfig) { zero := 0; c.Job.MaxManualReruns = &zero },
-			wantDetail: map[string]interface{}{"reason": "limit exceeded", "rerunCount": 0.0, "budget": 0.0}},
-		{name: "finished run (guard)", job: types.JobEventFail, trigger: types.TriggerStatusFailedFinal, wantType: wouldRerun,
+		{name: "date closed at its cutoff", job: types.JobEventFail, trigger: types.TriggerStatusFailedFinal, wantType: wouldRerun,
 			wantDetail: map[string]interface{}{"reason": "manual", "circuitBreaker": "passed", "rerunCount": 0.0, "budget": 1.0}},
 		{name: "circuit breaker", job: types.JobEventSuccess, wantType: rejected,
 			wantDetail: map[string]interface{}{"reason": "circuit breaker", "circuitBreaker": "rejected"}},
@@ -83,12 +115,7 @@ func TestStreamDryRunRerunRequest(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cfg := types.PipelineConfig{
-				Pipeline: types.PipelineIdentity{ID: "p"},
-				DryRun:   true,
-				Schedule: types.ScheduleConfig{Cron: "0 6 * * *", Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}},
-				Job:      types.JobConfig{Type: types.TriggerHTTP, Config: httpJobConfig},
-			}
+			cfg := dryRunConfig()
 			if tt.tweak != nil {
 				tt.tweak(&cfg)
 			}

@@ -82,7 +82,7 @@ Declarative rules that determine pipeline readiness. See [Validation Rules](#val
 
 ### `dryRun`
 
-Enables observation-only mode. When `true`, Interlock evaluates trigger conditions and validation rules against real sensor data but never starts a Step Function execution or triggers any job. All observations are published as EventBridge events (`DRY_RUN_WOULD_TRIGGER`, `DRY_RUN_LATE_DATA`, `DRY_RUN_SLA_PROJECTION`, `DRY_RUN_DRIFT`, `DRY_RUN_COMPLETED`, `DRY_RUN_WOULD_RERUN`, `DRY_RUN_RERUN_REJECTED`, `DRY_RUN_WOULD_RETRY`, `DRY_RUN_RETRY_EXHAUSTED`).
+Enables observation-only mode. When `true`, Interlock evaluates trigger conditions and validation rules against real sensor data but never starts a Step Function execution or triggers any job for a run date that has not started. A run that started before the switch to dry run is a real run: it keeps its failure alerts, retries, reruns, SLA alerts and reminders (see [Switching a Live Pipeline to Dry Run](../../guides/dry-run/#switching-a-live-pipeline-to-dry-run)). All observations are published as EventBridge events (`DRY_RUN_WOULD_TRIGGER`, `DRY_RUN_LATE_DATA`, `DRY_RUN_SLA_PROJECTION`, `DRY_RUN_DRIFT`, `DRY_RUN_COMPLETED`, `DRY_RUN_WOULD_RERUN`, `DRY_RUN_RERUN_REJECTED`, `DRY_RUN_WOULD_RETRY`, `DRY_RUN_RETRY_EXHAUSTED`).
 
 | Field | Type | Default | Description |
 |---|---|---|---|

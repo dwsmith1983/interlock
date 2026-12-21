@@ -135,17 +135,21 @@ func stopReminders(ctx context.Context, d *lambda.Deps, p store.Problem) error {
 	return nil
 }
 
-// problemCleared reports whether p no longer needs reminders: always without
-// a config, for a dry run, a type that does not repeat, a calendar-excluded
-// date or a level whose reminder is none; otherwise by type, from the date's
-// trigger row. A missed schedule clears once the run started (runStarted), an
-// SLA breach once the run finished, a manual rerun once the row is not the
-// COMPLETED one it was raised for, and the rest once a run COMPLETED. It
-// returns the trigger row it read, if any. A failed trigger read is returned.
+// problemCleared reports whether p no longer needs reminders: always without a
+// config, for a dry run (lambda.IsDryRun), a type that does not repeat, a
+// calendar-excluded date or a level whose reminder is none; otherwise by type,
+// from the date's trigger row. A missed schedule clears once the run started
+// (runStarted), an SLA breach once the run finished, a manual rerun once the
+// row is not the COMPLETED one it was raised for, and the rest once a run
+// COMPLETED. It returns the trigger row it read, if any. A failed trigger read
+// is returned.
 func problemCleared(ctx context.Context, d *lambda.Deps, cfg *types.PipelineConfig, m *types.Mapping, p store.Problem) (bool, *types.ControlRecord, error) {
-	if cfg == nil || cfg.DryRun || !lambda.IsRepeatingType(p.Type) || lambda.IsExcludedDate(cfg, p.Date) ||
+	if cfg == nil || !lambda.IsRepeatingType(p.Type) || lambda.IsExcludedDate(cfg, p.Date) ||
 		!m.Reminds(m.Criticality(p.PipelineID)) {
 		return true, nil, nil
+	}
+	if dryRun, err := lambda.IsDryRun(ctx, d, cfg, p.PipelineID, p.Date); err != nil || dryRun {
+		return dryRun, nil, err
 	}
 	if p.Type == string(types.EventIrregularScheduleMissed) {
 		cleared, err := inclusionDateCleared(ctx, d, cfg, p)

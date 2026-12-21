@@ -43,15 +43,16 @@ func handleCompleteTrigger(ctx context.Context, d *lambda.Deps, input lambda.Orc
 	return lambda.OrchestratorOutput{Mode: "complete-trigger", Status: types.TriggerStatusCompleted}, nil
 }
 
-// handleRunFailure applies the retry budget to a failed or timed-out run.
+// handleRunFailure applies the retry budget to a failed or timed-out run. Only
+// a started run gets here, so cfg.DryRun, set while it ran, does not stop it.
 func handleRunFailure(ctx context.Context, d *lambda.Deps, input lambda.OrchestratorInput) (lambda.OrchestratorOutput, error) {
 	pipelineID, date := input.PipelineID, input.Date
 	cfg, err := lambda.GetValidatedConfig(ctx, d, pipelineID)
 	if err != nil {
 		return lambda.OrchestratorOutput{}, fmt.Errorf("load config for %q: %w", pipelineID, err)
 	}
-	if cfg == nil || cfg.DryRun {
-		d.Logger.WarnContext(ctx, "no valid config, or dry-run, not retrying", "pipeline", pipelineID)
+	if cfg == nil {
+		d.Logger.WarnContext(ctx, "no valid config, not retrying", "pipeline", pipelineID)
 		return failFinal(ctx, d, input, "", "", nil)
 	}
 	if lambda.IsExcludedDate(cfg, date) {

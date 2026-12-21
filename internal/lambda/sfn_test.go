@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/service/sfn"
 	"github.com/stretchr/testify/assert"
@@ -292,5 +293,20 @@ func TestStartSFNWithName_WrapsStartError(t *testing.T) {
 	err := lambda.StartSFNWithName(context.Background(), d, baseConfig(), "gold-orders", "stream", "2026-03-03", "gold-orders-stream-2026-03-03-1")
 	if !errors.Is(err, limit) {
 		t.Errorf("err = %v, want it to wrap %v", err, limit)
+	}
+}
+
+// TestStartSFN_DryRun: a first start of a dry run is refused. A retry or rerun
+// of a run that started is a real run, so StartSFNWithName starts it.
+func TestStartSFN_DryRun(t *testing.T) {
+	client, cfg := &capturingSFN{}, baseConfig()
+	cfg.DryRun = true
+	d := &lambda.Deps{SFNClient: client, NowFunc: time.Now, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+
+	if err := lambda.StartSFN(context.Background(), d, cfg, "p", "stream", "2026-03-01"); err != nil || client.input != "" {
+		t.Errorf("StartSFN = %v, started with %q, want no error and no start", err, client.input)
+	}
+	if err := lambda.StartSFNWithName(context.Background(), d, cfg, "p", "stream", "2026-03-01", "p-stream-2026-03-01-1709280000-r1"); err != nil || client.input == "" {
+		t.Errorf("StartSFNWithName = %v, started with %q, want a start", err, client.input)
 	}
 }

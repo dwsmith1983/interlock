@@ -82,7 +82,7 @@ Published by the **stream-router** when processing rerun requests and late data 
 
 ### Dry-Run Events
 
-Published by the **stream-router** Lambda for pipelines with `dryRun: true`. These events record what Interlock *would* do without executing any jobs or starting Step Functions.
+Published by the **stream-router** Lambda for pipelines with `dryRun: true`. These events record what Interlock *would* do without executing any jobs or starting Step Functions. The rerun and retry events are for a date that has not started. A run that [started before the switch to dry run](../../guides/dry-run/#switching-a-live-pipeline-to-dry-run) publishes the live ones.
 
 | Detail Type | Meaning | When |
 |---|---|---|
@@ -91,8 +91,8 @@ Published by the **stream-router** Lambda for pipelines with `dryRun: true`. The
 | `DRY_RUN_SLA_PROJECTION` | Estimated completion vs. deadline | Published after `DRY_RUN_WOULD_TRIGGER` whenever `sla.expectedDuration` is set; projects whether `sla.deadline` and `sla.maxDuration` would be met |
 | `DRY_RUN_DRIFT` | Post-run sensor data changed | Sensor value changed from its baseline; it would have triggered a drift re-run |
 | `DRY_RUN_COMPLETED` | The dry-run trigger was recorded | Always the last event of a would-trigger, published right after `DRY_RUN_WOULD_TRIGGER` and any projection; carries the SLA verdict (`met`, `breach`, or `n/a`) |
-| `DRY_RUN_WOULD_RERUN` | A rerun request would run | A `RERUN_REQUEST` for a dry-run pipeline passed the exclusion check, its rerun budget, the run-in-progress check (the date is not `RUNNING`) and the circuit breaker; detail carries `reason` and `circuitBreaker` (`passed`, `skipped (no job history)`, or `skipped (automatic request)` for a `late-data` or `data-drift` request) |
-| `DRY_RUN_RERUN_REJECTED` | A rerun request would be refused | The date is excluded, the budget is spent, the date's run is still `RUNNING`, or the circuit breaker found no new sensor data for a manual request; detail carries `reason`, the kind of rejection (`excluded by calendar`, `limit exceeded`, `run in progress` or `circuit breaker`), not the request's reason as in `RERUN_REJECTED` |
+| `DRY_RUN_WOULD_RERUN` | A rerun request would run | A `RERUN_REQUEST` for a dry-run pipeline passed the exclusion check, its rerun budget and the circuit breaker; detail carries `reason` and `circuitBreaker` (`passed`, `skipped (no job history)`, or `skipped (automatic request)` for a `late-data` or `data-drift` request) |
+| `DRY_RUN_RERUN_REJECTED` | A rerun request would be refused | The date is excluded, the budget is spent, or the circuit breaker found no new sensor data for a manual request; detail carries `reason`, the kind of rejection (`excluded by calendar`, `limit exceeded` or `circuit breaker`), not the request's reason as in `RERUN_REJECTED` |
 | `DRY_RUN_WOULD_RETRY` | A job failure would be retried | A `fail` or `timeout` row for a dry-run pipeline with retry budget left (`retries: 0`) |
 | `DRY_RUN_RETRY_EXHAUSTED` | A job failure would end the date | As `DRY_RUN_WOULD_RETRY`, when the budget is zero, the date is excluded (`reason: excluded by calendar`) or the row's category is `CANCELLED` (`reason: cancelled`) |
 

@@ -255,6 +255,12 @@ code path first and assert the exact values it produces.
   pipeline each get `SLA_BREACH`, published and alerted. Not run: a run whose
   trigger row is under the other schedule ID, an hourly date, and a failed
   config, trigger or `RUN#` read (each alerts). Unit tests cover these.
+- Part of the switch to dry run while a run goes on.
+  `TestScenarioStartedRunStaysReal` switches a pipeline whose job is running,
+  then fails the job: `JOB_FAILED` alerts, and the retry launches and
+  completes. Not run: a rerun request, a relative SLA alert, new SLA schedules
+  and a reminder for such a date, a date closed at its cutoff, a trigger row
+  under the other schedule ID and failed reads. Unit tests cover these.
 - Part of the dry-run SLA projection. `TestScenarioDryRunRelativeSLA`
   projects a relative SLA (`maxDuration` 2h) for a dry run whose rules pass
   on the first trigger write (`met`, the recorded first sensor arrival equal

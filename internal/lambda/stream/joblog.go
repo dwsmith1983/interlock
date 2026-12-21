@@ -81,8 +81,8 @@ func parseJobSK(sk string) (schedule, date string, err error) {
 // JOB_CANCELLED or JOB_OUTCOME_UNKNOWN when its category is CANCELLED or
 // OUTCOME_UNKNOWN. It starts nothing and writes nothing: the run's
 // CompleteTrigger owns the retry, and a row that arrives after its execution
-// ended is only reported. Dry-run pipelines have no execution, so the stream
-// reports what CompleteTrigger would decide.
+// ended is only reported. A dry run (lambda.IsDryRun) has no execution, so the
+// stream reports what CompleteTrigger would decide.
 func handleJobFailure(ctx context.Context, d *lambda.Deps, cfg *types.PipelineConfig, pipelineID, schedule, date, jobEvent string, image map[string]events.DynamoDBAttributeValue) error {
 	str := func(attr string) string {
 		if v, ok := image[attr]; ok && v.DataType() == events.DataTypeString {
@@ -90,7 +90,11 @@ func handleJobFailure(ctx context.Context, d *lambda.Deps, cfg *types.PipelineCo
 		}
 		return ""
 	}
-	if cfg.DryRun {
+	dryRun, err := lambda.IsDryRun(ctx, d, cfg, pipelineID, date)
+	if err != nil {
+		return err
+	}
+	if dryRun {
 		// The dry-run marker plays the trigger row's part: no marker, no run.
 		marker, err := d.Store.GetDryRunMarker(ctx, pipelineID, schedule, date)
 		if err != nil {

@@ -6,6 +6,28 @@ import (
 	"github.com/dwsmith1983/interlock/pkg/types"
 )
 
+// IsDryRun reports whether cfg's dryRun applies to pipelineID's run for date:
+// it is set and the date has not started. A run that started is a real run,
+// and stays one after its pipeline is switched to dry run. A date has started
+// when a TRIGGER# row under either schedule id is RUNNING or COMPLETED, or has
+// a startedAt. A FAILED_FINAL row without one closed a date whose job never
+// launched. It reads nothing for a live pipeline.
+func IsDryRun(ctx context.Context, d *Deps, cfg *types.PipelineConfig, pipelineID, date string) (bool, error) {
+	if !cfg.DryRun {
+		return false, nil
+	}
+	for _, scheduleID := range ScheduleIDs {
+		tr, err := d.Store.GetTrigger(ctx, pipelineID, scheduleID, date)
+		if err != nil {
+			return false, err
+		}
+		if tr != nil && (tr.Status != types.TriggerStatusFailedFinal || tr.StartedAt != "") {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
 // IsJobTerminal reports whether the date's newest outcome row is terminal: a
 // success, fail, timeout, infra-trigger-exhausted or validation-exhausted. A
 // failed lookup logs a warning and reports false.

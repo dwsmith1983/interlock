@@ -79,7 +79,11 @@ func TestRelativeSLA(t *testing.T) {
 			now: time.Date(2026, 3, 11, 3, 0, 0, 0, time.UTC), wantEvents: []string{string(types.EventRelativeSLABreach)}, wantMarkers: []string{breachKey}},
 		{name: "arrival the day before, not yet warned", expected: "30m", arrivedAt: "2026-03-10T23:00:00Z",
 			now: time.Date(2026, 3, 11, 0, 29, 59, 0, time.UTC)},
-		{name: "dry run", expected: "30m", dryRun: true, now: at(12, 10, 0)},
+		{name: "dry run, not started, live arrival", expected: "30m", dryRun: true, now: at(12, 10, 0)},
+		{name: "dry run, started, at the warning", expected: "30m", dryRun: true, trigger: types.TriggerStatusRunning, now: at(11, 30, 0),
+			wantEvents: []string{string(types.EventRelativeSLAWarning)}, wantMarkers: []string{warnKey}},
+		{name: "dry run, started, past the breach", expected: "30m", dryRun: true, trigger: types.TriggerStatusRunning, now: at(12, 10, 0),
+			wantEvents: []string{string(types.EventRelativeSLABreach)}, wantMarkers: []string{breachKey}},
 		{name: "excluded date, past the warning", expected: "30m", excluded: true, now: at(11, 30, 0)},
 		{name: "excluded date, past the breach", expected: "30m", excluded: true, now: at(12, 10, 0)},
 		{name: "dry-run arrival only, after the switch to live", expected: "30m", noArrival: true, dryRunRow: true, now: at(12, 10, 0)},
@@ -89,7 +93,7 @@ func TestRelativeSLA(t *testing.T) {
 			d, mem, rec := slaDeps(t, tt.trigger, tt.jobRow, func(c *types.PipelineConfig) {
 				c.SLA = &types.SLAConfig{MaxDuration: "2h", ExpectedDuration: tt.expected}
 				if tt.dryRun {
-					c.DryRun, c.Job.Type, c.Job.Config = true, types.TriggerHTTP, httpJobConfig
+					dryRunHTTP(c)
 				}
 				if tt.excluded {
 					c.Schedule.Exclude = &types.ExclusionConfig{Dates: []string{slaTestDate}}

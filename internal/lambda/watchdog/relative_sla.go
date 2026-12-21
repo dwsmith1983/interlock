@@ -24,7 +24,7 @@ const relativeSLALookback = 24 * time.Hour
 // RELATIVE_SLA_WARNING between the warning and breach times and
 // RELATIVE_SLA_BREACH from the breach time until relativeSLALookback after it,
 // while the date has no SLA verdict and its run has not finished. A
-// calendar-excluded run date is skipped.
+// calendar-excluded run date is skipped, and so is a dry run (skipDryRun).
 func detectRelativeSLABreaches(ctx context.Context, d *lambda.Deps) error {
 	configs, err := d.ConfigCache.GetAll(ctx)
 	if err != nil {
@@ -38,10 +38,6 @@ func detectRelativeSLABreaches(ctx context.Context, d *lambda.Deps) error {
 
 	for id, cfg := range configs {
 		if cfg.SLA == nil || cfg.SLA.MaxDuration == "" {
-			continue
-		}
-
-		if cfg.DryRun {
 			continue
 		}
 
@@ -79,6 +75,9 @@ func checkRelativeSLAForDate(ctx context.Context, d *lambda.Deps, id string, cfg
 		return
 	}
 	if now.Before(warningAt) || now.Sub(breachAt) > relativeSLALookback {
+		return
+	}
+	if skipDryRun(ctx, d, cfg, id, checkDate) {
 		return
 	}
 	if now.Before(breachAt) {

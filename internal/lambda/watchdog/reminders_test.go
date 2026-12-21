@@ -45,7 +45,7 @@ func clearCases() []clearCase {
 	const (
 		running, completed, failed = types.TriggerStatusRunning, types.TriggerStatusCompleted, types.TriggerStatusFailedFinal
 		done, irregular, dates     = "2026-11-30T07:00:00Z", "IRREGULAR_SCHEDULE_MISSED", "orders-dates"
-		rerun                      = "MANUAL_RERUN_REQUIRED"
+		rerun, dry                 = "MANUAL_RERUN_REQUIRED", "orders-dry"
 	)
 	return []clearCase{
 		{name: "missed, job started", date: "2026-11-01", eventType: "SCHEDULE_MISSED", status: running, startedAt: done, wantDeleted: true},
@@ -80,7 +80,12 @@ func clearCases() []clearCase {
 		{name: "manual rerun, same completion", date: "2026-11-17", eventType: rerun, status: completed, completedAt: done, raisedFor: done},
 		{name: "config gone", pipeline: "gone", date: "2026-11-18", eventType: "SCHEDULE_MISSED", wantDeleted: true},
 		{name: "config rejected", pipeline: "orders-broken", date: "2026-11-18", eventType: "SCHEDULE_MISSED"},
-		{name: "dry run", pipeline: "orders-dry", date: "2026-11-18", eventType: "SCHEDULE_MISSED", wantDeleted: true},
+		{name: "dry run, not started", pipeline: dry, date: "2026-11-18", eventType: "SLA_BREACH", wantDeleted: true},
+		{name: "dry run, irregular date not started", pipeline: "orders-dry-dates", date: "2026-11-24", eventType: irregular, wantDeleted: true},
+		{name: "dry run, closed at its cutoff", pipeline: dry, date: "2026-11-10", eventType: "SENSOR_DEADLINE_EXPIRED", status: failed, wantDeleted: true},
+		{name: "dry run, started and failed", pipeline: dry, date: "2026-11-07", eventType: "RETRY_EXHAUSTED", status: failed, startedAt: done},
+		{name: "dry run, started and completed", pipeline: dry, date: "2026-11-06", eventType: "RETRY_EXHAUSTED", status: completed, startedAt: done, wantDeleted: true},
+		{name: "dry run, failed trigger read", pipeline: dry, date: readFailsDate, eventType: "SLA_BREACH"},
 		{name: "level reminder none", pipeline: "orders-weekly", date: "2026-11-19", eventType: "SCHEDULE_MISSED", wantDeleted: true},
 		{name: "date in a calendar", date: "2026-11-25", eventType: "SCHEDULE_MISSED", wantDeleted: true},
 		{name: "not a repeating type", date: "2026-11-20", eventType: "JOB_FAILED", wantDeleted: true},
@@ -283,7 +288,8 @@ func must(t *testing.T, err error) {
 
 // reminderDeps wires an in-memory store with orders-daily (critical, shutdown
 // calendar 2026-11-25 to 26), orders-weekly (non-critical, reminder none),
-// orders-dates (four inclusion dates), orders-dry and orders-broken (rejected).
+// orders-dates (four inclusion dates), orders-dry, orders-dry-dates (one
+// inclusion date) and orders-broken (rejected).
 func reminderDeps(t *testing.T) (*lambda.Deps, *slaRecorder, *storetest.Mem) {
 	t.Helper()
 	fake, mem := storetest.NewMem()
@@ -297,8 +303,10 @@ func reminderDeps(t *testing.T) (*lambda.Deps, *slaRecorder, *storetest.Mem) {
 	putConfig(t, mem, "orders-dates", func(c *types.PipelineConfig) {
 		c.Schedule.Include = &types.InclusionConfig{Dates: []string{"2026-11-05", "2026-11-22", "2026-11-23", "2026-11-24"}}
 	})
-	putConfig(t, mem, "orders-dry", func(c *types.PipelineConfig) {
-		c.DryRun, c.Job = true, types.JobConfig{Type: types.TriggerHTTP, Config: map[string]interface{}{"url": "http://jobs.test/run"}}
+	putConfig(t, mem, "orders-dry", dryRunHTTP)
+	putConfig(t, mem, "orders-dry-dates", func(c *types.PipelineConfig) {
+		dryRunHTTP(c)
+		c.Schedule.Include = &types.InclusionConfig{Dates: []string{"2026-11-24"}}
 	})
 	mem.Put("control", storetest.ConfigRow(types.PipelinePK("orders-broken"), `{"pipeline":{"id":"orders-broken"}}`))
 	s := storetest.NewStore(fake)
