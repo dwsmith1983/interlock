@@ -456,7 +456,6 @@ func TestScheduleSLAAlerts_RunRows(t *testing.T) {
 		// A relative-only SLA has no absolute deadline to schedule.
 		{name: "RelativeOnly", keys: []string{slaTestDate}, wantNoLog: "SLA calculate failed",
 			tweak: func(c *types.PipelineConfig) { c.SLA = &types.SLAConfig{MaxDuration: "2h"} }},
-		{name: "DryRun", keys: []string{slaTestDate}, tweak: dryRunHTTP},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -611,5 +610,92 @@ func TestScheduleSLAAlerts_DateWithVerdict(t *testing.T) {
 				t.Fatalf("schedules created = %v, want %v", rec.schedules, want)
 			}
 		})
+	}
+}
+
+// TestScheduleSLAAlerts_DryRun: a run that started before the switch to dry run
+// gets its schedules, and any other date of a dry run gets none. A date that
+// is not due costs no read, and a failed trigger read skips the date with a
+// warning.
+func TestScheduleSLAAlerts_DryRun(t *testing.T) {
+	both := []string{"warning", "breach"}
+	for _, tt := range []struct {
+		name, schedule, deadline string // of the RUNNING trigger row, if any, and the SLA
+		failRead                 bool
+		want                     []string
+		wantReads                int
+	}{
+		{name: "started", schedule: "cron", deadline: "10:00", want: both, wantReads: 2},
+		{name: "started under the other schedule", schedule: "stream", deadline: "10:00", want: both, wantReads: 4},
+		{name: "not started", deadline: "10:00", wantReads: 2},
+		{name: "not due", schedule: "cron", deadline: "16:00"},
+		{name: "breach passed", schedule: "cron", deadline: "08:30"},
+		{name: "trigger read fails", deadline: "10:00", failRead: true, wantReads: 2},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			d, mem, rec := slaDeps(t, "", "", dryRunHTTP, func(c *types.PipelineConfig) { c.SLA.Deadline = tt.deadline })
+			if tt.schedule != "" {
+				mem.Put("control", sItem("PK", types.PipelinePK("p"), "SK", types.TriggerSK(tt.schedule, slaTestDate), "status", types.TriggerStatusRunning))
+			}
+			if tt.failRead {
+				failTriggerRead(d, "stream")
+			}
+			reads := countRunReads(d)
+			var logs bytes.Buffer
+			d.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+
+			if err := scheduleSLAAlerts(context.Background(), d); err != nil {
+				t.Fatalf("scheduleSLAAlerts: %v", err)
+			}
+
+			var want []string
+			for _, suffix := range tt.want {
+				want = append(want, lambda.SLAScheduleName("p", "cron", slaTestDate, suffix))
+			}
+			if !slices.Equal(rec.schedules, want) || *reads != tt.wantReads {
+				t.Errorf("schedules %v with %d reads, want %v with %d", rec.schedules, *reads, want, tt.wantReads)
+			}
+			if warned := strings.Contains(logs.String(), "level=WARN"); warned != tt.failRead {
+				t.Errorf("logs = %q, want a warning: %v", logs.String(), tt.failRead)
+			}
+		})
+	}
+}
+
+// TestRelativeSLA_DryRunReads: a dry run's date that is not due costs no read,
+// and a failed trigger read sends nothing, since the date may not have started.
+// maxDuration is 1h, the warning 30 minutes before the breach, and now 09:00.
+func TestRelativeSLA_DryRunReads(t *testing.T) {
+	for _, tt := range []struct {
+		name, arrivedAt string
+		wantReads       int
+	}{
+		{name: "before the warning", arrivedAt: "2026-03-10T08:45:00Z"},
+		{name: "breached, trigger read fails", arrivedAt: "2026-03-10T07:30:00Z", wantReads: 2},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			d, _, rec := slaDeps(t, "", "", dryRunHTTP)
+			if err := d.Store.WriteSensor(context.Background(), "p", "first-sensor-arrival#"+slaTestDate, map[string]interface{}{"arrivedAt": tt.arrivedAt}); err != nil {
+				t.Fatal(err)
+			}
+			failTriggerRead(d, "stream")
+			reads := countRunReads(d)
+
+			if err := detectRelativeSLABreaches(context.Background(), d); err != nil || len(rec.events) != 0 || *reads != tt.wantReads {
+				t.Errorf("detectRelativeSLABreaches = %v, events %v, reads %d, want neither and %d reads", err, rec.events, *reads, tt.wantReads)
+			}
+		})
+	}
+}
+
+// failTriggerRead makes slaTestDate's trigger row read under schedule fail.
+func failTriggerRead(d *lambda.Deps, schedule string) {
+	fake := d.Store.Client.(*storetest.FakeDynamo)
+	get := fake.GetItemFn
+	fake.GetItemFn = func(ctx context.Context, in *dynamodb.GetItemInput) (*dynamodb.GetItemOutput, error) {
+		if skOf(in.Key) == types.TriggerSK(schedule, slaTestDate) {
+			return nil, errors.New("throttled")
+		}
+		return get(ctx, in)
 	}
 }

@@ -174,21 +174,22 @@ func RecordFirstSensorArrival(ctx context.Context, d *Deps, pipelineID, date str
 // StartSFN starts a Step Function execution with a unique execution name.
 // The name includes a Unix timestamp suffix to avoid ExecutionAlreadyExists
 // errors when a previous execution for the same pipeline/schedule/date failed.
+// It is for a date's first start, so it refuses a dry-run pipeline: the callers
+// return before it, and this is the last guard.
 func StartSFN(ctx context.Context, d *Deps, cfg *types.PipelineConfig, pipelineID, scheduleID, date string) error {
+	if cfg.DryRun {
+		d.Logger.Warn("StartSFN called for dry-run pipeline, suppressing execution",
+			"pipelineId", pipelineID, "schedule", scheduleID, "date", date)
+		return nil
+	}
 	name := fmt.Sprintf("%s-%s-%s-%d", pipelineID, scheduleID, date, d.Now().Unix())
 	return StartSFNWithName(ctx, d, cfg, pipelineID, scheduleID, date, name)
 }
 
 // StartSFNWithName starts a Step Function execution with a custom execution
-// name, which also decides how long a failure retry waits.
-// Defense-in-depth: refuses to start if the pipeline is in dry-run mode.
+// name, which also decides how long a failure retry waits. Retries and reruns
+// call it directly: their date started, so it runs whatever cfg.DryRun says.
 func StartSFNWithName(ctx context.Context, d *Deps, cfg *types.PipelineConfig, pipelineID, scheduleID, date, name string) error {
-	if cfg.DryRun {
-		d.Logger.Warn("StartSFNWithName called for dry-run pipeline, suppressing execution",
-			"pipelineId", pipelineID, "schedule", scheduleID, "date", date)
-		return nil
-	}
-
 	input := BuildSFNInput(cfg, pipelineID, scheduleID, date, "")
 	input.RetryDelaySeconds = ExecRetryDelaySeconds(name)
 

@@ -185,6 +185,9 @@ func TestCompleteTrigger_Failure(t *testing.T) {
 	r1, r2 := ctExec+"-r1", ctExec+"-r2"
 	exhausted, excluded := "event "+string(types.EventRetryExhausted), "event "+string(types.EventPipelineExcluded)
 	toFinal := "status " + final
+	dryRun := func(c *types.PipelineConfig) {
+		c.DryRun, c.Schedule.Trigger = true, &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}
+	}
 	tests := []struct {
 		name          string
 		maxRetries    int
@@ -295,12 +298,17 @@ func TestCompleteTrigger_Failure(t *testing.T) {
 			wantExhausted: map[string]interface{}{"retries": float64(0), "maxRetries": float64(0), "runId": ctExec},
 		},
 		{
-			name: "DryRunIsFinal", maxRetries: 2,
-			tweak: func(c *types.PipelineConfig) {
-				c.DryRun, c.Schedule.Trigger = true, &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}
-			},
-			calls:   []ctCall{failCall(ctExec, final, "")},
-			wantOps: []string{toFinal}, wantTrigger: final,
+			// The pipeline was switched to dry run while the job ran.
+			name: "DryRunRetriesUntilMaxRetries", maxRetries: 1, tweak: dryRun,
+			calls:       []ctCall{failCall(ctExec, retrying, r1), failCall(r1, final, "")},
+			wantOps:     []string{"rerun " + r1, "start " + r1, toFinal, exhausted},
+			wantTrigger: final, wantReruns: []string{r1},
+			wantExhausted: map[string]interface{}{"retries": float64(1), "maxRetries": float64(1), "runId": r1},
+		},
+		{
+			name: "DryRunRetryAlreadyStarted", maxRetries: 1, tweak: dryRun, prior: true,
+			calls:   []ctCall{failCall(ctExec, retrying, r1)},
+			wantOps: []string{"start " + r1}, wantTrigger: running, wantStaleAt: true, wantReruns: []string{r1},
 		},
 		{
 			// The pipeline ID in the stored config does not match, so the

@@ -36,7 +36,7 @@ func TestStreamJobRows_PublishGates(t *testing.T) {
 		{name: "no config", eventName: "INSERT", date: testDate, event: types.JobEventFail, pipeline: "other"},
 		{name: "no trigger row", eventName: "INSERT", date: testDate, event: types.JobEventSuccess, noTrigger: true},
 		{name: "fail row without a trigger row", eventName: "INSERT", date: testDate, event: types.JobEventFail, noTrigger: true},
-		{name: "dry run without its marker", eventName: "INSERT", date: testDate, event: types.JobEventFail, dryRun: true},
+		{name: "dry run without its marker", eventName: "INSERT", date: testDate, event: types.JobEventFail, dryRun: true, noTrigger: true},
 		{name: "infra-trigger-exhausted row", eventName: "INSERT", date: testDate, event: types.JobEventInfraTriggerExhausted},
 		{name: "rerun-accepted row", eventName: "INSERT", date: testDate, event: types.JobEventRerunAccepted},
 		{name: "no event attribute", eventName: "INSERT", date: testDate, event: types.JobEventFail, noEvent: true},

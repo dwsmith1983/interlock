@@ -20,8 +20,8 @@ import (
 // The write applies only while the row is RUNNING with the staleAt that read
 // saw, so a run that changes between the read and the write keeps its row,
 // although its SFN_TIMEOUT is already published.
-// A dry-run pipeline never takes a trigger lock, so a RUNNING row for one is
-// left from before it switched to dry-run and is closed too.
+// A RUNNING row of a dry-run pipeline belongs to a run that started before the
+// switch to dry run, or to a retry or rerun of one, and is closed too.
 func detectStaleTriggers(ctx context.Context, d *lambda.Deps) error {
 	triggers, err := d.Store.ListRunningTriggers(ctx)
 	if err != nil {

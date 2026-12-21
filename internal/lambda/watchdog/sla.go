@@ -48,7 +48,7 @@ func scheduleSLAAlerts(ctx context.Context, d *lambda.Deps) error {
 	var errs []error
 	for id, cfg := range configs {
 		// A relative-only SLA (maxDuration) has no absolute deadline to schedule.
-		if cfg.SLA == nil || cfg.SLA.Deadline == "" || cfg.DryRun {
+		if cfg.SLA == nil || cfg.SLA.Deadline == "" {
 			continue
 		}
 
@@ -75,8 +75,9 @@ func scheduleSLAAlerts(ctx context.Context, d *lambda.Deps) error {
 }
 
 // scheduleSLAForDate ensures the warning and breach schedules for one run
-// date, unless its warning is more than slaScheduleLead away, the date has an
-// SLA verdict, its run has finished or its breach has passed.
+// date, unless its warning is more than slaScheduleLead away, it is a dry run
+// (skipDryRun), the date has an SLA verdict, its run has finished or its breach
+// has passed.
 func scheduleSLAForDate(ctx context.Context, d *lambda.Deps, id string, cfg *types.PipelineConfig, date string, now time.Time) {
 	scheduleID := lambda.ResolveScheduleID(cfg)
 	calc, err := lambda.HandleSLACalculate(lambda.SLAMonitorInput{
@@ -103,6 +104,9 @@ func scheduleSLAForDate(ctx context.Context, d *lambda.Deps, id string, cfg *typ
 		return
 	}
 
+	if skipDryRun(ctx, d, cfg, id, date) {
+		return
+	}
 	tr, err := d.Store.GetTrigger(ctx, id, scheduleID, date)
 	if err != nil {
 		d.Logger.Warn("trigger lookup failed in SLA scheduling", "pipelineId", id, "date", date, "error", err)
@@ -126,4 +130,15 @@ func scheduleSLAForDate(ctx context.Context, d *lambda.Deps, id string, cfg *typ
 	d.Logger.Info("proactive SLA schedules ensured",
 		"pipelineId", id, "date", date,
 		"warningAt", calc.WarningAt, "breachAt", calc.BreachAt)
+}
+
+// skipDryRun reports whether the SLA checks pass over the date: it is a dry run
+// (lambda.IsDryRun), or whether it started could not be read, which is logged
+// and left to the next pass.
+func skipDryRun(ctx context.Context, d *lambda.Deps, cfg *types.PipelineConfig, id, date string) bool {
+	dryRun, err := lambda.IsDryRun(ctx, d, cfg, id, date)
+	if err != nil {
+		d.Logger.Warn("trigger lookup failed for a dry-run pipeline, date skipped", "pipelineId", id, "date", date, "error", err)
+	}
+	return err != nil || dryRun
 }

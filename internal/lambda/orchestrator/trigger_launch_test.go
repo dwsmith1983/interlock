@@ -70,6 +70,7 @@ func assertEndsFinal(t *testing.T, d *lambda.Deps, rec *recorder, out lambda.Orc
 func TestHandleTrigger(t *testing.T) {
 	glueJob := types.JobConfig{Type: types.TriggerGlue, Config: map[string]interface{}{"jobName": "etl"}, MaxRetries: 2}
 	emrJob := types.JobConfig{Type: types.TriggerEMR, Config: map[string]interface{}{"clusterId": "j-1", "stepName": "etl", "command": "s3://b/x.jar"}}
+	httpJob := types.JobConfig{Type: types.TriggerHTTP, Config: map[string]interface{}{"url": "https://example.com/run"}}
 	sfnJob := types.JobConfig{Type: types.TriggerStepFunction, Config: map[string]interface{}{"stateMachineArn": "arn:aws:states:us-east-1:1:stateMachine:job"}}
 	setup := func(t *testing.T, job types.JobConfig, withRow bool, exec *fakeExecutor) (*lambda.Deps, *storetest.Mem, *recorder) {
 		t.Helper()
@@ -208,11 +209,41 @@ func TestHandleTrigger(t *testing.T) {
 		}
 	})
 
-	t.Run("GlueMarkWriteFailureIsFatal", func(t *testing.T) {
-		exec := &fakeExecutor{}
-		d, _, _ := setup(t, glueJob, false, exec)
-		if _, err := trig(d); err == nil || exec.got != nil {
-			t.Errorf("trigger error %v, executed %v; want an error before any launch", err, exec.got != nil)
-		}
-	})
+	// Whatever the job type, a job is not launched until its start is recorded.
+	// The Trigger state's next attempt, whose mark succeeds, launches it once.
+	for _, tt := range []struct {
+		name    string
+		job     types.JobConfig
+		withRow bool // false: the row is missing at the first attempt; true: its write fails
+		wantErr string
+	}{
+		{name: "GlueMarkFindsNoRow", job: glueJob, wantErr: store.ErrTriggerNotFound.Error()},
+		{name: "HTTPMarkFindsNoRow", job: httpJob, wantErr: store.ErrTriggerNotFound.Error()},
+		{name: "HTTPMarkWriteFails", job: httpJob, withRow: true, wantErr: "throttled"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			launches := 0
+			d, _, _ := setup(t, tt.job, tt.withRow, &fakeExecutor{hook: func() { launches++ }})
+			fake := d.Store.Client.(*storetest.FakeDynamo)
+			update := fake.UpdateItemFn
+			if tt.withRow {
+				fake.UpdateItemFn = func(context.Context, *dynamodb.UpdateItemInput) (*dynamodb.UpdateItemOutput, error) {
+					return nil, errors.New("throttled")
+				}
+			}
+			if _, err := trig(d); err == nil || !strings.HasPrefix(err.Error(), "trigger mark launch: ") || !strings.Contains(err.Error(), tt.wantErr) || launches != 0 {
+				t.Fatalf("first attempt error %v, launches %d; want the mark error with %q and no launch", err, launches, tt.wantErr)
+			}
+
+			fake.UpdateItemFn = update
+			if !tt.withRow {
+				if ok, err := d.Store.AcquireTriggerLock(context.Background(), "p", "s", ctDate, time.Hour); !ok || err != nil {
+					t.Fatalf("AcquireTriggerLock = %v, %v", ok, err)
+				}
+			}
+			if _, err := trig(d); err != nil || launches != 1 {
+				t.Errorf("second attempt error %v, launches %d; want one launch", err, launches)
+			}
+		})
+	}
 }

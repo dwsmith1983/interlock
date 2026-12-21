@@ -163,3 +163,51 @@ func TestSLAAlertsOver(t *testing.T) {
 		})
 	}
 }
+
+// TestIsDryRun: dryRun applies to a date until it has started under either
+// schedule id. A live pipeline reads nothing, so a failing store cannot fail it.
+func TestIsDryRun(t *testing.T) {
+	const date = "2026-03-01"
+	running, completed, failed := types.TriggerStatusRunning, types.TriggerStatusCompleted, types.TriggerStatusFailedFinal
+	tests := []struct {
+		name, schedule, status, startedAt string // no status means no trigger row
+		live, failReads, want, wantErr    bool
+	}{
+		{name: "live, reads fail", live: true, failReads: true},
+		{name: "no trigger row", want: true},
+		{name: "running", schedule: "cron", status: running},
+		{name: "running under the other schedule", schedule: "stream", status: running},
+		{name: "completed", schedule: "cron", status: completed},
+		{name: "failed after the job started", schedule: "cron", status: failed, startedAt: "2026-03-01T08:00:00Z"},
+		{name: "closed before the job started", schedule: "cron", status: failed, want: true},
+		{name: "read fails", failReads: true, wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fake, mem := storetest.NewMem()
+			if tt.status != "" {
+				row := map[string]ddbtypes.AttributeValue{
+					"PK":     &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK("p")},
+					"SK":     &ddbtypes.AttributeValueMemberS{Value: types.TriggerSK(tt.schedule, date)},
+					"status": &ddbtypes.AttributeValueMemberS{Value: tt.status},
+				}
+				if tt.startedAt != "" {
+					row["startedAt"] = &ddbtypes.AttributeValueMemberS{Value: tt.startedAt}
+				}
+				mem.Put("control", row)
+			}
+			if tt.failReads {
+				fake.GetItemFn = func(context.Context, *dynamodb.GetItemInput) (*dynamodb.GetItemOutput, error) {
+					return nil, errors.New("throttled")
+				}
+			}
+			d := &lambda.Deps{Store: storetest.NewStore(fake)}
+
+			got, err := lambda.IsDryRun(context.Background(), d, &types.PipelineConfig{DryRun: !tt.live}, "p", date)
+
+			if got != tt.want || (err != nil) != tt.wantErr {
+				t.Errorf("IsDryRun = %v, %v, want %v and an error: %v", got, err, tt.want, tt.wantErr)
+			}
+		})
+	}
+}

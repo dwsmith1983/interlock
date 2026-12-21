@@ -284,8 +284,10 @@ func TestRerunRequest_Outcomes(t *testing.T) {
 			c.Job.MaxManualReruns = &manual
 		}
 	}
+	dryRun := func(c *types.PipelineConfig) { c.DryRun = true }
 	tests := []struct {
 		name, reason, trigger, job string
+		startedAt                  string                // the trigger row's startedAt, if set
 		category                   types.FailureCategory // the job row's category, if set
 		updatedAt                  any
 		noSensor                   bool
@@ -315,6 +317,13 @@ func TestRerunRequest_Outcomes(t *testing.T) {
 		// A cancel ends the date FAILED_FINAL; asking for a rerun starts it.
 		{name: "cancelled, stale sensor", reason: "manual", trigger: types.TriggerStatusFailedFinal, job: fail, category: types.FailureCancelled, updatedAt: stale,
 			wantStarts: 1, wantEvents: accepted, wantJobs: []string{fail, types.JobEventRerunAccepted}, wantReruns: 1, wantStatus: running},
+		// A run that started before the switch to dry run is a real run.
+		{name: "dry run, started and failed", reason: "manual", trigger: types.TriggerStatusFailedFinal, startedAt: "2026-03-10T07:00:00Z", job: fail, updatedAt: stale, tweak: dryRun,
+			wantStarts: 1, wantEvents: accepted, wantJobs: []string{fail, types.JobEventRerunAccepted}, wantReruns: 1, wantStatus: running},
+		{name: "dry run, completed", reason: "manual", updatedAt: fresh, tweak: dryRun,
+			wantStarts: 1, wantEvents: accepted, wantJobs: []string{success, types.JobEventRerunAccepted}, wantReruns: 1, wantStatus: running},
+		{name: "dry run, run in progress", reason: "manual", trigger: running, job: fail, tweak: dryRun,
+			wantEvents: rejected, wantJobs: []string{fail}, wantStatus: running, wantMsg: "rerun rejected for p: a run is in progress for " + date},
 		{name: "first drift", reason: "data-drift", tweak: budgets(1, 1),
 			wantStarts: 1, wantEvents: accepted, wantJobs: []string{success, types.JobEventRerunAccepted}, wantReruns: 1, wantStatus: running},
 		{name: "second drift", reason: "data-drift", reruns: []string{"data-drift"}, tweak: budgets(1, 1),
@@ -387,6 +396,9 @@ func TestRerunRequest_Outcomes(t *testing.T) {
 			if tt.trigger != noTrigger {
 				row := completedRow(date, "2026-03-10T12:00:00Z")
 				row["status"] = &ddbtypes.AttributeValueMemberS{Value: cmp.Or(tt.trigger, completed)}
+				if tt.startedAt != "" {
+					row["startedAt"] = &ddbtypes.AttributeValueMemberS{Value: tt.startedAt}
+				}
 				mem.Put("control", row)
 			}
 			if tt.job != noJob {

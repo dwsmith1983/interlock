@@ -74,7 +74,9 @@ func handleTrigger(ctx context.Context, d *lambda.Deps, input lambda.Orchestrato
 	}
 	InjectDateArgs(&triggerCfg, input.Date)
 
-	// startedAt marks the launch for the start-by check: set first, as a lambda job runs inside Execute.
+	// startedAt records the launch, before Execute since a lambda job runs
+	// inside it. A job is not launched without it: a run that ended FAILED_FINAL
+	// would count as never started (lambda.IsDryRun). The Trigger state retries.
 	// Glue and EMR take no idempotency token, so their mark also names the
 	// launching run, and a retried attempt that finds it does not launch again.
 	launching := ""
@@ -82,14 +84,10 @@ func handleTrigger(ctx context.Context, d *lambda.Deps, input lambda.Orchestrato
 		launching = runID
 	}
 	if markErr := d.Store.MarkTriggerStarted(ctx, input.PipelineID, input.ScheduleID, input.Date, d.Now(), launching); markErr != nil {
-		switch {
-		case errors.Is(markErr, store.ErrLaunchInterrupted):
+		if errors.Is(markErr, store.ErrLaunchInterrupted) {
 			return launchInterrupted(ctx, d, input, cfg.Job.Type, runID)
-		case launching != "":
-			return lambda.OrchestratorOutput{}, fmt.Errorf("trigger mark launch: %w", markErr)
 		}
-		d.Logger.WarnContext(ctx, "failed to mark trigger started", "error", markErr,
-			"pipeline", input.PipelineID, "schedule", input.ScheduleID, "date", input.Date, "runId", runID)
+		return lambda.OrchestratorOutput{}, fmt.Errorf("trigger mark launch: %w", markErr)
 	}
 	metadata, err := d.TriggerRunner.Execute(ctx, &triggerCfg)
 	// A job that ran and failed, or a launch whose outcome is unknown, is the

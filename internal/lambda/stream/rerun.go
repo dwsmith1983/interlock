@@ -45,7 +45,11 @@ func handleRerunRequest(ctx context.Context, d *lambda.Deps, pk, sk string, reco
 		return nil
 	}
 
-	if cfg.DryRun {
+	dryRun, err := lambda.IsDryRun(ctx, d, cfg, pipelineID, date)
+	if err != nil {
+		return err
+	}
+	if dryRun {
 		return handleDryRunRerunRequest(ctx, d, cfg, pipelineID, schedule, date, record)
 	}
 

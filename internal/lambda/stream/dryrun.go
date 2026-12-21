@@ -314,7 +314,8 @@ func handleDryRunPostRunSensor(ctx context.Context, d *lambda.Deps, cfg *types.P
 	return nil
 }
 
-// handleDryRunRerunRequest evaluates all rerun checks for dry-run pipelines.
+// handleDryRunRerunRequest evaluates the rerun checks for a dry-run date that
+// has not started, so no run of it can be in progress.
 func handleDryRunRerunRequest(ctx context.Context, d *lambda.Deps, cfg *types.PipelineConfig, pipelineID, schedule, date string, record events.DynamoDBEventRecord) error {
 	if lambda.IsExcludedDate(cfg, date) {
 		if pubErr := lambda.PublishEvent(ctx, d, string(types.EventDryRunRerunRejected), pipelineID, schedule, date,
@@ -359,21 +360,6 @@ func handleDryRunRerunRequest(ctx context.Context, d *lambda.Deps, cfg *types.Pi
 				"reason":     "limit exceeded",
 				"rerunCount": count,
 				"budget":     budget,
-			}); pubErr != nil {
-			d.Logger.WarnContext(ctx, "failed to publish event", "type", types.EventDryRunRerunRejected, "error", pubErr)
-		}
-		return nil
-	}
-
-	tr, err := d.Store.GetTrigger(ctx, pipelineID, schedule, date)
-	if err != nil {
-		return fmt.Errorf("dry-run: read trigger for rerun request of %q: %w", pipelineID, err)
-	}
-	if tr != nil && tr.Status == types.TriggerStatusRunning {
-		if pubErr := lambda.PublishEvent(ctx, d, string(types.EventDryRunRerunRejected), pipelineID, schedule, date,
-			fmt.Sprintf("dry-run: rerun rejected for %s: %s", pipelineID, runInProgress(date)),
-			map[string]interface{}{
-				"reason": "run in progress",
 			}); pubErr != nil {
 			d.Logger.WarnContext(ctx, "failed to publish event", "type", types.EventDryRunRerunRejected, "error", pubErr)
 		}

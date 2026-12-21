@@ -80,17 +80,17 @@ Trigger sensor write → stream-router
         → Publish DRY_RUN_COMPLETED
 ```
 
-`DRY_RUN_COMPLETED` is always the last event of a would-trigger. After the marker exists, a write of a `postRun.rules` sensor for the date is compared with the baseline (see [Drift Detection](#drift-detection)) and a `JOB#` row for the date reports what a retry would do. A `RERUN_REQUEST` reports what a rerun would do, marker or not.
+`DRY_RUN_COMPLETED` is always the last event of a would-trigger. After the marker exists, a write of a `postRun.rules` sensor for the date is compared with the baseline (see [Drift Detection](#drift-detection)) and a `JOB#` row for the date reports what a retry would do. A `RERUN_REQUEST` reports what a rerun would do, marker or not. A date whose run started before the pipeline was switched to dry run is handled differently: see [Switching a Live Pipeline to Dry Run](#switching-a-live-pipeline-to-dry-run).
 
 `DRY_RUN#` markers have a 7-day TTL and are automatically cleaned up by DynamoDB.
 
 ## Differences from a Live Pipeline
 
-A dry-run pipeline reads the same config as a live one, but some of it does not apply:
+A dry-run pipeline reads the same config as a live one, but some of it does not apply to a date that has not started:
 
 - **No cutoff.** `schedule.trigger.cutoff` is still required, but it is not applied: a trigger sensor processed after the cutoff can still record a would-trigger, and no `SENSOR_DEADLINE_EXPIRED` is published.
 - **No evaluation window.** The validation rules are evaluated once, on each trigger sensor write. A live pipeline re-evaluates every `schedule.evaluation.interval` until the window closes; a dry-run pipeline records nothing until a trigger sensor write finds the rules passing.
-- **No watchdog checks.** The watchdog skips dry-run pipelines in every check except stale triggers, invalid configs and open problems, which deletes the pipeline's open problem rows. So there are no SLA schedules (no `SLA_WARNING` or `SLA_BREACH`), no `SCHEDULE_MISSED` or `IRREGULAR_SCHEDULE_MISSED`, no reconciliation of missed triggers, no `POST_RUN_SENSOR_MISSING` and no `RELATIVE_SLA_WARNING` or `RELATIVE_SLA_BREACH`.
+- **No watchdog checks.** The watchdog does not check such a date, and deletes its open problem rows. So there are no SLA schedules (no `SLA_WARNING` or `SLA_BREACH`), no `SCHEDULE_MISSED` or `IRREGULAR_SCHEDULE_MISSED`, no reconciliation of missed triggers, no `POST_RUN_SENSOR_MISSING` and no `RELATIVE_SLA_WARNING` or `RELATIVE_SLA_BREACH`.
 - **No watch window.** Late data and drift are reported for as long as the date's marker exists (7 days), not for `postRun.watchWindow`.
 - **Nothing runs.** No trigger row, no Step Functions execution, no job and no rerun request.
 
@@ -149,6 +149,21 @@ This lets you tune `expectedDuration` before going live, avoiding false SLA aler
 If `postRun.rules` are set, Interlock captures a baseline of the post-run rule sensors at the moment validation passes. When the post-run sensor updates later, it compares the new value against the baseline. A post-run sensor missing from that snapshot takes its first later write as its baseline, as on a live pipeline.
 
 If the delta exceeds `driftThreshold`, a `DRY_RUN_DRIFT` event is published with the previous count, current count, delta, and the sensor key that changed. This tells you whether your production pipeline would have triggered a drift re-run.
+
+## Switching a Live Pipeline to Dry Run
+
+`dryRun` applies to a run date that has not started. A run that has started is a real run writing production data, and setting `dryRun: true` does not change that. A date has started when it has a trigger row (`TRIGGER#<schedule>#<date>`, under schedule ID `cron` or `stream`) that is `RUNNING` or `COMPLETED`, or that has a `startedAt`. A `FAILED_FINAL` row without `startedAt` belongs to a date whose job never launched: one closed at its cutoff, or one whose evaluation ended without launching the job. Such a date is a dry run only if no other trigger row shows that it started.
+
+For a date that has started:
+
+- a failed job publishes `JOB_FAILED`, `JOB_CANCELLED` or `JOB_OUTCOME_UNKNOWN`, even if the date has a `DRY_RUN#` marker, and is retried within its [retry budgets](../../configuration/pipelines/#retry-budgets)
+- a `RERUN_REQUEST` starts a real run, after the usual checks
+- `SLA_WARNING`, `SLA_BREACH`, `RELATIVE_SLA_WARNING` and `RELATIVE_SLA_BREACH` are sent
+- its open problems keep reminding until they clear
+
+A retry or rerun uses the config as it is when it launches. If you point the job at a test target together with the switch, a retry of a run that started before it goes to the test target too.
+
+Sensor writes and the post-run checks follow `dryRun` for every date: a trigger sensor records a dry run, late data and drift are reported as `DRY_RUN_*` events once the date has a marker, and `POST_RUN_SENSOR_MISSING` is not sent.
 
 ## Going Live
 
