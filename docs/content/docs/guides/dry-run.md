@@ -160,10 +160,10 @@ For a date that has started:
 - a `RERUN_REQUEST` starts a real run, after the usual checks
 - `SLA_WARNING`, `SLA_BREACH`, `RELATIVE_SLA_WARNING` and `RELATIVE_SLA_BREACH` are sent
 - its open problems keep reminding until they clear
+- a trigger sensor write is late data, as for a live pipeline (`LATE_DATA_ARRIVAL` and a late-data rerun inside the watch window); it never takes a trigger lock
+- a post-run sensor write is checked against the post-run rules and the baseline (`POST_RUN_DRIFT` and a drift rerun, `POST_RUN_PASSED` or `POST_RUN_FAILED`), and the watchdog sends `POST_RUN_SENSOR_MISSING` when none arrives
 
-A retry or rerun uses the config as it is when it launches. If you point the job at a test target together with the switch, a retry of a run that started before it goes to the test target too.
-
-Sensor writes and the post-run checks follow `dryRun` for every date: a trigger sensor records a dry run, late data and drift are reported as `DRY_RUN_*` events once the date has a marker, and `POST_RUN_SENSOR_MISSING` is not sent.
+A retry or rerun uses the config as it is when it launches. If you point the job at a test target together with the switch, a retry of a run that started before it goes to the test target too. Setting `dryRun` does not stop automatic reruns either: a date that completed for real still gets its late-data and drift reruns inside its `postRun.watchWindow`, up to `job.maxDriftReruns`.
 
 ## Going Live
 

@@ -90,9 +90,19 @@ func handleSensorEvent(ctx context.Context, d *lambda.Deps, pk, sk string, recor
 		late.arrivedAt = now
 	}
 
-	// Dry-run mode: observe and record what would happen, but never start SFN.
-	if cfg.DryRun {
+	// A dry run records what would happen and never starts SFN. A date that
+	// started before the switch to dry run is a real run: a write for it is
+	// only late data, and no lock is taken, as its row may be under the other
+	// schedule ID.
+	dryRun, err := lambda.IsDryRun(ctx, d, cfg, pipelineID, date)
+	if err != nil {
+		return err
+	}
+	if dryRun {
 		return handleDryRunTrigger(ctx, d, cfg, pipelineID, scheduleID, date, now)
+	}
+	if cfg.DryRun {
+		return handleLateData(ctx, d, cfg, pipelineID, scheduleID, date, now, late)
 	}
 
 	// After the cutoff nothing starts for the date. Close it when it has no

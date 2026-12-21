@@ -17,14 +17,19 @@ import (
 // time, zero when unknown. A completed date is checked only inside its
 // post-run watch window; after it, drift only asks for a manual rerun. A
 // sensor that names no valid run date is reported, keyed on its post-run
-// rule, before any read.
+// rule, before any read. A dry run (lambda.IsDryRun) goes to
+// handleDryRunPostRunSensor.
 func handlePostRunSensorEvent(ctx context.Context, d *lambda.Deps, cfg *types.PipelineConfig, pipelineID, sensorKey string, sensorData map[string]interface{}, arrivedAt time.Time) error {
 	date, defect := lambda.ResolveExecutionDate(sensorData)
 	if defect != nil {
 		ruleKey, _ := postRunBaselineEntry(cfg.PostRun.Rules, sensorKey, nil)
 		return lambda.ReportInvalidSensor(ctx, d, pipelineID, ruleKey, sensorKey, lambda.SensorRolePostRun, *defect)
 	}
-	if cfg.DryRun {
+	dryRun, err := lambda.IsDryRun(ctx, d, cfg, pipelineID, date)
+	if err != nil {
+		return err
+	}
+	if dryRun {
 		return handleDryRunPostRunSensor(ctx, d, cfg, pipelineID, sensorKey, date, sensorData)
 	}
 

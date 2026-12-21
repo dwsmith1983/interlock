@@ -75,7 +75,7 @@ func TestDetectMissingPostRunSensors(t *testing.T) {
 		{name: "no completedAt", rows: done(slaTestDate, "")},
 		{name: "completedAt does not parse", rows: done(slaTestDate, "yesterday"), wantWarn: true},
 		{name: "excluded dates", rows: append(done("2026-03-10T11", noon), done(slaTestDate, noon)...), tweak: excludeToday},
-		{name: "dry run", rows: done(slaTestDate, noon), tweak: dryRunHTTP},
+		{name: "dry run, completed", rows: done(slaTestDate, noon), tweak: dryRunHTTP, want: []string{slaTestDate}},
 		{name: "no post-run rules", rows: done(slaTestDate, noon), tweak: func(c *types.PipelineConfig) { c.PostRun.Rules = nil }},
 		{name: "other schedule ID", rows: []row{{key: slaTestDate, completedAt: noon, schedule: "stream"}}},
 	}

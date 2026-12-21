@@ -22,7 +22,8 @@ const postRunMissingLookback = 24 * time.Hour
 // trigger rows read are those on the pipeline's schedule from runKeysDaysBack
 // days before now's UTC date through runKeysDaysAhead after it. The
 // stream-router writes the marker with arrived when a post-run sensor is
-// written for a completed date; this check writes it with alerted.
+// written for a completed date; this check writes it with alerted. A dry-run
+// pipeline is checked too: a COMPLETED row means its date started.
 func detectMissingPostRunSensors(ctx context.Context, d *lambda.Deps) error {
 	configs, err := d.ConfigCache.GetAll(ctx)
 	if err != nil {
@@ -34,7 +35,7 @@ func detectMissingPostRunSensors(ctx context.Context, d *lambda.Deps) error {
 	to := now.UTC().AddDate(0, 0, runKeysDaysAhead).Format("2006-01-02")
 
 	for id, cfg := range configs {
-		if cfg.PostRun == nil || len(cfg.PostRun.Rules) == 0 || cfg.DryRun {
+		if cfg.PostRun == nil || len(cfg.PostRun.Rules) == 0 {
 			continue
 		}
 

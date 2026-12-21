@@ -173,7 +173,7 @@ Invoked by an EventBridge scheduled rule (default: every 5 minutes). Runs ten in
 9. **Invalid configs** -- publishes `CONFIG_INVALID` for each `CONFIG` row the config cache rejected, once per broken config version and day, at most 20 per pass.
 10. **Open problems** -- reads the `PROBLEM#` rows from the [live index](#live-index) and the breaker rows of their pipelines, reloads the configs and the mapping row, then deletes each `PROBLEM#` row whose problem has cleared (see [Clearing Open Problems](../watchdog/#clearing-open-problems)) and repeats each one still open as `ALERT_REMINDER` at its level's interval, unless a breaker row stopped its reminders.
 
-A dry-run pipeline is skipped by every check except stale triggers, invalid configs, open problems, SLA scheduling and relative SLA. The last two act only on a date [that has started](../../guides/dry-run/#switching-a-live-pipeline-to-dry-run).
+A dry-run pipeline is skipped by every check except stale triggers, invalid configs, open problems, SLA scheduling, relative SLA and post-run sensors. The last three act only on a date [that has started](../../guides/dry-run/#switching-a-live-pipeline-to-dry-run).
 
 If any check fails, the watchdog publishes a `WATCHDOG_DEGRADED` event whose message lists the failed checks, and returns an aggregate error. Individual check failures do not prevent the remaining checks from running.
 
