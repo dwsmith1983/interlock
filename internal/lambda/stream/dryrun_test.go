@@ -34,11 +34,15 @@ func dryRunConfig() types.PipelineConfig {
 // so the record fails and the stream retries it.
 func TestStreamDryRun_TriggerReadFails(t *testing.T) {
 	for name, record := range map[string]events.DynamoDBEventRecord{
-		"failed job":    jobRecord("INSERT", testDate, types.JobEventFail, ""),
-		"rerun request": rerunRequestRecord("manual", ""),
+		"failed job":      jobRecord("INSERT", testDate, types.JobEventFail, ""),
+		"rerun request":   rerunRequestRecord("manual", ""),
+		"trigger sensor":  sensorRecord(testDate),
+		"post-run sensor": postRunRecord("count", "120"),
 	} {
 		t.Run(name, func(t *testing.T) {
-			d, mem, _, eb := jobWorld(t, dryRunConfig())
+			cfg := dryRunConfig()
+			cfg.PostRun = &types.PostRunConfig{Rules: []types.ValidationRule{{Key: "row-count", Check: types.CheckExists}}}
+			d, mem, _, eb := jobWorld(t, cfg)
 			seedDryRunMarker(mem, testDate, "2026-03-07T07:00:00Z")
 			fake := d.Store.Client.(*storetest.FakeDynamo)
 			get := fake.GetItemFn
@@ -51,6 +55,74 @@ func TestStreamDryRun_TriggerReadFails(t *testing.T) {
 
 			if err := handleRecord(context.Background(), d, record); err == nil || len(eb.events) != 0 {
 				t.Errorf("handleRecord = %v, events %+v, want an error and no events", err, eb.events)
+			}
+		})
+	}
+}
+
+// TestStreamDryRun_StartedDate: a trigger or post-run sensor of a date that
+// started before the switch to dry run takes the live path. A trigger sensor
+// is only late data: it takes no trigger lock, records no first arrival,
+// publishes no JOB_TRIGGERED and closes nothing at the cutoff, also when the
+// date started under the other schedule ID only. The live post-run check reads
+// the configured schedule ID, so a date started under the other one is quiet.
+// No case writes the date's post-run baseline or arrival marker. The date has
+// a DRY_RUN# marker too, and now is testNow.
+func TestStreamDryRun_StartedDate(t *testing.T) {
+	completedAt := testNow().Add(-time.Hour).Format(time.RFC3339)
+	for _, tt := range []struct {
+		name, schedule, status, date string // the trigger row
+		record                       events.DynamoDBEventRecord
+		want                         []string
+		wantRerun                    bool
+	}{
+		{name: "trigger sensor, started under the other schedule", schedule: "stream", status: types.TriggerStatusRunning,
+			date: testDate, record: sensorRecord(testDate)},
+		{name: "trigger sensor, other schedule, past the cutoff", schedule: "stream", status: types.TriggerStatusCompleted,
+			date: "2026-02-20", record: sensorRecord("2026-02-20")},
+		{name: "trigger sensor, running", schedule: "cron", status: types.TriggerStatusRunning,
+			date: testDate, record: sensorRecord(testDate)},
+		{name: "trigger sensor, completed: late data", schedule: "cron", status: types.TriggerStatusCompleted,
+			date: testDate, record: sensorRecord(testDate), want: []string{string(types.EventLateDataArrival)}, wantRerun: true},
+		{name: "post-run sensor, started under the other schedule", schedule: "stream", status: types.TriggerStatusCompleted,
+			date: "2026-03-10", record: postRunRecord("count", "120")},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := dryRunConfig()
+			cfg.PostRun = &types.PostRunConfig{Rules: []types.ValidationRule{{Key: "row-count", Check: types.CheckExists}}, DriftField: "count", WatchWindow: "6h"}
+			d, mem, sfnFake, eb := jobWorld(t, cfg)
+			pk := types.PipelinePK("p")
+			mem.Put("control", map[string]ddbtypes.AttributeValue{"PK": &ddbtypes.AttributeValueMemberS{Value: pk},
+				"SK":          &ddbtypes.AttributeValueMemberS{Value: types.TriggerSK(tt.schedule, tt.date)},
+				"status":      &ddbtypes.AttributeValueMemberS{Value: tt.status},
+				"completedAt": &ddbtypes.AttributeValueMemberS{Value: completedAt}})
+			if tt.schedule == "cron" {
+				mem.Put("joblog", jobRow(tt.date, types.JobEventSuccess))
+			}
+			seedDryRunMarker(mem, tt.date, "2026-03-01T07:00:00Z")
+
+			if err := handleRecord(context.Background(), d, tt.record); err != nil {
+				t.Fatalf("handleRecord: %v", err)
+			}
+
+			var got []string
+			for _, e := range eb.events {
+				got = append(got, e.Type)
+			}
+			cronRow := mem.Get("control", pk, types.TriggerSK("cron", tt.date))
+			if !slices.Equal(got, tt.want) || sfnFake.calls != 0 || (tt.schedule != "cron" && cronRow != nil) {
+				t.Errorf("events %v, starts %d, cron trigger row %v; want %v, no start and no new row", got, sfnFake.calls, cronRow, tt.want)
+			}
+			if arrival := mem.Get("control", pk, types.SensorSK("first-sensor-arrival#"+tt.date)); arrival != nil {
+				t.Errorf("first-sensor-arrival row %v, want none", arrival)
+			}
+			if rerun := mem.Get("control", pk, types.RerunRequestSK("cron", tt.date)) != nil; rerun != tt.wantRerun {
+				t.Errorf("rerun request written = %v, want %v", rerun, tt.wantRerun)
+			}
+			for _, key := range []string{"postrun-baseline#", "postrun-check#"} {
+				if row := mem.Get("control", pk, types.SensorSK(key+tt.date)); row != nil {
+					t.Errorf("%s row %v, want none", key+tt.date, row)
+				}
 			}
 		})
 	}

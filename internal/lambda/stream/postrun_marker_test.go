@@ -58,8 +58,9 @@ func markerWorld(t *testing.T, runDate, status, now string, dryRun bool) (*lambd
 // and a period key (dashed, compact or hourly) must name it; a key naming
 // another period records nothing and the rest of the record goes on. A write
 // with no date field is reported and records nothing. A marker already there
-// (alerted) is left as it was. A RUNNING or FAILED_FINAL date, a dry-run
-// pipeline, the trigger sensor and a sensor no rule names record nothing.
+// (alerted) is left as it was, and a dry-run pipeline's completed date, which
+// started, records one too. A RUNNING or FAILED_FINAL date, the trigger
+// sensor and a sensor no rule names record nothing.
 func TestPostRunSensor_ArrivalMarker(t *testing.T) {
 	arrived := map[string]interface{}{"arrived": "true"}
 	tests := []struct {
@@ -85,7 +86,7 @@ func TestPostRunSensor_ArrivalMarker(t *testing.T) {
 		{name: "hourly date", hour: "05", want: arrived},
 		{name: "alerted marker kept", alerted: true, want: map[string]interface{}{"alerted": "true"}},
 		{name: "RUNNING", status: types.TriggerStatusRunning},
-		{name: "dry run", dryRun: true, count: "120"},
+		{name: "dry run, started", dryRun: true, count: "120", want: arrived, wantRerun: true},
 		{name: "not a rule sensor (guard)", key: "other"},
 		{name: "dashed period key", key: "row-count#2026-03-10", want: arrived},
 		{name: "compact period key", key: "row-count#20260310", want: arrived},

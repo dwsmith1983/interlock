@@ -261,6 +261,11 @@ code path first and assert the exact values it produces.
   completes. Not run: a rerun request, a relative SLA alert, new SLA schedules
   and a reminder for such a date, a date closed at its cutoff, a trigger row
   under the other schedule ID and failed reads. Unit tests cover these.
+  `TestScenarioCompletedRunStaysReal` switches a pipeline after its run
+  completed, then writes a post-run sensor that drifts: `POST_RUN_DRIFT`
+  alerts, and the drift rerun launches and completes. Not run: late data, a
+  missing post-run sensor and a trigger sensor for a date started under the
+  other schedule ID. Unit tests cover these.
 - Part of the dry-run SLA projection. `TestScenarioDryRunRelativeSLA`
   projects a relative SLA (`maxDuration` 2h) for a dry run whose rules pass
   on the first trigger write (`met`, the recorded first sensor arrival equal

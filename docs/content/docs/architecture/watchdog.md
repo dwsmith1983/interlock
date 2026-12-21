@@ -17,7 +17,7 @@ The watchdog is one of six Lambda functions in the Interlock framework. It runs 
 9. **Invalid configs** -- a pipeline's `CONFIG` row was rejected (malformed or failing validation), so that pipeline is skipped while the others run; reported as `CONFIG_INVALID` once per broken config version and day
 10. **Open problems** -- a `PROBLEM#` row whose problem has cleared is deleted (see [Clearing Open Problems](#clearing-open-problems)), and one still open is repeated as `ALERT_REMINDER` at its level's interval (see [Reminders](../../reference/alerting/#reminders))
 
-A dry-run pipeline is skipped by every check except stale triggers, invalid configs, open problems, SLA scheduling and relative SLA. The last two act only on a date [that has started](../../guides/dry-run/#switching-a-live-pipeline-to-dry-run): a failed read of its trigger rows is logged and skips the date until the next pass.
+A dry-run pipeline is skipped by every check except stale triggers, invalid configs, open problems, SLA scheduling, relative SLA and post-run sensors. SLA scheduling and relative SLA act only on a date [that has started](../../guides/dry-run/#switching-a-live-pipeline-to-dry-run): a failed read of its trigger rows is logged and skips the date until the next pass. The post-run sensor check reads only `COMPLETED` rows, whose dates have all started.
 
 In STAMP terms, these are safety constraint violations caused by _what didn't happen_ rather than what went wrong.
 
@@ -156,7 +156,7 @@ For pipelines with `postRun` rules, the watchdog checks every completed run date
 ```
 Load all pipeline configs (via config cache)
 
-For each pipeline with postRun rules that is not a dry run:
+For each pipeline with postRun rules, dry runs included:
   Query its TRIGGER#<schedule>#<date> rows from 8 days before today's UTC date
   through 2 days after it, hourly keys included
   For each row:
@@ -172,7 +172,7 @@ For each pipeline with postRun rules that is not a dry run:
 
 Arrival is the marker alone: the watchdog reads no sensors. The stream-router writes it when it handles a post-run rule's sensor for a `COMPLETED` date, so a rerun of that date (a drift rerun that resets `completedAt` included) gets no `POST_RUN_SENSOR_MISSING`. The date is the one the write's data names (`date`, and `hour` for an hourly run), plain rule key included: a post-run sensor without a valid `date` is reported as `SENSOR_INVALID` and records no marker, so its run date alerts. A write while the trigger row is `RUNNING` records nothing, so a sensor written only before completion alerts.
 
-What is not checked: a date more than 8 days before or 2 days after the current UTC date, so neither a `sensorTimeout` long enough to put the deadline past that lookback nor a rerun or backfill of a date older than 8 days is checked (raise an issue if you need one); a date whose deadline passed more than 24 hours ago, so after a watchdog outage, dates whose deadline is more than 24 hours old at the first pass after recovery are skipped; trigger rows under the other schedule ID (a pipeline that changed between `cron` and `stream`); calendar-excluded dates and dry-run pipelines. The watch window does not suppress the alert: it can come after the window has ended.
+What is not checked: a date more than 8 days before or 2 days after the current UTC date, so neither a `sensorTimeout` long enough to put the deadline past that lookback nor a rerun or backfill of a date older than 8 days is checked (raise an issue if you need one); a date whose deadline passed more than 24 hours ago, so after a watchdog outage, dates whose deadline is more than 24 hours old at the first pass after recovery are skipped; trigger rows under the other schedule ID (a pipeline that changed between `cron` and `stream`); calendar-excluded dates and dates of a dry run that have not started. The watch window does not suppress the alert: it can come after the window has ended.
 
 The marker makes the alert once per date. The watchdog writes it with `alerted` only after the publish succeeds, so a failed publish is retried on the next pass. The stream-router writes the same marker with `arrived` when a post-run rule's sensor is written for a `COMPLETED` date (inside the watch window or after it) under the rule's own key or its key with that date or hour, unless a marker is already there; a date with either marker is skipped. It expires 31 days after it is written, long after its date stops being checked.
 
