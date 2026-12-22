@@ -77,7 +77,7 @@ func TestRunLookupFails(t *testing.T) {
 		wantErr string // "" means the check returns no error
 	}{
 		{name: "no bad rows"},
-		{name: "bad key", wantErr: `run key "2026-03-10x" is not YYYY-MM-DD`,
+		{name: "bad key", wantErr: `run row "2026-03-10x" for`,
 			setup: func(_ *storetest.FakeDynamo, mem *storetest.Mem, id string) {
 				mem.Put("control", sItem("PK", types.PipelinePK(id), "SK", types.RunSK("2026-03-10x")))
 			}},
@@ -137,7 +137,7 @@ func TestHandleWatchdog_BadRunKey(t *testing.T) {
 
 	err := HandleWatchdog(context.Background(), d)
 
-	if err == nil || !strings.Contains(err.Error(), `run key "2026-03-10x"`) {
+	if err == nil || !strings.Contains(err.Error(), `run row "2026-03-10x"`) {
 		t.Fatalf("HandleWatchdog err = %v, want one naming the bad key", err)
 	}
 	var degraded []string

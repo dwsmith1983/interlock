@@ -458,11 +458,13 @@ func (s *Store) RunExists(ctx context.Context, pipelineID, runKey string) (bool,
 
 // ListRuns returns the pipeline's expected runs (RUN# rows) from fromDate
 // through toDate, hourly keys on toDate included, in SK order. A row written
-// without times (by hand) has zero times. A key that is not YYYY-MM-DD or
-// YYYY-MM-DDThh, or a time that is not RFC3339, is an error naming the
-// pipeline and key (and the attribute). Times are returned in UTC.
+// without times (by hand) has zero times. Times are returned in UTC. Every row
+// that does not read is a *BadRunRowError in the joined error, and the call
+// then returns no runs. A failed Query returns its error alone, without the
+// bad rows of the pages before it.
 func (s *Store) ListRuns(ctx context.Context, pipelineID, fromDate, toDate string) ([]types.RunRecord, error) {
 	var runs []types.RunRecord
+	var errs []error
 	err := QueryAll(ctx, s.Client, func(startKey map[string]ddbtypes.AttributeValue) *dynamodb.QueryInput {
 		return &dynamodb.QueryInput{
 			TableName:              &s.ControlTable,
@@ -476,17 +478,10 @@ func (s *Store) ListRuns(ctx context.Context, pipelineID, fromDate, toDate strin
 		}
 	}, func(items []map[string]ddbtypes.AttributeValue) error {
 		for _, item := range items {
-			var row runRow
-			if err := attributevalue.UnmarshalMap(item, &row); err != nil {
-				var sk string
-				if v, ok := item["SK"].(*ddbtypes.AttributeValueMemberS); ok {
-					sk = v.Value
-				}
-				return fmt.Errorf("unmarshal run row %q for %q: %w", sk, pipelineID, err)
-			}
-			rec, err := row.record(pipelineID)
+			rec, err := readRunRow(pipelineID, item)
 			if err != nil {
-				return err
+				errs = append(errs, err)
+				continue
 			}
 			runs = append(runs, rec)
 		}
@@ -495,24 +490,38 @@ func (s *Store) ListRuns(ctx context.Context, pipelineID, fromDate, toDate strin
 	if err != nil {
 		return nil, fmt.Errorf("query runs for %q: %w", pipelineID, err)
 	}
+	if len(errs) > 0 {
+		return nil, errors.Join(errs...)
+	}
 	return runs, nil
 }
 
+// readRunRow reads a RUN# item's key and times. A row that does not read is a
+// *BadRunRowError.
+func readRunRow(pipelineID string, item map[string]ddbtypes.AttributeValue) (types.RunRecord, error) {
+	var row runRow
+	if err := attributevalue.UnmarshalMap(item, &row); err != nil {
+		return types.RunRecord{}, &BadRunRowError{PipelineID: pipelineID, RunKey: strings.TrimPrefix(attrString(item, "SK"), types.RunSK("")),
+			Reason: "an attribute has the wrong type", Err: err}
+	}
+	return row.record(pipelineID)
+}
+
 // record reads the row's key and times. A key that is not YYYY-MM-DD or
-// YYYY-MM-DDThh, or a time that is not RFC3339, is an error.
+// YYYY-MM-DDThh, or a time that is not RFC3339, is a *BadRunRowError.
 func (r runRow) record(pipelineID string) (types.RunRecord, error) {
 	key := strings.TrimPrefix(r.SK, types.RunSK(""))
-	_, err := runKeyTime(key)
-	if err != nil {
-		return types.RunRecord{}, fmt.Errorf("run row for %q: %w", pipelineID, err)
+	if _, err := runKeyTime(key); err != nil {
+		return types.RunRecord{}, &BadRunRowError{PipelineID: pipelineID, RunKey: key, Reason: "the key is not YYYY-MM-DD or YYYY-MM-DDThh"}
 	}
+	var err error
 	parse := func(attr, v string) *time.Time {
 		if v == "" || err != nil {
 			return nil
 		}
 		t, perr := time.Parse(time.RFC3339, v)
-		if perr != nil {
-			err = fmt.Errorf("run row %q for %q: %s %q is not RFC3339: %w", key, pipelineID, attr, v, perr)
+		if perr != nil { // the parse error quotes the stored value, so it is left out
+			err = &BadRunRowError{PipelineID: pipelineID, RunKey: key, Reason: attr + " is not RFC3339"}
 			return nil
 		}
 		t = t.UTC()

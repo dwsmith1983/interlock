@@ -528,7 +528,7 @@ func TestReconcileRuns_FailedChangeLeavesTheRow(t *testing.T) {
 // TRIGGER# rows, creates nothing for that pipeline; a failed write loses only its own run. Each error is
 // returned and logged with its pipeline, and the last pipeline gets its rows.
 func TestReconcileRuns_PipelineErrorsDoNotStopOthers(t *testing.T) {
-	wantErr := map[string]string{"a-bad-key": `run key "2026-03-12x"`, "b-runs": "query failed",
+	wantErr := map[string]string{"a-bad-key": `run row "2026-03-12x"`, "b-runs": "query failed",
 		"c-cron": "cron throttled", "d-stream": "stream throttled", "e-write": "write throttled"}
 	wantRows := map[string]int{"a-bad-key": 1 /* the bad row */, "b-runs": 0, "c-cron": 0, "d-stream": 0, "e-write": 8, "f-healthy": 9}
 	var cfgs []types.PipelineConfig
