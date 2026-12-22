@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dwsmith1983/interlock/internal/store"
 	"github.com/dwsmith1983/interlock/pkg/schedule"
 )
 
@@ -39,7 +40,7 @@ func ResolveExecutionDate(sensorData map[string]interface{}) (string, *DateDefec
 		}
 		date = normalizeDate(v)
 		if _, err := time.Parse("2006-01-02", date); err != nil {
-			return "", &DateDefect{DateDefectBadDate, fmt.Sprintf("date %s is not YYYY-MM-DD or YYYYMMDD", quoteSensorValue(v))}
+			return "", &DateDefect{DateDefectBadDate, fmt.Sprintf("date %s is not YYYY-MM-DD or YYYYMMDD", store.QuoteValue(v))}
 		}
 	case float64:
 		return "", &DateDefect{DateDefectBadDate, "date is a DynamoDB Number; write date as a string, YYYY-MM-DD or YYYYMMDD"}
@@ -55,25 +56,12 @@ func ResolveExecutionDate(sensorData map[string]interface{}) (string, *DateDefec
 			return date, nil
 		}
 		if !IsValidExecutionDate(date + "T" + v) {
-			return "", &DateDefect{DateDefectBadHour, fmt.Sprintf("hour %s is not 00 to 23", quoteSensorValue(v))}
+			return "", &DateDefect{DateDefectBadHour, fmt.Sprintf("hour %s is not 00 to 23", store.QuoteValue(v))}
 		}
 		return date + "T" + v, nil
 	default:
 		return "", &DateDefect{DateDefectBadHour, "hour is not a string; write hour as a string, 00 to 23"}
 	}
-}
-
-// maxSensorValueBytes bounds the input bytes a DateDefect reason takes from a
-// sensor value; strconv.Quote may still expand control or invalid bytes.
-const maxSensorValueBytes = 64
-
-// quoteSensorValue quotes v, cut to maxSensorValueBytes and marked with ...
-// when longer; ToValidUTF8 drops a rune the cut splits.
-func quoteSensorValue(v string) string {
-	if len(v) <= maxSensorValueBytes {
-		return strconv.Quote(v)
-	}
-	return strconv.Quote(strings.ToValidUTF8(v[:maxSensorValueBytes], "")) + "..."
 }
 
 // normalizeDate converts YYYYMMDD to YYYY-MM-DD. Already-dashed dates pass through.

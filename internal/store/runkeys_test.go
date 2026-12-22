@@ -13,6 +13,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	ddbtypes "github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 
+	"github.com/dwsmith1983/interlock/internal/store"
 	"github.com/dwsmith1983/interlock/internal/store/storetest"
 	"github.com/dwsmith1983/interlock/pkg/types"
 )
@@ -265,9 +266,9 @@ func TestListRuns_BadTime(t *testing.T) {
 	if err == nil || runs != nil {
 		t.Fatalf("ListRuns = %v, %v; want no runs and an error for the unparseable cutoffAt", runs, err)
 	}
-	var parseErr *time.ParseError
-	if !errors.As(err, &parseErr) {
-		t.Errorf("error %q does not wrap the parse error", err)
+	var bad *store.BadRunRowError
+	if !errors.As(err, &bad) || bad.Reason != "cutoffAt is not RFC3339" {
+		t.Errorf("error %q is not a BadRunRowError for cutoffAt", err)
 	}
 	for _, want := range []string{`"p"`, "2026-03-10", "cutoffAt"} {
 		if !strings.Contains(err.Error(), want) {
