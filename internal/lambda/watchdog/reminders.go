@@ -141,9 +141,13 @@ func stopReminders(ctx context.Context, d *lambda.Deps, p store.Problem) error {
 // from the date's trigger row. A missed schedule clears once the run started
 // (runStarted), an SLA breach once the run finished, a manual rerun once the
 // row is not the COMPLETED one it was raised for, and the rest once a run
-// COMPLETED. It returns the trigger row it read, if any. A failed trigger read
-// is returned.
+// COMPLETED. A bad RUN# row clears once it reads or is gone (RunRowBad). It
+// returns the trigger row it read, if any. A failed read is returned.
 func problemCleared(ctx context.Context, d *lambda.Deps, cfg *types.PipelineConfig, m *types.Mapping, p store.Problem) (bool, *types.ControlRecord, error) {
+	if cfg != nil && p.RunKey != "" {
+		bad, err := d.Store.RunRowBad(ctx, p.PipelineID, p.RunKey)
+		return !bad, nil, err
+	}
 	if cfg == nil || !lambda.IsRepeatingType(p.Type) || lambda.IsExcludedDate(cfg, p.Date) ||
 		!m.Reminds(m.Criticality(p.PipelineID)) {
 		return true, nil, nil
@@ -205,6 +209,10 @@ func remindIfDue(ctx context.Context, d *lambda.Deps, m *types.Mapping, p store.
 	detail := map[string]interface{}{"problemType": p.Type, "firstSeen": p.FirstSeen,
 		"openFor": openFor(now.Sub(firstSeen)), "reminder": p.Count}
 	msg := fmt.Sprintf("%s open %s, reminder %d", p.Type, detail["openFor"], p.Count)
+	if p.RunKey != "" {
+		detail["runKey"] = store.QuoteValue(p.RunKey)
+		msg += ", RUN# row " + store.QuoteValue(p.RunKey)
+	}
 	if tr != nil && tr.Status == types.TriggerStatusRunning && clearsOnCompletion[p.Type] {
 		detail["rerunInProgress"] = true
 		msg += ", rerun in progress"

@@ -456,6 +456,38 @@ func (s *Store) RunExists(ctx context.Context, pipelineID, runKey string) (bool,
 	return out.Item != nil, nil
 }
 
+// RunRowBad reports whether the pipeline's RUN# row runKey is there and does
+// not read. runKey is the key as stored, so a key of any text is read back.
+// The read is strongly consistent, and a failed read is returned.
+func (s *Store) RunRowBad(ctx context.Context, pipelineID, runKey string) (bool, error) {
+	out, err := s.Client.GetItem(ctx, &dynamodb.GetItemInput{
+		TableName: &s.ControlTable,
+		Key: map[string]ddbtypes.AttributeValue{
+			"PK": &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK(pipelineID)},
+			"SK": &ddbtypes.AttributeValueMemberS{Value: types.RunSK(runKey)},
+		},
+		ConsistentRead: aws.Bool(true),
+	})
+	if err != nil {
+		return false, fmt.Errorf("get run row %s for %q: %w", QuoteValue(runKey), pipelineID, err)
+	}
+	if out.Item == nil {
+		return false, nil
+	}
+	_, err = readRunRow(pipelineID, out.Item)
+	return err != nil, nil
+}
+
+// OpenBadRunRowProblem opens the WATCHDOG_DEGRADED problem for the pipeline's
+// RUN# row runKey and returns it, or nil when it is open already. The row key
+// may hold any text, so a digest of it, "run-" and 16 hex digits, stands in
+// for the problem's date, and the key itself is kept in the runKey attribute.
+func (s *Store) OpenBadRunRowProblem(ctx context.Context, pipelineID, runKey string) (*Problem, error) {
+	sum := sha256.Sum256([]byte(runKey))
+	return s.putProblem(ctx, Problem{PipelineID: pipelineID, Date: "run-" + hex.EncodeToString(sum[:8]),
+		Type: string(types.EventWatchdogDegraded), RunKey: runKey})
+}
+
 // ListRuns returns the pipeline's expected runs (RUN# rows) from fromDate
 // through toDate, hourly keys on toDate included, in SK order. A row written
 // without times (by hand) has zero times. Times are returned in UTC. Every row

@@ -15,7 +15,8 @@ import (
 	"github.com/dwsmith1983/interlock/pkg/types"
 )
 
-// HandleWatchdog runs periodic health checks.
+// HandleWatchdog runs periodic health checks. A RUN# row that does not read
+// alerts once (badRunRowAlerts). Any other error in a check's tree fails it.
 func HandleWatchdog(ctx context.Context, d *lambda.Deps) error {
 	checks := []struct {
 		name string
@@ -35,17 +36,27 @@ func HandleWatchdog(ctx context.Context, d *lambda.Deps) error {
 
 	var errs []error
 	var failed []string
+	alerts := badRunRowAlerts{seen: map[[2]string]bool{}}
 	for _, c := range checks {
-		if err := c.fn(ctx, d); err != nil {
-			d.Logger.Error(c.name+" failed", "error", err)
-			errs = append(errs, fmt.Errorf("%s: %w", c.name, err))
+		err := c.fn(ctx, d)
+		if err == nil {
+			continue
+		}
+		d.Logger.Error(c.name+" failed", "error", err)
+		bad, other := splitBadRunRows(err)
+		if other = append(other, alerts.alert(ctx, d, bad)...); len(other) > 0 {
+			errs = append(errs, fmt.Errorf("%s: %w", c.name, errors.Join(other...)))
 			failed = append(failed, c.name)
 		}
 	}
 
+	if alerts.left > 0 {
+		d.Logger.Warn("bad RUN# row limit reached, rows left untried this pass", "limit", maxBadRunRowAlerts, "left", alerts.left)
+	}
 	if len(failed) > 0 {
 		if pubErr := lambda.PublishEvent(ctx, d, string(types.EventWatchdogDegraded), "", "", "",
-			fmt.Sprintf("watchdog checks failed: %s", strings.Join(failed, ", "))); pubErr != nil {
+			fmt.Sprintf("watchdog checks failed: %s", strings.Join(failed, ", ")),
+			map[string]interface{}{"kind": "check-failure", "checks": failed}); pubErr != nil {
 			d.Logger.Error("failed to publish watchdog degraded event", "error", pubErr)
 		}
 		return errors.Join(errs...)

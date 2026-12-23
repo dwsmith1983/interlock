@@ -25,11 +25,12 @@ const (
 // has not cleared. FirstSeen, LastSent and StoppedAt are RFC3339 UTC;
 // CompletedAt is the trigger row's completion a MANUAL_RERUN_REQUIRED was
 // raised for. StoppedAt is when a breaker row stopped its reminders, and Stop
-// is that breaker row, nil when there is none.
+// is that breaker row, nil when there is none. RunKey is the key of the RUN#
+// row a bad row problem is open for (OpenBadRunRowProblem), "" for any other.
 type Problem struct {
-	PipelineID, Schedule, Date, Type, FirstSeen, LastSent, CompletedAt, StoppedAt string
-	Count                                                                         int
-	Stop                                                                          *ReminderStop
+	PipelineID, Schedule, Date, Type, FirstSeen, LastSent, CompletedAt, StoppedAt, RunKey string
+	Count                                                                                 int
+	Stop                                                                                  *ReminderStop
 }
 
 // ReminderStop is a STOP_REMINDERS# breaker row: who wrote it and why, both
@@ -48,6 +49,7 @@ type problemRow struct {
 	Count       int    `dynamodbav:"count"`
 	CompletedAt string `dynamodbav:"completedAt,omitempty"`
 	StoppedAt   string `dynamodbav:"stoppedAt,omitempty"`
+	RunKey      string `dynamodbav:"runKey,omitempty"`
 	Live        string `dynamodbav:"live"`
 }
 
@@ -56,13 +58,20 @@ type problemRow struct {
 // RFC3339 UTC, so string order is time order) is replaced, as a new problem. The row's firstSeen and lastSent are the store's clock and its
 // count is 1; p's own FirstSeen, LastSent and Count are not used.
 func (s *Store) OpenProblem(ctx context.Context, p Problem) error {
+	_, err := s.putProblem(ctx, p)
+	return err
+}
+
+// putProblem is OpenProblem, returning the row it wrote, or nil when one was
+// open already.
+func (s *Store) putProblem(ctx context.Context, p Problem) (*Problem, error) {
 	now := s.now().UTC().Format(time.RFC3339)
 	item, err := attributevalue.MarshalMap(problemRow{
 		PK: types.PipelinePK(p.PipelineID), SK: types.ProblemSK(p.Date, p.Type), Schedule: p.Schedule,
-		FirstSeen: now, LastSent: now, Count: 1, CompletedAt: p.CompletedAt, Live: types.LiveProblem,
+		FirstSeen: now, LastSent: now, Count: 1, CompletedAt: p.CompletedAt, RunKey: p.RunKey, Live: types.LiveProblem,
 	})
 	if err != nil {
-		return fmt.Errorf("marshal problem %q/%s/%s: %w", p.PipelineID, p.Date, p.Type, err)
+		return nil, fmt.Errorf("marshal problem %q/%s/%s: %w", p.PipelineID, p.Date, p.Type, err)
 	}
 	in := &dynamodb.PutItemInput{TableName: &s.ControlTable, Item: item, ConditionExpression: aws.String("attribute_not_exists(PK)")}
 	if p.CompletedAt != "" {
@@ -71,10 +80,14 @@ func (s *Store) OpenProblem(ctx context.Context, p Problem) error {
 	}
 	_, err = s.Client.PutItem(ctx, in)
 	var ccfe *ddbtypes.ConditionalCheckFailedException
-	if err != nil && !errors.As(err, &ccfe) {
-		return fmt.Errorf("open problem %q/%s/%s: %w", p.PipelineID, p.Date, p.Type, err)
+	if errors.As(err, &ccfe) {
+		return nil, nil
 	}
-	return nil
+	if err != nil {
+		return nil, fmt.Errorf("open problem %q/%s/%s: %w", p.PipelineID, p.Date, p.Type, err)
+	}
+	p.FirstSeen, p.LastSent, p.Count = now, now, 1
+	return &p, nil
 }
 
 // ListOpenProblems returns every PROBLEM# row on the live index, each with the
@@ -106,7 +119,7 @@ func (s *Store) ListOpenProblems(ctx context.Context) ([]Problem, error) {
 			date, eventType, _ := strings.Cut(strings.TrimPrefix(row.SK, problemPrefix), "#")
 			problems = append(problems, Problem{
 				PipelineID: strings.TrimPrefix(row.PK, "PIPELINE#"), Schedule: row.Schedule, Date: date, Type: eventType,
-				FirstSeen: row.FirstSeen, LastSent: row.LastSent, CompletedAt: row.CompletedAt, StoppedAt: row.StoppedAt, Count: row.Count,
+				FirstSeen: row.FirstSeen, LastSent: row.LastSent, CompletedAt: row.CompletedAt, StoppedAt: row.StoppedAt, RunKey: row.RunKey, Count: row.Count,
 			})
 		}
 		return nil
