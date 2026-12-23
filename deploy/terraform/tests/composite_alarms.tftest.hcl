@@ -40,6 +40,7 @@ run "components_notify_once_with_topics" {
       } == {
       alerting = toset([
         "test-interlock-alert_dispatcher-errors",
+        "test-interlock-rule-alert_bad_run_row-failed-invocations",
         "test-interlock-rule-alert_events-failed-invocations",
         "test-interlock-rule-cw_alarm_alert-failed-invocations",
         "test-interlock-rule-sns_critical-failed-invocations",
@@ -153,10 +154,11 @@ run "alerting_component_without_topics" {
   assert {
     condition = toset(flatten(regexall("ALARM\\(\"([^\"]+)\"\\)", aws_cloudwatch_composite_alarm.component["alerting"].alarm_rule))) == toset([
       "test-interlock-alert_dispatcher-errors",
+      "test-interlock-rule-alert_bad_run_row-failed-invocations",
       "test-interlock-rule-alert_events-failed-invocations",
       "test-interlock-rule-cw_alarm_alert-failed-invocations",
     ])
-    error_message = "Without topics the alerting composite must name only the dispatcher and the two alert rules."
+    error_message = "Without topics the alerting composite must name only the dispatcher and the three alert rules."
   }
 
   assert {

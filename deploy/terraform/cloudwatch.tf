@@ -40,6 +40,10 @@ locals {
       name = aws_cloudwatch_event_rule.alert_events.name
       bus  = aws_cloudwatch_event_bus.interlock.name
     }
+    alert_bad_run_row = {
+      name = aws_cloudwatch_event_rule.alert_bad_run_row.name
+      bus  = aws_cloudwatch_event_bus.interlock.name
+    }
     cw_alarm_alert = {
       name = aws_cloudwatch_event_rule.cw_alarm_alert.name
       bus  = null

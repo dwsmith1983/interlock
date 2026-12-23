@@ -47,6 +47,7 @@ make -f deploy/localstack/Makefile localstack-down
 | EventBridge bus | `local-interlock-events` |
 | EventBridge rule | `local-interlock-events-to-sink` → event-sink Lambda (an event it could not deliver goes to `local-interlock-event-sink-delivery-dlq`, after up to an hour of retries for a retryable error) |
 | EventBridge rule | `local-interlock-events-to-alerts` → SQS alerts queue |
+| EventBridge rule | `local-interlock-bad-run-row-to-alerts` (`WATCHDOG_DEGRADED` with `kind: bad-run-row`) → SQS alerts queue |
 | SQS | `local-interlock-alerts`, `local-interlock-alert-dlq`, `local-interlock-event-sink-dlq`, `local-interlock-event-sink-delivery-dlq`, `local-interlock-alerts-capture` (e2e) |
 | SQS redrive | `local-interlock-alerts` → `local-interlock-alert-dlq` after 10 receives |
 | Lambda failure destination | event-sink → `local-interlock-event-sink-dlq` (an event that failed every try) |

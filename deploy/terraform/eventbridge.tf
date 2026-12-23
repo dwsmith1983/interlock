@@ -179,6 +179,28 @@ resource "aws_cloudwatch_event_target" "alert_sqs" {
   arn            = aws_sqs_queue.alert.arn
 }
 
+# The WATCHDOG_DEGRADED of a RUN# row that cannot be read also goes to Slack.
+# A check failure (kind check-failure) stays out.
+resource "aws_cloudwatch_event_rule" "alert_bad_run_row" {
+  name           = "${var.environment}-interlock-alert-bad-run-row"
+  description    = "Route the WATCHDOG_DEGRADED of an unreadable RUN# row to SQS for Slack delivery"
+  event_bus_name = aws_cloudwatch_event_bus.interlock.name
+  tags           = var.tags
+
+  event_pattern = jsonencode({
+    source      = ["interlock"]
+    detail-type = ["WATCHDOG_DEGRADED"]
+    detail      = { detail = { kind = ["bad-run-row"] } }
+  })
+}
+
+resource "aws_cloudwatch_event_target" "alert_bad_run_row_sqs" {
+  rule           = aws_cloudwatch_event_rule.alert_bad_run_row.name
+  event_bus_name = aws_cloudwatch_event_bus.interlock.name
+  target_id      = "alert-sqs"
+  arn            = aws_sqs_queue.alert.arn
+}
+
 # -----------------------------------------------------------------------------
 # EventBridge rules: problem events -> SNS topics of their criticality
 # -----------------------------------------------------------------------------

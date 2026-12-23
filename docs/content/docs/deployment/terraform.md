@@ -250,7 +250,7 @@ The module creates CloudWatch metric alarms across six categories, and four comp
 | Step Functions failures | One for the pipeline state machine | `ExecutionsFailed >= 1` per 5-minute period |
 | DLQ depth | One per dead-letter queue (6 total) | `ApproximateNumberOfMessagesVisible >= 1` |
 | Stream iterator age | One for the stream-router function (covers both the control and joblog streams) | `IteratorAge >= 300,000ms` (5 minutes) |
-| Alert rule delivery | One per rule that sends alerts to the alert queue (`alert_events`, `cw_alarm_alert`) or to the SNS topics of a level (`sns_<level>`) | `FailedInvocations >= 1` per 5-minute period |
+| Alert rule delivery | One per rule that sends alerts to the alert queue (`alert_events`, `alert_bad_run_row`, `cw_alarm_alert`) or to the SNS topics of a level (`sns_<level>`) | `FailedInvocations >= 1` per 5-minute period |
 | Watchdog heartbeat | One for the watchdog function | `Invocations < 1` in every 5-minute period for `watchdog_heartbeat_minutes` (default 15); no data counts as breaching |
 
 The heartbeat alarm fires when the watchdog stops running, for example when its schedule rule is disabled or stalls after an apply. Its `Errors` alarm cannot show that, since a function that is not invoked has no errors. It fires after about `watchdog_heartbeat_minutes` without an invocation, and up to about 10 minutes more because of how CloudWatch evaluates missing data. To check it on a deployed stack, disable the `{env}-interlock-watchdog` rule: the alarm goes to `ALARM`, and the Slack message of the `{env}-interlock-component-watchdog` composite arrives within that time.
@@ -266,7 +266,7 @@ One fault often raises several alarms: a failing stream-router raises its `Error
 | Stream | `{env}-interlock-component-stream` | `{env}-interlock-stream_router-errors`, `{env}-interlock-stream-router-iterator-age` |
 | Execution | `{env}-interlock-component-execution` | `{env}-interlock-orchestrator-errors`, `{env}-interlock-sfn-failures` |
 | Watchdog | `{env}-interlock-component-watchdog` | `{env}-interlock-watchdog-errors`, `{env}-interlock-watchdog-heartbeat` |
-| Alerting | `{env}-interlock-component-alerting` | `{env}-interlock-alert_dispatcher-errors` and every `{env}-interlock-rule-<rule>-failed-invocations` alarm (`alert_events`, `cw_alarm_alert`, and `sns_<level>` for each level with topics) |
+| Alerting | `{env}-interlock-component-alerting` | `{env}-interlock-alert_dispatcher-errors` and every `{env}-interlock-rule-<rule>-failed-invocations` alarm (`alert_events`, `alert_bad_run_row`, `cw_alarm_alert`, and `sns_<level>` for each level with topics) |
 
 The other alarms notify alone, as before:
 
@@ -366,6 +366,7 @@ The ASL definition is at `deploy/statemachine.asl.json` and uses `templatefile()
 | Watchdog schedule | `{env}-interlock-watchdog` | Invokes the watchdog Lambda on a recurring schedule (default bus) |
 | All-events rule | `{env}-interlock-all-events` | Sends every Interlock event to the event-sink |
 | Alert-events rule | `{env}-interlock-alert-events` | Sends alert events to the alert queue |
+| Bad RUN# row alert rule | `{env}-interlock-alert-bad-run-row` | Sends the `WATCHDOG_DEGRADED` of an unreadable `RUN#` row (`kind: bad-run-row`) to the alert queue |
 | SNS level rules | `{env}-interlock-sns-<level>` | Sends a level's problem events to its SNS topics (one rule per level with topics in `alert_sns_topic_arns`) |
 | Alarm log rule | `{env}-interlock-cw-alarm-log` | Sends every alarm state change to the event-sink (default bus) |
 | Alarm alert rule | `{env}-interlock-cw-alarm-alert` | Sends changes to `ALARM` of the component composites and the alarms that notify alone to the alert queue (default bus) |

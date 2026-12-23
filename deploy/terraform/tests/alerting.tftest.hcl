@@ -146,7 +146,7 @@ run "alert_rules_alarm_on_failed_invocations" {
 
   assert {
     condition = alltrue([
-      for k in ["alert_events", "cw_alarm_alert"] :
+      for k in ["alert_bad_run_row", "alert_events", "cw_alarm_alert"] :
       aws_cloudwatch_metric_alarm.alert_rule_failed_invocations[k].namespace == "AWS/Events" &&
       aws_cloudwatch_metric_alarm.alert_rule_failed_invocations[k].metric_name == "FailedInvocations" &&
       aws_cloudwatch_metric_alarm.alert_rule_failed_invocations[k].threshold == 1 &&
@@ -161,6 +161,14 @@ run "alert_rules_alarm_on_failed_invocations" {
       RuleName     = "test-interlock-alert-events"
     })
     error_message = "The alert_events alarm must watch that rule on the interlock bus."
+  }
+
+  assert {
+    condition = aws_cloudwatch_metric_alarm.alert_rule_failed_invocations["alert_bad_run_row"].dimensions == tomap({
+      EventBusName = "test-interlock-events"
+      RuleName     = "test-interlock-alert-bad-run-row"
+    })
+    error_message = "The alert_bad_run_row alarm must watch that rule on the interlock bus."
   }
 
   assert {

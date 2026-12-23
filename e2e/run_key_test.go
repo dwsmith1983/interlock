@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -46,6 +47,11 @@ func TestScenarioBadRunKey(t *testing.T) {
 	}
 	if problemRow(t, bad, e.Date, degraded) == nil {
 		t.Fatal("no open problem for the bad row")
+	}
+	waitFor(t, deliverTimeout, "the bad row alert on Slack", func() bool { return len(slackCalls(t, bad)) > 0 })
+	if calls := slackCalls(t, bad); len(calls) != 1 || !strings.Contains(calls[0].Text, "*WATCHDOG_DEGRADED*") ||
+		!strings.Contains(calls[0].Text, strconv.Quote(badKey)) {
+		t.Fatalf("Slack posts for %s = %+v, want one WATCHDOG_DEGRADED naming %s", bad, calls, strconv.Quote(badKey))
 	}
 
 	advanceTo(t, passAt(6))

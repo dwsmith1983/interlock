@@ -50,6 +50,7 @@ resource "aws_sqs_queue_policy" "alert" {
         ArnEquals = {
           "aws:SourceArn" = [
             aws_cloudwatch_event_rule.alert_events.arn,
+            aws_cloudwatch_event_rule.alert_bad_run_row.arn,
             aws_cloudwatch_event_rule.cw_alarm_alert.arn,
           ]
         }

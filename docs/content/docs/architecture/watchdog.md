@@ -284,7 +284,7 @@ If the watchdog stops running (its rule is disabled or stalls, or invocations st
 
 All ten checks run independently in sequence. An error in any check does not prevent the remaining checks from running. Errors are collected into an aggregate error and returned to the Lambda runtime.
 
-A `RUN#` row that cannot be read does not fail its check: it alerts once, as described below. When one or more checks fail for any other reason, the watchdog publishes a `WATCHDOG_DEGRADED` event to EventBridge on each pass, whose message lists the failed check names and whose detail carries `kind: check-failure` and `checks`, the same names as a list. Its `pipelineId` is empty, so the event-sink stores it under the PK `PIPELINE#`. The event-sink records it. It is not on the module's alert rule, so it does not reach Slack, but an event with no pipeline is `critical`, so it goes to the `critical` SNS topics when `alert_sns_topic_arns` sets them (see [Paging by Criticality](../../reference/alerting/#paging-by-criticality)). Add a rule on the bus only to route it to other targets. It has no `problemKey`, since it names no pipeline or date.
+A `RUN#` row that cannot be read does not fail its check: it alerts once, as described below. When one or more checks fail for any other reason, the watchdog publishes a `WATCHDOG_DEGRADED` event to EventBridge on each pass, whose message lists the failed check names and whose detail carries `kind: check-failure` and `checks`, the same names as a list. Its `pipelineId` is empty, so the event-sink stores it under the PK `PIPELINE#`. The event-sink records it. It is not on the module's alert rule, and the rule `{environment}-interlock-alert-bad-run-row` sends `WATCHDOG_DEGRADED` to Slack only with `kind: bad-run-row`, so it does not reach Slack, but an event with no pipeline is `critical`, so it goes to the `critical` SNS topics when `alert_sns_topic_arns` sets them (see [Paging by Criticality](../../reference/alerting/#paging-by-criticality)). Add a rule on the bus only to route it to other targets. It has no `problemKey`, since it names no pipeline or date.
 
 ```json
 {
@@ -305,7 +305,7 @@ A `RUN#` row that cannot be read does not fail its check: it alerts once, as des
 
 A `RUN#` row the watchdog reads (8 days before to 2 days after today, UTC) cannot be read when its key is not `YYYY-MM-DD` or `YYYY-MM-DDThh`, a time attribute (`startBy`, `cutoffAt`, `slaWarningAt`, `slaBreachAt`) is not RFC3339, or an attribute has the wrong type. The start-by, cutoff and SLA scheduling checks skip that pipeline until the row is fixed or deleted, and every unreadable row of the pipeline is reported, not only the first.
 
-For each such row the watchdog opens a problem and publishes one `WATCHDOG_DEGRADED` for the pipeline, however many checks read the row and however many passes or Lambda retries follow. It is not on the module's alert rule, so it does not reach Slack. It carries the pipeline's `criticality`, so it goes to the SNS topics of its level, and the event-sink records it with its detail:
+For each such row the watchdog opens a problem and publishes one `WATCHDOG_DEGRADED` for the pipeline, however many checks read the row and however many passes or Lambda retries follow. The rule `{environment}-interlock-alert-bad-run-row` sends it to the alert queue (Slack). It carries the pipeline's `criticality`, so it goes to the SNS topics of its level, and the event-sink records it with its detail:
 
 - `kind`: `bad-run-row`
 - `runKey`: the row key, quoted, cut to its first 64 bytes and marked with `...` when longer
@@ -315,7 +315,7 @@ Its `date` is `run-` and 16 hex digits of the key's SHA-256, since the key can h
 
 A failed problem write fails the check that read the row and is reported as a check failure, as is any other error that check met beside the unreadable rows. A failed publish deletes the problem again, so the next pass sends the alert. One pass tries at most 20 rows whose problem is not open yet, counting the tries that fail, and logs a warning with how many rows it left untried. Later passes try those. A pass whose `RUN#` read for the pipeline fails sees none of its rows: the problem stays open and its first alert is not sent again. A read that fails while the pass checks whether the row is fixed is logged as a warning, and the problem stays open.
 
-To delete the row by hand, take the key from the text of the Slack reminder (`ALERT_REMINDER`, at levels that remind) or from `runKey` in the events table (strip the quotes and any escapes), or list the pipeline's `RUN#` rows:
+To delete the row by hand, take the key from the text of the Slack alert or reminder, or from `runKey` in the events table (strip the quotes and any escapes), or list the pipeline's `RUN#` rows:
 
 ```sh
 aws dynamodb query --table-name <environment>-interlock-control \

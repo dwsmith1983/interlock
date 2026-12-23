@@ -53,6 +53,21 @@ run "level_rules_send_problems_to_their_topics" {
     error_message = "JOB_RUNNING_LONG must go to Slack (and, by the list above, not to SNS)."
   }
 
+  # Only the unreadable RUN# row's WATCHDOG_DEGRADED goes to Slack, through a rule of its own.
+  assert {
+    condition = (
+      !contains(jsondecode(aws_cloudwatch_event_rule.alert_events.event_pattern)["detail-type"], "WATCHDOG_DEGRADED") &&
+      aws_cloudwatch_event_rule.alert_bad_run_row.name == "test-interlock-alert-bad-run-row" &&
+      aws_cloudwatch_event_rule.alert_bad_run_row.event_bus_name == "test-interlock-events" &&
+      jsonencode(jsondecode(aws_cloudwatch_event_rule.alert_bad_run_row.event_pattern)) == jsonencode({
+        detail = { detail = { kind = ["bad-run-row"] } }, detail-type = ["WATCHDOG_DEGRADED"], source = ["interlock"]
+      }) &&
+      aws_cloudwatch_event_target.alert_bad_run_row_sqs.rule == "test-interlock-alert-bad-run-row" &&
+      aws_cloudwatch_event_target.alert_bad_run_row_sqs.event_bus_name == "test-interlock-events"
+    )
+    error_message = "WATCHDOG_DEGRADED must go to the alert queue only with kind bad-run-row, by its own rule."
+  }
+
   # Keyed by position: a topic created in the same apply has no ARN at plan.
   assert {
     condition = (
@@ -156,7 +171,7 @@ run "no_topics_means_no_level_rules" {
     condition = (
       length(aws_cloudwatch_event_rule.sns_level) == 0 &&
       length(aws_cloudwatch_event_target.sns) == 0 &&
-      keys(aws_cloudwatch_metric_alarm.alert_rule_failed_invocations) == ["alert_events", "cw_alarm_alert"]
+      keys(aws_cloudwatch_metric_alarm.alert_rule_failed_invocations) == ["alert_bad_run_row", "alert_events", "cw_alarm_alert"]
     )
     error_message = "Without topics there must be no level rules, targets or their alarms."
   }

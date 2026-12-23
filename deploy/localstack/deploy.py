@@ -105,6 +105,7 @@ E2E_ALERT_RETRY_MAX_SECONDS = "2"
 EVENT_BUS_NAME = f"{PREFIX}-events"
 RULE_ALL_EVENTS = f"{PREFIX}-events-to-sink"
 RULE_ALERT_EVENTS = f"{PREFIX}-events-to-alerts"
+RULE_ALERT_BAD_RUN_ROW = f"{PREFIX}-bad-run-row-to-alerts"
 
 # SQS, as alert_dlq and alert in deploy/terraform/alerting.tf and
 # event_sink_dlq in lambda.tf
@@ -549,24 +550,31 @@ def ensure_event_rule_to_sink(event_sink_arn: str) -> None:
 
 def ensure_event_rule_to_alerts(alert_queue_arn: str, capture_queue_arn: str | None) -> None:
     events = _client("events")
-    pattern = {
-        "source": ["interlock"],
-        "detail-type": ALERT_DETAIL_TYPES,
+    # As alert_events and alert_bad_run_row in deploy/terraform/eventbridge.tf:
+    # WATCHDOG_DEGRADED goes to Slack only for a RUN# row that cannot be read.
+    rules = {
+        RULE_ALERT_EVENTS: {"source": ["interlock"], "detail-type": ALERT_DETAIL_TYPES},
+        RULE_ALERT_BAD_RUN_ROW: {
+            "source": ["interlock"],
+            "detail-type": ["WATCHDOG_DEGRADED"],
+            "detail": {"detail": {"kind": ["bad-run-row"]}},
+        },
     }
-    events.put_rule(
-        Name=RULE_ALERT_EVENTS,
-        EventBusName=EVENT_BUS_NAME,
-        EventPattern=json.dumps(pattern),
-        State="ENABLED",
-        Description="Route alert-worthy interlock events to SQS",
-    )
-    events.put_targets(
-        Rule=RULE_ALERT_EVENTS,
-        EventBusName=EVENT_BUS_NAME,
-        Targets=[{"Id": "alert-sqs", "Arn": alert_queue_arn}]
-        + ([{"Id": "alert-capture", "Arn": capture_queue_arn}] if capture_queue_arn else []),
-    )
-    print(f"  [events] rule {RULE_ALERT_EVENTS} -> alert SQS")
+    for name, pattern in rules.items():
+        events.put_rule(
+            Name=name,
+            EventBusName=EVENT_BUS_NAME,
+            EventPattern=json.dumps(pattern),
+            State="ENABLED",
+            Description="Route alert-worthy interlock events to SQS",
+        )
+        events.put_targets(
+            Rule=name,
+            EventBusName=EVENT_BUS_NAME,
+            Targets=[{"Id": "alert-sqs", "Arn": alert_queue_arn}]
+            + ([{"Id": "alert-capture", "Arn": capture_queue_arn}] if capture_queue_arn else []),
+        )
+        print(f"  [events] rule {name} -> alert SQS")
 
 
 def ensure_sns_routing() -> None:
@@ -683,7 +691,7 @@ def delete_event_resources() -> None:
                 raise
 
     sns_rules = tuple(_sns_rule_name(level) for level in SNS_LEVELS)
-    for rule_name in (RULE_ALL_EVENTS, RULE_ALERT_EVENTS, *sns_rules):
+    for rule_name in (RULE_ALL_EVENTS, RULE_ALERT_EVENTS, RULE_ALERT_BAD_RUN_ROW, *sns_rules):
         try:
             targets = events.list_targets_by_rule(Rule=rule_name, EventBusName=EVENT_BUS_NAME)
             ids = [t["Id"] for t in targets.get("Targets", [])]
