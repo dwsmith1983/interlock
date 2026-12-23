@@ -158,7 +158,7 @@ func alertEmoji(detailType string) string {
 		string(types.EventRelativeSLABreach), string(types.EventIrregularScheduleMissed),
 		string(types.EventPostRunFailed), string(types.EventPostRunDrift),
 		string(types.EventBaselineCaptureFailed), string(types.EventInfraAlarm),
-		string(types.EventManualRerunRequired), string(types.EventAlertReminder):
+		string(types.EventManualRerunRequired), string(types.EventAlertReminder), string(types.EventWatchdogDegraded):
 		return "\xf0\x9f\x94\xb4" // red circle
 	case string(types.EventSLAWarning), string(types.EventRelativeSLAWarning), string(types.EventJobRunningLong):
 		return "\xf0\x9f\x9f\xa1" // yellow circle

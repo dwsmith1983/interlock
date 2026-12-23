@@ -309,7 +309,7 @@ The Terraform module creates CloudWatch alarms across six categories to monitor 
 | SFN failures | 1 (pipeline state machine) | `ExecutionsFailed` | `>= 1` per 5-minute period |
 | DLQ depth | 6 (control, joblog, alert, event-sink, event-sink delivery and SLA schedule queues) | `ApproximateNumberOfMessagesVisible` | `>= 1` |
 | Stream iterator age | 1 (stream-router, covers the control and joblog streams) | `IteratorAge` | `>= 300,000ms` (5 min) |
-| Alert rule delivery | 2 (`alert_events` and `cw_alarm_alert` rules to the alert queue), plus one per level rule of `alert_sns_topic_arns` | `FailedInvocations` | `>= 1` per 5-minute period |
+| Alert rule delivery | 3 (`alert_events`, `alert_bad_run_row` and `cw_alarm_alert` rules to the alert queue), plus one per level rule of `alert_sns_topic_arns` | `FailedInvocations` | `>= 1` per 5-minute period |
 | Watchdog heartbeat | 1 (watchdog function, fires when it stops running) | `Invocations` | `< 1` per 5-minute period for `watchdog_heartbeat_minutes` (default 15); no data counts as breaching |
 
 Four composite alarms, `{env}-interlock-component-<component>` for `stream`, `execution`, `watchdog` and `alerting`, group the alarms that clear by themselves, so one fault notifies once. The DLQ depth alarms and the sla-monitor and event-sink `Errors` alarms notify alone.
