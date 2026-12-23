@@ -3,26 +3,25 @@
 package e2e
 
 import (
-	"strings"
+	"strconv"
 	"testing"
 	"time"
-
-	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/service/lambda"
 
 	"github.com/dwsmith1983/interlock/pkg/types"
 )
 
 // TestScenarioBadRunKey: pipeline A has a RUN# row for its date and one whose
 // key is the date plus "x", inside the dates the watchdog reads; pipeline B
-// is healthy. Both miss their 08:00 start-by. The 08:05 pass fails, naming
-// the bad key, and publishes WATCHDOG_DEGRADED for the start-by check; B
-// still gets its SCHEDULE_MISSED and A gets none. With the bad row deleted,
-// the 08:10 pass succeeds and A gets its SCHEDULE_MISSED.
+// is healthy. Both miss their 08:00 start-by. The 08:05 pass succeeds: B gets
+// its SCHEDULE_MISSED, A gets one WATCHDOG_DEGRADED naming the bad key, an
+// open problem and no SCHEDULE_MISSED. The 08:06 pass sends A no second
+// WATCHDOG_DEGRADED. With the bad row deleted, the 08:10 pass clears the
+// problem and A gets its SCHEDULE_MISSED.
 func TestScenarioBadRunKey(t *testing.T) {
 	const bad, good = "bad-run-key", "bad-run-key-healthy"
 	start, date := startDay(t)
 	badKey := date + "x"
+	degraded := string(types.EventWatchdogDegraded)
 	for _, id := range []string{bad, good} {
 		cfg := scenarioConfig(id)
 		cfg.Schedule.Cron = "0 8 * * *"
@@ -38,44 +37,24 @@ func TestScenarioBadRunKey(t *testing.T) {
 	}
 
 	advanceTo(t, passAt(5))
-	if payload := invokeWatchdogFailing(t); !strings.Contains(payload, badKey) {
-		t.Errorf("watchdog error = %s, want it to name %s", payload, badKey)
-	}
-
+	invokeWatchdog(t)
 	waitEvents(t, good, date, map[string]int{missed: 1})
-	waitFor(t, deliverTimeout, "WATCHDOG_DEGRADED for the start-by check", func() bool {
-		for _, e := range events(t, "") {
-			if e.Type == string(types.EventWatchdogDegraded) && !e.At.Before(passAt(5)) && strings.Contains(e.Message, "missed-schedules") {
-				return true
-			}
-		}
-		return false
-	})
-	if evs := events(t, bad); len(evs) != 0 {
-		t.Fatalf("%s events = %+v, want none while its bad row is there", bad, evs)
+	waitEventCounts(t, bad, map[string]int{degraded: 1})
+	e := events(t, bad)[0]
+	if e.Detail["kind"] != "bad-run-row" || e.Detail["runKey"] != strconv.Quote(badKey) {
+		t.Fatalf("event = %+v, want the bad row's kind and quoted key", e)
+	}
+	if problemRow(t, bad, e.Date, degraded) == nil {
+		t.Fatal("no open problem for the bad row")
 	}
 
+	advanceTo(t, passAt(6))
+	invokeWatchdog(t)
 	deleteControlRow(t, types.PipelinePK(bad), types.RunSK(badKey))
 	advanceTo(t, passAt(10))
 	invokeWatchdog(t)
-	waitEvents(t, bad, date, map[string]int{missed: 1})
-	if at := events(t, bad)[0].At; at.Before(passAt(10)) {
-		t.Fatalf("%s %s at %s, want it from the 08:10 pass", bad, missed, at)
+	waitEventCounts(t, bad, map[string]int{degraded: 1, missed: 1})
+	if problemRow(t, bad, e.Date, degraded) != nil {
+		t.Error("problem for the deleted row still open")
 	}
-}
-
-// invokeWatchdogFailing runs one watchdog pass that must end in a function
-// error, and returns the error payload.
-func invokeWatchdogFailing(t *testing.T) string {
-	t.Helper()
-	ctx, cancel := callCtx()
-	defer cancel()
-	out, err := lambdaAPI.Invoke(ctx, &lambda.InvokeInput{FunctionName: aws.String(watchdogFn), Payload: []byte("{}")})
-	if err != nil {
-		t.Fatalf("invoke %s: %v", watchdogFn, err)
-	}
-	if out.FunctionError == nil {
-		t.Fatalf("invoke %s succeeded, want a function error", watchdogFn)
-	}
-	return string(out.Payload)
 }

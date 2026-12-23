@@ -128,29 +128,6 @@ func TestRunLookupFails(t *testing.T) {
 	}
 }
 
-// TestHandleWatchdog_BadRunKey: a RUN# row whose key is not a run date fails
-// the three checks that read RUN# rows, so the pass publishes one
-// WATCHDOG_DEGRADED naming them and returns the error.
-func TestHandleWatchdog_BadRunKey(t *testing.T) {
-	d, mem, rec := slaDeps(t, "", "")
-	mem.Put("control", sItem("PK", types.PipelinePK("p"), "SK", types.RunSK("2026-03-10x")))
-
-	err := HandleWatchdog(context.Background(), d)
-
-	if err == nil || !strings.Contains(err.Error(), `run row "2026-03-10x"`) {
-		t.Fatalf("HandleWatchdog err = %v, want one naming the bad key", err)
-	}
-	var degraded []string
-	for i, evt := range rec.events {
-		if evt == string(types.EventWatchdogDegraded) {
-			degraded = append(degraded, rec.details[i].Message)
-		}
-	}
-	if want := []string{"watchdog checks failed: missed-schedules, sla-scheduling, trigger-deadlines"}; !slices.Equal(degraded, want) {
-		t.Fatalf("WATCHDOG_DEGRADED messages = %q, want %q", degraded, want)
-	}
-}
-
 // failRunQuery makes every RUN# Query for pipeline id fail.
 func failRunQuery(fake *storetest.FakeDynamo, _ *storetest.Mem, id string) {
 	query := fake.QueryFn

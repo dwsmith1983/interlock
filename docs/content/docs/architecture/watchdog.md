@@ -89,7 +89,7 @@ A `RUNNING` row of a dry-run pipeline belongs to a run that started before the s
 
 ## Missed Schedule Detection
 
-For a cron pipeline the cron time is a start-by checkpoint, not a trigger. The watchdog checks each expected run date (a `RUN#` row written by the user) and alerts when the job has not started by then. A `RUN#` row inside the dates the watchdog reads (8 days before to 2 days after today, UTC) whose key is not a run date stops the start-by, cutoff and SLA checks for its pipeline (for a dry run, only the SLA check), and the watchdog reports `WATCHDOG_DEGRADED` on each pass while the other pipelines are still checked. A row outside those dates is not read.
+For a cron pipeline the cron time is a start-by checkpoint, not a trigger. The watchdog checks each expected run date (a `RUN#` row written by the user) and alerts when the job has not started by then. A `RUN#` row inside the dates the watchdog reads (8 days before to 2 days after today, UTC) whose key is not a run date stops the start-by, cutoff and SLA checks for its pipeline (for a dry run, only the SLA check) and alerts once (see [Unreadable RUN# Rows](#unreadable-run-rows)), while the other pipelines are still checked. A row outside those dates is not read.
 
 ### Algorithm
 
@@ -98,8 +98,8 @@ Load all pipeline configs (via config cache)
 
 For each pipeline with schedule.cron that is not a dry run:
   List RUN# keys from 8 days before to 2 days after today (UTC)
-  (a key that is not a run date, or a failed read, is logged, skips the
-  pipeline and fails the check)
+  (an unreadable row skips the pipeline and alerts once, see Unreadable
+  RUN# Rows. A failed read is logged, skips the pipeline and fails the check)
   No keys → skip the pipeline
 
   For each key:
@@ -284,7 +284,7 @@ If the watchdog stops running (its rule is disabled or stalls, or invocations st
 
 All ten checks run independently in sequence. An error in any check does not prevent the remaining checks from running. Errors are collected into an aggregate error and returned to the Lambda runtime.
 
-When one or more checks fail, the watchdog publishes a `WATCHDOG_DEGRADED` event to EventBridge whose message lists the failed check names. It has no inner `detail`, and `pipelineId` is empty, so the event-sink stores it under the PK `PIPELINE#`. The event-sink records it. It is not on the module's alert rule, so it does not reach Slack, but an event with no pipeline is `critical`, so it goes to the `critical` SNS topics when `alert_sns_topic_arns` sets them (see [Paging by Criticality](../../reference/alerting/#paging-by-criticality)). Add a rule on the bus only to route it to other targets. It has no `problemKey`, since it names no pipeline or date.
+A `RUN#` row that cannot be read does not fail its check: it alerts once, as described below. When one or more checks fail for any other reason, the watchdog publishes a `WATCHDOG_DEGRADED` event to EventBridge on each pass, whose message lists the failed check names and whose detail carries `kind: check-failure` and `checks`, the same names as a list. Its `pipelineId` is empty, so the event-sink stores it under the PK `PIPELINE#`. The event-sink records it. It is not on the module's alert rule, so it does not reach Slack, but an event with no pipeline is `critical`, so it goes to the `critical` SNS topics when `alert_sns_topic_arns` sets them (see [Paging by Criticality](../../reference/alerting/#paging-by-criticality)). Add a rule on the bus only to route it to other targets. It has no `problemKey`, since it names no pipeline or date.
 
 ```json
 {
@@ -293,12 +293,41 @@ When one or more checks fail, the watchdog publishes a `WATCHDOG_DEGRADED` event
   "detail": {
     "pipelineId": "",
     "message": "watchdog checks failed: stale-triggers, sla-scheduling",
+    "detail": {"kind": "check-failure", "checks": ["stale-triggers", "sla-scheduling"]},
     "timestamp": "2026-03-01T12:30:00Z",
     "criticality": "critical",
     "summary": "CRITICAL interlock WATCHDOG_DEGRADED"
   }
 }
 ```
+
+### Unreadable RUN# Rows
+
+A `RUN#` row the watchdog reads (8 days before to 2 days after today, UTC) cannot be read when its key is not `YYYY-MM-DD` or `YYYY-MM-DDThh`, a time attribute (`startBy`, `cutoffAt`, `slaWarningAt`, `slaBreachAt`) is not RFC3339, or an attribute has the wrong type. The start-by, cutoff and SLA scheduling checks skip that pipeline until the row is fixed or deleted, and every unreadable row of the pipeline is reported, not only the first.
+
+For each such row the watchdog opens a problem and publishes one `WATCHDOG_DEGRADED` for the pipeline, however many checks read the row and however many passes or Lambda retries follow. It is not on the module's alert rule, so it does not reach Slack. It carries the pipeline's `criticality`, so it goes to the SNS topics of its level, and the event-sink records it with its detail:
+
+- `kind`: `bad-run-row`
+- `runKey`: the row key, quoted, cut to its first 64 bytes and marked with `...` when longer
+- `reason`: `the key is not YYYY-MM-DD or YYYY-MM-DDThh`, `<attribute> is not RFC3339` or `an attribute has the wrong type`
+
+Its `date` is `run-` and 16 hex digits of the key's SHA-256, since the key can hold any text, and its `problemKey` is `<pipeline>#run-<hex>#WATCHDOG_DEGRADED`. The problem row is `PROBLEM#run-<hex>#WATCHDOG_DEGRADED` under the pipeline, with the row key as stored in `runKey`. Each unreadable row is a problem of its own, so a pipeline with several gets one reminder per row. While it is open, `ALERT_REMINDER` repeats it at the interval of the pipeline's level, with the quoted key in its message and as `runKey` in its detail. The problem opens whatever the level, and a level whose reminder is `none` gets the one alert and no reminders. A `STOP_REMINDERS#run-<hex>#WATCHDOG_DEGRADED` row stops the reminders like any other (see [Clearing Open Problems](#clearing-open-problems)). The pass deletes the problem once a strongly consistent read finds the row gone or readable, or the pipeline's `CONFIG` row gone. A row that drops out of the dates the watchdog reads blocks no check, but its problem stays open and reminds until the row is deleted or fixed. A row that breaks again later alerts again.
+
+A failed problem write fails the check that read the row and is reported as a check failure, as is any other error that check met beside the unreadable rows. A failed publish deletes the problem again, so the next pass sends the alert. One pass tries at most 20 rows whose problem is not open yet, counting the tries that fail, and logs a warning with how many rows it left untried. Later passes try those. A pass whose `RUN#` read for the pipeline fails sees none of its rows: the problem stays open and its first alert is not sent again. A read that fails while the pass checks whether the row is fixed is logged as a warning, and the problem stays open.
+
+To delete the row by hand, take the key from the text of the Slack reminder (`ALERT_REMINDER`, at levels that remind) or from `runKey` in the events table (strip the quotes and any escapes), or list the pipeline's `RUN#` rows:
+
+```sh
+aws dynamodb query --table-name <environment>-interlock-control \
+  --key-condition-expression 'PK = :pk AND begins_with(SK, :run)' \
+  --expression-attribute-values '{":pk": {"S": "PIPELINE#<pipeline>"}, ":run": {"S": "RUN#"}}' \
+  --projection-expression SK
+
+aws dynamodb delete-item --table-name <environment>-interlock-control \
+  --key '{"PK": {"S": "PIPELINE#<pipeline>"}, "SK": {"S": "RUN#<runKey>"}}'
+```
+
+Write the row again with a valid key if the date is a run the pipeline expects (see [Expected Run Dates](../../configuration/schedules/#expected-run-dates)). The next pass clears the problem and checks the pipeline again.
 
 ## Relationship to Step Functions
 

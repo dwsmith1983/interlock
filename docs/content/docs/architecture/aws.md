@@ -175,7 +175,7 @@ Invoked by an EventBridge scheduled rule (default: every 5 minutes). Runs ten in
 
 A dry-run pipeline is skipped by every check except stale triggers, invalid configs, open problems, SLA scheduling, relative SLA and post-run sensors. The last three act only on a date [that has started](../../guides/dry-run/#switching-a-live-pipeline-to-dry-run).
 
-If any check fails, the watchdog publishes a `WATCHDOG_DEGRADED` event whose message lists the failed checks, and returns an aggregate error. Individual check failures do not prevent the remaining checks from running.
+If any check fails, the watchdog publishes a `WATCHDOG_DEGRADED` event whose message lists the failed checks, and returns an aggregate error. A `RUN#` row that cannot be read fails no check: it gets one `WATCHDOG_DEGRADED` for its pipeline and an open problem (see [Unreadable RUN# Rows](../watchdog/#unreadable-run-rows)). Individual check failures do not prevent the remaining checks from running.
 
 See [Watchdog](../watchdog) for the full algorithm.
 
