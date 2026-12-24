@@ -493,14 +493,25 @@ func (s *Store) OpenBadRunRowProblem(ctx context.Context, pipelineID, runKey str
 // without times (by hand) has zero times. Times are returned in UTC. Every row
 // that does not read is a *BadRunRowError in the joined error, and the call
 // then returns no runs. A failed Query returns its error alone, without the
-// bad rows of the pages before it.
+// bad rows of the pages before it. The read is eventually consistent.
 func (s *Store) ListRuns(ctx context.Context, pipelineID, fromDate, toDate string) ([]types.RunRecord, error) {
+	return s.listRuns(ctx, pipelineID, fromDate, toDate, false)
+}
+
+// ListRunsConsistent is ListRuns with a strongly consistent read, so every row
+// written or deleted before the call is returned as last written, or not at all.
+func (s *Store) ListRunsConsistent(ctx context.Context, pipelineID, fromDate, toDate string) ([]types.RunRecord, error) {
+	return s.listRuns(ctx, pipelineID, fromDate, toDate, true)
+}
+
+func (s *Store) listRuns(ctx context.Context, pipelineID, fromDate, toDate string, consistent bool) ([]types.RunRecord, error) {
 	var runs []types.RunRecord
 	var errs []error
 	err := QueryAll(ctx, s.Client, func(startKey map[string]ddbtypes.AttributeValue) *dynamodb.QueryInput {
 		return &dynamodb.QueryInput{
 			TableName:              &s.ControlTable,
 			KeyConditionExpression: aws.String("PK = :pk AND SK BETWEEN :from AND :to"),
+			ConsistentRead:         aws.Bool(consistent),
 			ExpressionAttributeValues: map[string]ddbtypes.AttributeValue{
 				":pk":   &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK(pipelineID)},
 				":from": &ddbtypes.AttributeValueMemberS{Value: types.RunSK(fromDate)},

@@ -34,9 +34,10 @@ func TestListRuns(t *testing.T) {
 	row("p", types.TriggerSK("stream", "2026-03-10"))
 	row("q", types.RunSK("2026-03-11"))
 	// One row per page, so every multi-row result crosses a page boundary.
+	var reads []bool // the ConsistentRead of each Query
 	query := fake.QueryFn
 	fake.QueryFn = func(ctx context.Context, in *dynamodb.QueryInput) (*dynamodb.QueryOutput, error) {
-		in.Limit = aws.Int32(1)
+		reads, in.Limit = append(reads, aws.ToBool(in.ConsistentRead)), aws.Int32(1)
 		return query(ctx, in)
 	}
 	s := storetest.NewStore(fake)
@@ -51,22 +52,25 @@ func TestListRuns(t *testing.T) {
 		{"other pipeline's day", "2026-03-11", "2026-03-11", nil},
 	}
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, err := s.ListRuns(context.Background(), "p", tt.from, tt.to)
-			if err != nil {
-				t.Fatalf("ListRuns: %v", err)
-			}
-			var keys []string
-			for _, r := range got {
-				keys = append(keys, r.RunKey)
-				if r != (types.RunRecord{RunKey: r.RunKey}) {
-					t.Errorf("hand-written row %s = %+v, want no times", r.RunKey, r)
+		for consistent, list := range map[bool]func(context.Context, string, string, string) ([]types.RunRecord, error){false: s.ListRuns, true: s.ListRunsConsistent} {
+			t.Run(fmt.Sprintf("%s, consistent %t", tt.name, consistent), func(t *testing.T) {
+				reads = nil
+				got, err := list(context.Background(), "p", tt.from, tt.to)
+				if err != nil || slices.Contains(reads, !consistent) {
+					t.Fatalf("ListRuns: %v, ConsistentRead %v, want %t", err, reads, consistent)
 				}
-			}
-			if !slices.Equal(keys, tt.want) {
-				t.Fatalf("ListRuns(%s, %s) keys = %v, want %v", tt.from, tt.to, keys, tt.want)
-			}
-		})
+				var keys []string
+				for _, r := range got {
+					keys = append(keys, r.RunKey)
+					if r != (types.RunRecord{RunKey: r.RunKey}) {
+						t.Errorf("hand-written row %s = %+v, want no times", r.RunKey, r)
+					}
+				}
+				if !slices.Equal(keys, tt.want) {
+					t.Fatalf("ListRuns(%s, %s) keys = %v, want %v", tt.from, tt.to, keys, tt.want)
+				}
+			})
+		}
 	}
 }
 
