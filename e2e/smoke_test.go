@@ -23,12 +23,14 @@ const (
 // smokeConfig is a sensor-triggered pipeline whose http job is the mock,
 // expected to start by its 10:00 cutoff. The start-by and the cutoff give the
 // watchdog something to do on the next simulated day (which has a RUN# row),
-// which is how the test sees the advanced clock reach the Lambdas.
+// which is how the test sees the advanced clock reach the Lambdas. Its
+// schedule.period is current, as in scenarioConfig.
 func smokeConfig() types.PipelineConfig {
 	return types.PipelineConfig{
 		Pipeline: types.PipelineIdentity{ID: smokePipeline},
 		Schedule: types.ScheduleConfig{
-			Cron: "0 10 * * *",
+			Cron:   "0 10 * * *",
+			Period: types.SchedulePeriodCurrent,
 			Trigger: &types.TriggerCondition{
 				Key: smokeSensor, Check: types.CheckEquals, Field: "status", Value: "ready",
 				Cutoff: smokeCutoff,
@@ -71,9 +73,10 @@ func TestHarnessSmoke(t *testing.T) {
 			t.Logf("last events read: %v", eventTypes(evs))
 		}
 	})
+	vp, jc := string(types.EventValidationPassed), string(types.EventJobCompleted)
 	waitFor(t, deliverTimeout, "exactly the first run's events", func() bool {
-		evs = events(t, smokePipeline)
-		return exactRunEvents(evs, string(types.EventValidationPassed), string(types.EventJobCompleted))
+		evs = ofDate(events(t, smokePipeline), date, eventDate)
+		return exactRunEvents(evs, vp, jc)
 	})
 
 	// Next simulated day, which has a RUN# row, past its start-by and cutoff.
@@ -88,10 +91,10 @@ func TestHarnessSmoke(t *testing.T) {
 	if got := triggerStatus(t, smokePipeline, nextDate); got != types.TriggerStatusFailedFinal {
 		t.Fatalf("trigger status for %s after the watchdog = %q, want %q", nextDate, got, types.TriggerStatusFailedFinal)
 	}
-	waitFor(t, deliverTimeout, "exactly the first run's events then SCHEDULE_MISSED and SENSOR_DEADLINE_EXPIRED", func() bool {
-		evs = events(t, smokePipeline)
-		return exactRunEvents(evs, string(types.EventValidationPassed), string(types.EventJobCompleted),
-			string(types.EventScheduleMissed), string(types.EventSensorDeadlineExpired))
+	missed, deadline := string(types.EventScheduleMissed), string(types.EventSensorDeadlineExpired)
+	waitFor(t, deliverTimeout, "exactly SCHEDULE_MISSED and SENSOR_DEADLINE_EXPIRED for "+nextDate, func() bool {
+		evs = ofDate(events(t, smokePipeline), nextDate, eventDate)
+		return slices.Equal(eventTypes(evs), []string{missed, deadline})
 	})
 	// Between the advanced instant and the mock's now: a Lambda on the wall
 	// clock (2026-11, after both) would fail the upper bound.
@@ -113,27 +116,17 @@ func TestHarnessSmoke(t *testing.T) {
 		t.Fatalf("schedules scanned=%d fired=%d, want 0 and 0 for a pipeline without an SLA", scanned, fired)
 	}
 
-	wantAlerts := []alert{
-		{Pipeline: smokePipeline, Date: date, Type: string(types.EventJobCompleted)},
-		{Pipeline: smokePipeline, Date: nextDate, Type: string(types.EventScheduleMissed)},
-		{Pipeline: smokePipeline, Date: nextDate, Type: string(types.EventSensorDeadlineExpired)},
+	waitAlerts(t, smokePipeline, date, alert{smokePipeline, date, jc})
+	waitAlerts(t, smokePipeline, nextDate, alert{smokePipeline, nextDate, missed}, alert{smokePipeline, nextDate, deadline})
+	if evs = ofDate(events(t, smokePipeline), date, eventDate); !exactRunEvents(evs, vp, jc) {
+		t.Fatalf("events for %s after the second watchdog pass = %v, want the first run's only", date, eventTypes(evs))
 	}
-	var got []alert
-	waitFor(t, deliverTimeout, "JOB_COMPLETED, SCHEDULE_MISSED and SENSOR_DEADLINE_EXPIRED on the alerts queue", func() bool {
-		got = alerts(t, smokePipeline)
-		return slices.Contains(got, wantAlerts[0]) && slices.Contains(got, wantAlerts[1]) && slices.Contains(got, wantAlerts[2])
-	})
-	if len(got) != len(wantAlerts) {
-		t.Fatalf("alerts = %+v, want only %+v", got, wantAlerts)
-	}
-	if evs = events(t, smokePipeline); !exactRunEvents(evs, string(types.EventValidationPassed), string(types.EventJobCompleted),
-		string(types.EventScheduleMissed), string(types.EventSensorDeadlineExpired)) {
-		t.Fatalf("events after the second watchdog pass = %v, want one SENSOR_DEADLINE_EXPIRED", eventTypes(evs))
+	if evs = ofDate(events(t, smokePipeline), nextDate, eventDate); !slices.Equal(eventTypes(evs), []string{missed, deadline}) {
+		t.Fatalf("events for %s after the second watchdog pass = %v, want one SENSOR_DEADLINE_EXPIRED", nextDate, eventTypes(evs))
 	}
 	if n := len(launches(t, smokePipeline)); n != 1 {
 		t.Fatalf("mock job launches at the end = %d, want still 1", n)
 	}
-	t.Logf("events: %v; alerts: %+v", eventTypes(evs), got)
 }
 
 // exactRunEvents reports whether evs is exactly want in that order plus two

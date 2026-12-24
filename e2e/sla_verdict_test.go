@@ -71,7 +71,7 @@ func TestScenarioSLAVerdictFirstRun(t *testing.T) {
 	waitCompleted(t, id, date)
 	waitExecutionDone(t, run1)
 	waitEvents(t, id, date, map[string]int{jt: 2, vp: 1, jc: 1, met: 1})
-	assertDetails(t, id, met, slaDetail("cancel", types.TriggerStatusCompleted, at(8, 0)))
+	assertDetails(t, id, date, met, slaDetail("cancel", types.TriggerStatusCompleted, at(8, 0)))
 	if _, n := dueSchedules(t, id, at(8, 0)); n != 0 {
 		t.Fatalf("%s schedules after run 1 = %d, want 0", id, n)
 	}
@@ -102,7 +102,7 @@ func TestScenarioSLAVerdictFirstRun(t *testing.T) {
 	waitCompleted(t, id, date)
 	waitEvents(t, id, date, map[string]int{jt: 4, vp: 3, jc: 3, met: 1, late: 1, accepted: 2})
 
-	waitAlerts(t, id, alert{id, date, jc}, alert{id, date, jc}, alert{id, date, jc},
+	waitAlerts(t, id, date, alert{id, date, jc}, alert{id, date, jc}, alert{id, date, jc},
 		alert{id, date, met}, alert{id, date, late}, alert{id, date, accepted}, alert{id, date, accepted})
 	waitEvents(t, id, date, map[string]int{jt: 4, vp: 3, jc: 3, met: 1, late: 1, accepted: 2})
 	assertLaunches(t, id, 3)

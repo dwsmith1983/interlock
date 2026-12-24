@@ -41,7 +41,7 @@ func TestScenarioReminders(t *testing.T) {
 	waitEvents(t, id, date, map[string]int{missed: 1})
 	pass(15, 30)
 	waitEvents(t, id, date, map[string]int{missed: 1, reminder: 1}, []string{missed, reminder})
-	assertDetails(t, id, reminder, map[string]any{"problemType": missed, "openFor": "10m", "reminder": float64(1)})
+	assertDetails(t, id, date, reminder, map[string]any{"problemType": missed, "openFor": "10m", "reminder": float64(1)})
 
 	pk, stopSK := types.PipelinePK(id), types.StopRemindersSK(date, missed)
 	putItem(t, map[string]ddbtypes.AttributeValue{"PK": &ddbtypes.AttributeValueMemberS{Value: pk},
@@ -49,13 +49,13 @@ func TestScenarioReminders(t *testing.T) {
 	t.Cleanup(func() { deleteControlRow(t, pk, stopSK) })
 	pass(20, 30)
 	waitEvents(t, id, date, map[string]int{missed: 1, reminder: 1, stopped: 1}, []string{missed, reminder, stopped})
-	assertDetails(t, id, stopped, map[string]any{"problemType": missed, "by": "jsmith"})
+	assertDetails(t, id, date, stopped, map[string]any{"problemType": missed, "by": "jsmith"})
 	pass(30, 30)
 	waitEvents(t, id, date, map[string]int{missed: 1, reminder: 1, stopped: 1})
 	deleteControlRow(t, pk, stopSK)
 	pass(35, 30)
 	waitEvents(t, id, date, map[string]int{missed: 1, reminder: 2, stopped: 1}, []string{missed, reminder, stopped, reminder})
-	assertDetails(t, id, reminder, map[string]any{"reminder": float64(1)}, map[string]any{"openFor": "30m", "reminder": float64(2)})
+	assertDetails(t, id, date, reminder, map[string]any{"reminder": float64(1)}, map[string]any{"openFor": "30m", "reminder": float64(2)})
 
 	writeReady(t, id, date)
 	runID := waitLaunch(t, id, 1)
@@ -70,8 +70,8 @@ func TestScenarioReminders(t *testing.T) {
 	pass(45, 30)
 	jt, vp, jc := string(types.EventJobTriggered), string(types.EventValidationPassed), string(types.EventJobCompleted)
 	waitEvents(t, id, date, map[string]int{missed: 1, reminder: 2, stopped: 1, jt: 2, vp: 1, jc: 1})
-	waitAlerts(t, id, alert{id, date, missed}, alert{id, date, reminder}, alert{id, date, stopped}, alert{id, date, reminder}, alert{id, date, jc})
+	waitAlerts(t, id, date, alert{id, date, missed}, alert{id, date, reminder}, alert{id, date, stopped}, alert{id, date, reminder}, alert{id, date, jc})
 	missedSummary := snsSummary(types.LevelCritical, id, missed, date)
 	note := func(n string) string { return strings.Replace(missedSummary, " key=", " ("+n+") key=", 1) }
-	waitSNS(t, types.LevelCritical, id, missedSummary, note("open 10m, reminder 1"), note("reminders stopped by jsmith"), note("open 30m, reminder 2"))
+	waitSNS(t, types.LevelCritical, id, date, missedSummary, note("open 10m, reminder 1"), note("reminders stopped by jsmith"), note("open 30m, reminder 2"))
 }

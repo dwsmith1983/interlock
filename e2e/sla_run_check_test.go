@@ -73,12 +73,12 @@ func TestScenarioSLAAlertChecksRun(t *testing.T) {
 
 	assertTriggerStatus(t, startedID, date, types.TriggerStatusRunning)
 	waitEvents(t, startedID, date, map[string]int{warn: 1, jt: 2, vp: 1, breach: 1}, []string{warn, breach})
-	assertDetails(t, startedID, breach, slaDetail("schedule", types.TriggerStatusRunning, at(8)))
-	waitAlerts(t, startedID, alert{startedID, date, warn}, alert{startedID, date, breach})
+	assertDetails(t, startedID, date, breach, slaDetail("schedule", types.TriggerStatusRunning, at(8)))
+	waitAlerts(t, startedID, date, alert{startedID, date, warn}, alert{startedID, date, breach})
 	waitEvents(t, keptID, date, map[string]int{warn: 1, breach: 1}, []string{warn, breach})
-	waitAlerts(t, keptID, alert{keptID, date, warn}, alert{keptID, date, breach})
+	waitAlerts(t, keptID, date, alert{keptID, date, warn}, alert{keptID, date, breach})
 	for _, id := range []string{droppedID, dryID} {
 		waitEvents(t, id, date, map[string]int{warn: 1})
-		waitAlerts(t, id, alert{id, date, warn})
+		waitAlerts(t, id, date, alert{id, date, warn})
 	}
 }

@@ -32,7 +32,7 @@ func TestScenarioLongCutoffReconciled(t *testing.T) {
 	invokeWatchdog(t)
 	expired := string(types.EventSensorDeadlineExpired)
 	waitEvents(t, id, date, map[string]int{jt: 1, released: 1, expired: 1})
-	assertDetails(t, id, expired, map[string]any{"source": "reconciliation"})
+	assertDetails(t, id, date, expired, map[string]any{"source": "reconciliation"})
 	assertTriggerStatus(t, id, date, types.TriggerStatusFailedFinal)
 	assertLaunches(t, id, 0)
 }

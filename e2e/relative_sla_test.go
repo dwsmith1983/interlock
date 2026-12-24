@@ -54,7 +54,7 @@ func TestScenarioRelativeSLAWarning(t *testing.T) {
 	invokeWatchdog(t)
 	waitEvents(t, id, date, map[string]int{jt: 4, released: 4, warning: 1, breach: 1})
 
-	waitAlerts(t, id, alert{id, date, warning}, alert{id, date, breach})
+	waitAlerts(t, id, date, alert{id, date, warning}, alert{id, date, breach})
 	assertLaunches(t, id, 0)
 }
 
@@ -98,7 +98,7 @@ func TestScenarioDryRunRelativeSLA(t *testing.T) {
 			waitEvents(t, tc.id, date, map[string]int{would: 1, proj: 1, done: 1})
 
 			details := map[string]map[string]any{}
-			for _, e := range events(t, tc.id) {
+			for _, e := range ofDate(events(t, tc.id), date, eventDate) {
 				details[e.Type] = e.Detail
 			}
 			triggered, _ := details[proj]["triggeredAt"].(string)
@@ -134,7 +134,7 @@ func TestScenarioDryRunRelativeSLA(t *testing.T) {
 				t.Errorf("%s deadline = %v, want %s", done, got, breachAt)
 			}
 
-			waitAlerts(t, tc.id, alert{tc.id, date, would}, alert{tc.id, date, proj}, alert{tc.id, date, done})
+			waitAlerts(t, tc.id, date, alert{tc.id, date, would}, alert{tc.id, date, proj}, alert{tc.id, date, done})
 			assertLaunches(t, tc.id, 0)
 			assertTriggerStatus(t, tc.id, date, "")
 		})

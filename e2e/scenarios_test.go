@@ -7,8 +7,6 @@ package e2e
 // the scenarios do not depend on the order go test runs them in.
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,7 +18,6 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	ddbtypes "github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 	"github.com/aws/aws-sdk-go-v2/service/sfn"
 	sfntypes "github.com/aws/aws-sdk-go-v2/service/sfn/types"
@@ -38,12 +35,14 @@ const (
 
 // scenarioConfig is a sensor-triggered pipeline whose http job is the mock,
 // like smokeConfig. Its 23:00 start-by and cutoff fall after every
-// scenario's first start.
+// scenario's first start. With schedule.period current the cron fire on a
+// date starts that date's run, so the start-by is on the run date itself.
 func scenarioConfig(id string) types.PipelineConfig {
 	return types.PipelineConfig{
 		Pipeline: types.PipelineIdentity{ID: id},
 		Schedule: types.ScheduleConfig{
 			Cron:       "0 23 * * *",
+			Period:     types.SchedulePeriodCurrent,
 			Trigger:    &types.TriggerCondition{Key: scenarioSensor, Check: types.CheckEquals, Field: "status", Value: "ready", Cutoff: "23:00"},
 			Evaluation: types.EvaluationWindow{Window: "60s", Interval: "5s"},
 		},
@@ -83,18 +82,16 @@ func writeReady(t *testing.T, pipeline, date string) {
 	writeSensor(t, pipeline, scenarioSensor, map[string]interface{}{"status": "ready", "date": date})
 }
 
-// waitEvents waits until the pipeline's events for date are exactly want
-// (type -> count) and each chain appears in order.
+// waitEvents waits until the pipeline's events for date, with its dateless
+// ones (ofDate), are exactly want (type -> count) and each chain appears in
+// order.
 func waitEvents(t *testing.T, pipeline, date string, want map[string]int, chains ...[]string) {
 	t.Helper()
 	var evs []event
 	match := func() bool {
-		evs = events(t, pipeline)
+		evs = ofDate(events(t, pipeline), date, eventDate)
 		got := map[string]int{}
 		for _, e := range evs {
-			if e.Date != date {
-				return false
-			}
 			got[e.Type]++
 		}
 		if !maps.Equal(got, want) {
@@ -115,12 +112,13 @@ func waitEvents(t *testing.T, pipeline, date string, want map[string]int, chains
 	waitFor(t, settleTimeout, fmt.Sprintf("%s events %v", pipeline, want), match)
 }
 
-// assertDetails fails unless the pipeline's events of eventType are as many as
-// want, in order, and each one's details hold that want's keys and values.
-func assertDetails(t *testing.T, pipeline, eventType string, want ...map[string]any) {
+// assertDetails fails unless the pipeline's events of eventType for date,
+// with its dateless ones (ofDate), are as many as want, in order, and each
+// one's details hold that want's keys and values.
+func assertDetails(t *testing.T, pipeline, date, eventType string, want ...map[string]any) {
 	t.Helper()
 	var got []map[string]any
-	for _, e := range events(t, pipeline) {
+	for _, e := range ofDate(events(t, pipeline), date, eventDate) {
 		if e.Type == eventType {
 			got = append(got, e.Detail)
 		}
@@ -145,17 +143,48 @@ func slaDetail(source, status string, breachAt time.Time) map[string]any {
 
 // waitAlerts waits until every want alert is on the queue (as many times as
 // it is in want), drains the queue once more to catch a late extra, then
-// fails unless want are the pipeline's only alerts.
-func waitAlerts(t *testing.T, pipeline string, want ...alert) {
+// fails unless want are the pipeline's only alerts for date and dateless
+// ones (ofDate).
+func waitAlerts(t *testing.T, pipeline, date string, want ...alert) {
 	t.Helper()
-	waitDelivered(t, pipeline+" alerts", func() []alert { return alerts(t, pipeline) }, want)
+	waitDelivered(t, pipeline+" alerts ("+ofDateText(date)+")", func() []alert { return ofDate(alerts(t, pipeline), date, alertDate) }, want)
 }
 
 // waitSNS is waitAlerts for the summaries the level's SNS topic delivered for
 // the pipeline.
-func waitSNS(t *testing.T, level, pipeline string, want ...string) {
+func waitSNS(t *testing.T, level, pipeline, date string, want ...string) {
 	t.Helper()
-	waitDelivered(t, pipeline+" "+level+" SNS messages", func() []string { return snsMessages(t, level, pipeline) }, want)
+	waitDelivered(t, pipeline+" "+level+" SNS messages ("+ofDateText(date)+")",
+		func() []string { return ofDate(snsMessages(t, level, pipeline), date, summaryDate) }, want)
+}
+
+// ofDate returns the items of date and the dateless ones, such as a
+// SENSOR_INVALID for a sensor with no date, so a wait never matches, or
+// fails on, another date's item of the same pipeline. An empty date keeps
+// only the dateless items. items is left as it was.
+func ofDate[T any](items []T, date string, dateOf func(T) string) []T {
+	return slices.DeleteFunc(slices.Clone(items), func(x T) bool { d := dateOf(x); return d != date && d != "" })
+}
+
+// ofDateText names what ofDate keeps, for a wait's failure text.
+func ofDateText(date string) string {
+	if date == "" {
+		return "dateless"
+	}
+	return date + " and dateless"
+}
+
+func eventDate(e event) string { return e.Date }
+
+func alertDate(a alert) string { return a.Date }
+
+// summaryDate is the date in an SNS summary's key=<pipeline>#<date>#<type>,
+// or "" for a summary with no key, which is an event with no date.
+func summaryDate(summary string) string {
+	_, key, _ := strings.Cut(summary, " key=")
+	_, rest, _ := strings.Cut(key, "#")
+	date, _, _ := strings.Cut(rest, "#")
+	return date
 }
 
 // waitDelivered waits until read returns every want (as many times as it is
@@ -305,8 +334,8 @@ func TestScenarioSLAMet(t *testing.T) {
 	jt := string(types.EventJobTriggered)
 	waitEvents(t, sameDayID, date, map[string]int{jt: 2, vp: 1, jc: 1, warn: 1, breach: 2},
 		[]string{warn, breach, vp, jc}, []string{vp, breach})
-	assertDetails(t, sameDayID, warn, slaDetail("schedule", "not started", at(0, 8)))
-	assertDetails(t, sameDayID, breach, slaDetail("schedule", "not started", at(0, 8)),
+	assertDetails(t, sameDayID, date, warn, slaDetail("schedule", "not started", at(0, 8)))
+	assertDetails(t, sameDayID, date, breach, slaDetail("schedule", "not started", at(0, 8)),
 		slaDetail("cancel", types.TriggerStatusCompleted, at(0, 8)))
 
 	advanceTo(t, at(1, 2))
@@ -317,21 +346,21 @@ func TestScenarioSLAMet(t *testing.T) {
 	missed := string(types.EventScheduleMissed)
 	waitEvents(t, metID, date, map[string]int{missed: 1, jt: 2, vp: 1, jc: 1, met: 1},
 		[]string{missed, vp, jc}, []string{vp, met})
-	assertDetails(t, metID, met, slaDetail("cancel", types.TriggerStatusCompleted, at(1, 8)))
+	assertDetails(t, metID, date, met, slaDetail("cancel", types.TriggerStatusCompleted, at(1, 8)))
 
 	assertNothingFires(t, metID, at(1, 7))
 	assertNothingFires(t, metID, at(1, 8))
 	if scanned, fired := fireDueSchedules(t, sameDayID); scanned != 0 || fired != 0 {
 		t.Fatalf("%s schedules scanned=%d fired=%d, want 0 and 0", sameDayID, scanned, fired)
 	}
-	waitAlerts(t, metID, alert{metID, date, missed}, alert{metID, date, jc}, alert{metID, date, met})
-	waitAlerts(t, sameDayID, alert{sameDayID, date, warn}, alert{sameDayID, date, breach},
+	waitAlerts(t, metID, date, alert{metID, date, missed}, alert{metID, date, jc}, alert{metID, date, met})
+	waitAlerts(t, sameDayID, date, alert{sameDayID, date, warn}, alert{sameDayID, date, breach},
 		alert{sameDayID, date, jc}, alert{sameDayID, date, breach})
 	for _, id := range []string{metID, sameDayID} {
 		assertLaunches(t, id, 1)
 		assertTriggerStatus(t, id, date, types.TriggerStatusCompleted)
 	}
-	waitAlerts(t, noRowID)
+	waitDelivered(t, noRowID+" alerts of every date", func() []alert { return alerts(t, noRowID) }, nil)
 	assertCriticality(t, sameDayID, types.LevelHigh)
 	assertCriticality(t, metID, types.LevelCritical)
 }
@@ -387,8 +416,8 @@ func TestScenarioStartBy(t *testing.T) {
 	run(lateID)
 	waitEvents(t, lateID, date, map[string]int{missed: 1, jt: 2, vp: 1, jc: 1}, []string{missed, vp, jc})
 
-	waitAlerts(t, onTimeID, alert{onTimeID, date, jc})
-	waitAlerts(t, lateID, alert{lateID, date, missed}, alert{lateID, date, jc})
+	waitAlerts(t, onTimeID, date, alert{onTimeID, date, jc})
+	waitAlerts(t, lateID, date, alert{lateID, date, missed}, alert{lateID, date, jc})
 	assertLaunches(t, onTimeID, 1)
 	assertLaunches(t, lateID, 1)
 	if row := problemRow(t, onTimeID, date, missed); row != nil {
@@ -426,7 +455,7 @@ func TestScenarioRetryAfterFailedLaunch(t *testing.T) {
 	if got := jobEvents(t, id); !slices.Equal(got, wantLog) {
 		t.Fatalf("job log = %v, want %v", got, wantLog)
 	}
-	waitAlerts(t, id, alert{id, date, jc})
+	waitAlerts(t, id, date, alert{id, date, jc})
 	assertLaunches(t, id, 2)
 	assertTriggerStatus(t, id, date, types.TriggerStatusCompleted)
 }
@@ -446,7 +475,7 @@ func TestScenarioDryRun(t *testing.T) {
 	would, done := string(types.EventDryRunWouldTrigger), string(types.EventDryRunCompleted)
 	waitEvents(t, id, date, map[string]int{would: 1, done: 1})
 
-	waitAlerts(t, id, alert{id, date, would}, alert{id, date, done})
+	waitAlerts(t, id, date, alert{id, date, would}, alert{id, date, done})
 	assertLaunches(t, id, 0)
 	assertTriggerStatus(t, id, date, "")
 }
@@ -473,7 +502,7 @@ func TestScenarioCalendarExclusion(t *testing.T) {
 	writeReady(t, id, date)
 	excluded := string(types.EventPipelineExcluded)
 	waitFor(t, settleTimeout, id+" one PIPELINE_EXCLUDED for "+date, func() bool {
-		evs := slices.DeleteFunc(events(t, id), func(e event) bool { return e.Date != date })
+		evs := ofDate(events(t, id), date, eventDate)
 		return len(evs) == 1 && evs[0].Type == excluded
 	})
 	waitFor(t, deliverTimeout, id+" PIPELINE_EXCLUDED alert", func() bool {
@@ -508,7 +537,7 @@ func TestScenarioSensorAfterCutoff(t *testing.T) {
 
 	advanceTo(t, at(14, 31)) // a duplicate would get its own millisecond in the events table
 	invokeWatchdog(t)
-	waitAlerts(t, id, alert{id, date, expired})
+	waitAlerts(t, id, date, alert{id, date, expired})
 	waitEvents(t, id, date, map[string]int{expired: 1})
 	assertTriggerStatus(t, id, date, types.TriggerStatusFailedFinal)
 	assertLaunches(t, id, 0)
@@ -570,7 +599,7 @@ func TestScenarioCutoffDuringEvaluation(t *testing.T) {
 
 	advanceTo(t, at(14, 1))
 	invokeWatchdog(t)
-	waitAlerts(t, id, alert{id, date, expired})
+	waitAlerts(t, id, date, alert{id, date, expired})
 	waitEvents(t, id, date, map[string]int{jt: 1, expired: 1})
 	assertLaunches(t, id, 0)
 }
@@ -646,12 +675,12 @@ func TestScenarioEvaluationReleased(t *testing.T) {
 
 	advanceTo(t, at(14, 2))
 	invokeWatchdog(t)
-	waitAlerts(t, neverID, alert{neverID, date, expired})
+	waitAlerts(t, neverID, date, alert{neverID, date, expired})
 	waitEvents(t, neverID, date, map[string]int{jt: 2, released: 2, expired: 1})
 	assertLaunches(t, neverID, 0)
-	waitAlerts(t, readyID, alert{readyID, date, jc})
+	waitAlerts(t, readyID, date, alert{readyID, date, jc})
 	assertTriggerStatus(t, readyID, date, types.TriggerStatusCompleted)
-	waitAlerts(t, cronID, alert{cronID, date, jc})
+	waitAlerts(t, cronID, date, alert{cronID, date, jc})
 	assertLaunches(t, cronID, 1)
 }
 
@@ -737,7 +766,7 @@ func TestScenarioRerunIgnoresPreviousFailure(t *testing.T) {
 	if got := jobEvents(t, id); !slices.Equal(got, wantLog) {
 		t.Fatalf("job log = %v, want %v", got, wantLog)
 	}
-	waitAlerts(t, id, alert{id, date, jf}, alert{id, date, jc})
+	waitAlerts(t, id, date, alert{id, date, jf}, alert{id, date, jc})
 	assertLaunches(t, id, 2)
 	assertTriggerStatus(t, id, date, types.TriggerStatusCompleted)
 	t.Logf("run A %s, run B %s, job log %v", runA, runB, wantLog)
@@ -776,10 +805,10 @@ func TestScenarioRetriesExhausted(t *testing.T) {
 	if got, want := jobEvents(t, id), []string{types.JobEventFail, types.JobEventFail}; !slices.Equal(got, want) {
 		t.Fatalf("job log = %v, want %v", got, want)
 	}
-	waitAlerts(t, id, alert{id, date, jf}, alert{id, date, jf}, alert{id, date, ex})
+	waitAlerts(t, id, date, alert{id, date, jf}, alert{id, date, jf}, alert{id, date, ex})
 	failed := snsSummary(types.LevelCritical, id, jf, date)
-	waitSNS(t, types.LevelCritical, id, failed, failed, snsSummary(types.LevelCritical, id, ex, date))
-	waitSNS(t, types.LevelHigh, id)
+	waitSNS(t, types.LevelCritical, id, date, failed, failed, snsSummary(types.LevelCritical, id, ex, date))
+	waitSNS(t, types.LevelHigh, id, date)
 	assertLaunches(t, id, 2)
 	assertTriggerStatus(t, id, date, types.TriggerStatusFailedFinal)
 	assertCriticality(t, id, types.LevelCritical)
@@ -841,7 +870,7 @@ func rejectedLambdaRun(t *testing.T, id, payload string) (string, jobRow) {
 			t.Fatalf("execution %s has a failed task (%s): the Trigger state must not retry a job failure", run, e.Type)
 		}
 	}
-	waitAlerts(t, id, alert{id, date, jf}, alert{id, date, ex})
+	waitAlerts(t, id, date, alert{id, date, jf}, alert{id, date, ex})
 	assertTriggerStatus(t, id, date, types.TriggerStatusFailedFinal)
 	return date, rows[0]
 }
@@ -940,7 +969,7 @@ func TestScenarioSLAWarningDuringRetry(t *testing.T) {
 	assertTriggerStatus(t, id, date, types.TriggerStatusRunning)
 	warn := string(types.EventSLAWarning)
 	waitFor(t, settleTimeout, id+" SLA_WARNING event", func() bool {
-		return slices.Contains(eventTypes(events(t, id)), warn)
+		return slices.Contains(eventTypes(ofDate(events(t, id), date, eventDate)), warn)
 	})
 
 	reportJob(t, id, date, runB, types.JobEventSuccess)
@@ -950,11 +979,11 @@ func TestScenarioSLAWarningDuringRetry(t *testing.T) {
 	waitEvents(t, id, date,
 		map[string]int{string(types.EventJobTriggered): 3, vp: 2, jf: 1, warn: 1, jc: 1, met: 1},
 		[]string{vp, vp, jc}, []string{warn, jc}, []string{warn, met})
-	assertDetails(t, id, warn, slaDetail("schedule", types.TriggerStatusRunning, breachAt))
-	assertDetails(t, id, met, slaDetail("cancel", types.TriggerStatusCompleted, breachAt))
+	assertDetails(t, id, date, warn, slaDetail("schedule", types.TriggerStatusRunning, breachAt))
+	assertDetails(t, id, date, met, slaDetail("cancel", types.TriggerStatusCompleted, breachAt))
 
 	assertNothingFires(t, id, breachAt)
-	waitAlerts(t, id, alert{id, date, jf}, alert{id, date, warn}, alert{id, date, jc}, alert{id, date, met})
+	waitAlerts(t, id, date, alert{id, date, jf}, alert{id, date, warn}, alert{id, date, jc}, alert{id, date, met})
 	assertLaunches(t, id, 2)
 	assertTriggerStatus(t, id, date, types.TriggerStatusCompleted)
 }
@@ -991,28 +1020,16 @@ func TestScenarioBadConfigIsolated(t *testing.T) {
 		badConfigs[pipeline] = string(data)
 	}
 	start, date := startDay(t)
-	keys := []map[string]ddbtypes.AttributeValue{}
+	// Each cleanup deletes a config with its markers and sensor rows; later
+	// watchdog passes would report the configs again.
 	for pipeline, config := range badConfigs {
-		sum := sha256.Sum256([]byte(config))
-		pk := &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK(pipeline)}
 		putItem(t, configItem(pipeline, config))
-		for _, sk := range []string{types.ConfigSK, "CONFIG_INVALID#" + hex.EncodeToString(sum[:])[:16]} {
-			keys = append(keys, map[string]ddbtypes.AttributeValue{"PK": pk, "SK": &ddbtypes.AttributeValueMemberS{Value: sk}})
-		}
+		t.Cleanup(func() { deletePipelineRows(t, pipeline) })
 	}
 	unindexed := configItem(noLive, `{"pipeline":{"id":"`+noLive+`"}}`)
 	delete(unindexed, types.LiveAttr)
 	putItem(t, unindexed)
-	keys = append(keys, map[string]ddbtypes.AttributeValue{"PK": unindexed["PK"], "SK": unindexed["SK"]})
-	t.Cleanup(func() { // the configs and their markers; later watchdog passes would report them again
-		ctx, cancel := callCtx()
-		defer cancel()
-		for _, key := range keys {
-			if _, err := ddb.DeleteItem(ctx, &dynamodb.DeleteItemInput{TableName: aws.String(controlTable), Key: key}); err != nil {
-				t.Errorf("delete %v %v: %v", key["PK"], key["SK"], err)
-			}
-		}
-	})
+	t.Cleanup(func() { deletePipelineRows(t, noLive) })
 	putConfig(t, scenarioConfig(id))
 
 	writeReady(t, badID, date)
@@ -1038,16 +1055,16 @@ func TestScenarioBadConfigIsolated(t *testing.T) {
 	invokeWatchdog(t) // the marker has expired: the sentinel report
 	for _, b := range []string{bad, badType, badZone, badSchedule} {
 		waitEvents(t, b, "", map[string]int{invalid: 2})
-		waitAlerts(t, b, alert{b, "", invalid}, alert{b, "", invalid})
+		waitAlerts(t, b, "", alert{b, "", invalid}, alert{b, "", invalid})
 	}
 	waitIDReports(t, badID, 2)
 	waitEvents(t, noLive, "", map[string]int{invalid: 1}) // no watchdog pass reports it
-	waitAlerts(t, noLive, alert{noLive, "", invalid})
-	waitAlerts(t, unnamedConfig(badID), alert{unnamedConfig(badID), "", invalid}, alert{unnamedConfig(badID), "", invalid})
+	waitAlerts(t, noLive, "", alert{noLive, "", invalid})
+	waitAlerts(t, unnamedConfig(badID), "", alert{unnamedConfig(badID), "", invalid}, alert{unnamedConfig(badID), "", invalid})
 	if evs := events(t, badID); len(evs) != 0 {
 		t.Errorf("%s events = %+v, want none under the bad ID", badID, evs)
 	}
-	waitAlerts(t, id, alert{id, date, jc})
+	waitAlerts(t, id, date, alert{id, date, jc})
 	assertLaunches(t, id, 1)
 	assertLaunches(t, badID, 0)
 	assertLaunches(t, badType, 0)
@@ -1087,7 +1104,6 @@ func TestScenarioInfraFailure(t *testing.T) {
 	cfg.Schedule.Evaluation.Window = "15s"
 	cfg.Validation.Rules = append(cfg.Validation.Rules, types.ValidationRule{Key: "upstream", Check: types.CheckExists})
 	putConfig(t, cfg)
-	t.Cleanup(func() { putConfig(t, cfg) }) // later watchdog passes would report the unreadable row
 
 	writeReady(t, id, date)
 	var exec string
@@ -1101,7 +1117,7 @@ func TestScenarioInfraFailure(t *testing.T) {
 
 	infra := string(types.EventInfraFailure)
 	waitEvents(t, id, date, map[string]int{string(types.EventJobTriggered): 1, infra: 1})
-	for _, e := range events(t, id) {
+	for _, e := range ofDate(events(t, id), date, eventDate) {
 		if e.Type == infra && (!strings.HasPrefix(e.Message, "execution for "+id+" failed on an infrastructure error: ") ||
 			!strings.Contains(e.Message, "validation-exhausted get config: unmarshal config")) {
 			t.Fatalf("INFRA_FAILURE message = %q, want it to name %s and the config error", e.Message, id)
@@ -1117,7 +1133,7 @@ func TestScenarioInfraFailure(t *testing.T) {
 	if row := problemRow(t, id, date, infra); row == nil || row["ttl"] != nil {
 		t.Fatalf("%s problem row = %v, want one with no ttl", infra, row)
 	}
-	waitAlerts(t, id, alert{id, date, infra})
+	waitAlerts(t, id, date, alert{id, date, infra})
 	assertLaunches(t, id, 0)
 }
 

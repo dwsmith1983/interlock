@@ -38,11 +38,11 @@ func TestScenarioStartByInDSTGap(t *testing.T) {
 
 	missed := string(types.EventScheduleMissed)
 	waitEvents(t, id, date, map[string]int{missed: 1})
-	evs := events(t, id)
+	evs := ofDate(events(t, id), date, eventDate)
 	if got, want := evs[0].Detail["startBy"], gapEnd.UTC().Format(time.RFC3339); got != want {
 		t.Fatalf("%s detail.startBy = %v, want %s (detail: %v)", missed, got, want, evs[0].Detail)
 	}
-	waitAlerts(t, id, alert{id, date, missed})
+	waitAlerts(t, id, date, alert{id, date, missed})
 }
 
 // nextSpringForward returns the first date after now's date on which 02:30

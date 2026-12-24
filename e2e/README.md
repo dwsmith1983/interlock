@@ -47,6 +47,17 @@ without repository activity.
 - Scenarios run serially, never with `t.Parallel`. `make e2e` and CI run
   them in source order, without `-shuffle`, but do not depend on that order:
   read only your own pipeline's events, alerts and schedules.
+- Wait for a run's effects by pipeline and run date: `waitEvents`,
+  `waitAlerts` and `waitSNS` take the date and read that date's events,
+  alerts and summaries with the dateless ones (such as a `SENSOR_INVALID`
+  for a sensor with no date), so another date's alert can neither satisfy
+  nor fail the wait. `waitEventCounts` reads every date, for events that
+  carry no run date (a bad RUN# row's `WATCHDOG_DEGRADED`).
+- `putConfig` registers a cleanup that deletes every control table row of
+  the pipeline (its `CONFIG`, `RUN#`, `TRIGGER#`, `PROBLEM#`, `SENSOR#` and
+  other rows) when the test ends, so no later watchdog pass acts on them.
+- `scenarioConfig` and `smokeConfig` set `schedule.period: current`: the
+  cron fire on a date starts that date's run.
 - Assert the order of events only when one causes the other. Otherwise
   assert the set and the exact counts: events stamped in the same simulated
   millisecond sort by type, then by content hash, which says nothing about
@@ -342,10 +353,11 @@ code path first and assert the exact values it produces.
 - Part of SNS routing. The e2e deploy has topics for `critical` and `high`,
   each delivering raw to its own queue,
   `local-interlock-sns-capture-{critical,high}`. `waitSNS(t, level, ...)`
-  reads one level's queue, filtered by the pipeline ID in each summary, so a
-  rule wired to the other level's topic fails. The unmapped pipeline of
-  `TestScenarioRetriesExhausted` routes as `critical`: two `JOB_FAILED` and
-  one `RETRY_EXHAUSTED` summary, word for word, and nothing on `high`.
+  reads one level's queue, filtered by the pipeline ID and date in each
+  summary, so a rule wired to the other level's topic fails. The unmapped
+  pipeline of `TestScenarioRetriesExhausted` routes as `critical`: two
+  `JOB_FAILED` and one `RETRY_EXHAUSTED` summary, word for word, and nothing
+  on `high`.
   `TestScenarioSharedCalendar` expects the `high` sentinel's
   `SCHEDULE_MISSED` summary on `high` only, nothing on either queue for a
   pipeline mapped `non-critical` (whose `JOB_FAILED` reaches the alerts
