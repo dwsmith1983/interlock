@@ -47,7 +47,7 @@ func TestScenarioManualRerunRequired(t *testing.T) {
 	}
 	writeSensor(t, id, scenarioSensor, map[string]interface{}{"status": "ready", "date": date, "attempt": 3})
 	waitEvents(t, id, date, map[string]int{jt: 2, vp: 1, jc: 1, late: 2, manual: 1})
-	assertDetails(t, id, manual, map[string]any{"reason": "late-data", "blockedBy": "job.maxAutoRerunAge", "source": "sensor", "sensorKey": scenarioSensor})
+	assertDetails(t, id, date, manual, map[string]any{"reason": "late-data", "blockedBy": "job.maxAutoRerunAge", "source": "sensor", "sensorKey": scenarioSensor})
 	if got, want := jobEvents(t, id), []string{types.JobEventSuccess}; !slices.Equal(got, want) {
 		t.Fatalf("job log = %v, want %v", got, want)
 	}
@@ -64,6 +64,6 @@ func TestScenarioManualRerunRequired(t *testing.T) {
 	reportJob(t, id, date, run2, types.JobEventSuccess)
 	waitEvents(t, id, date, map[string]int{jt: 3, vp: 2, jc: 2, late: 2, manual: 1, accepted: 1})
 	waitCompleted(t, id, date)
-	waitAlerts(t, id, alert{id, date, jc}, alert{id, date, jc}, alert{id, date, late}, alert{id, date, late},
+	waitAlerts(t, id, date, alert{id, date, jc}, alert{id, date, jc}, alert{id, date, late}, alert{id, date, late},
 		alert{id, date, manual}, alert{id, date, accepted})
 }

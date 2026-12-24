@@ -39,6 +39,8 @@ func TestScenarioInclusionLookback(t *testing.T) {
 	}
 	missed := string(types.EventIrregularScheduleMissed)
 	waitEvents(t, id, oldest, map[string]int{missed: 1})
-	waitAlerts(t, id, alert{id, oldest, missed})
+	waitAlerts(t, id, oldest, alert{id, oldest, missed})
+	waitEvents(t, id, tooOld, map[string]int{})
+	waitAlerts(t, id, tooOld)
 	assertLaunches(t, id, 0)
 }

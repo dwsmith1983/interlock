@@ -72,7 +72,7 @@ func TestScenarioOutcomeUnknown(t *testing.T) {
 	advanceTo(t, firstSeen.Add(10*time.Minute+30*time.Second))
 	invokeWatchdog(t)
 	waitEvents(t, id, date, map[string]int{unknown: 1, reminder: 1}, []string{unknown, reminder})
-	assertDetails(t, id, reminder, map[string]any{"problemType": unknown, "reminder": float64(1)})
+	assertDetails(t, id, date, reminder, map[string]any{"problemType": unknown, "reminder": float64(1)})
 
 	setTrigger(types.TriggerStatusCompleted)
 	advanceTo(t, firstSeen.Add(20*time.Minute+30*time.Second))
@@ -81,7 +81,7 @@ func TestScenarioOutcomeUnknown(t *testing.T) {
 		t.Fatalf("%s problem row = %v after the run completed, want it deleted", unknown, row)
 	}
 	waitEvents(t, id, date, map[string]int{unknown: 1, reminder: 1})
-	waitAlerts(t, id, alert{id, date, unknown}, alert{id, date, reminder})
+	waitAlerts(t, id, date, alert{id, date, unknown}, alert{id, date, reminder})
 	summary := snsSummary(types.LevelCritical, id, unknown, date)
-	waitSNS(t, types.LevelCritical, id, summary, strings.Replace(summary, " key=", " (open 10m, reminder 1) key=", 1))
+	waitSNS(t, types.LevelCritical, id, date, summary, strings.Replace(summary, " key=", " (open 10m, reminder 1) key=", 1))
 }

@@ -68,14 +68,14 @@ func TestScenarioPostRunSensorMissing(t *testing.T) {
 	for _, id := range []string{t1, hourly} {
 		date := dates[id]
 		waitEvents(t, id, date, map[string]int{jt: 2, vp: 1, jc: 1, missing: 1})
-		assertDetails(t, id, missing, map[string]any{"source": "watchdog", "ruleKeys": postRunSensor})
+		assertDetails(t, id, date, missing, map[string]any{"source": "watchdog", "ruleKeys": postRunSensor})
 		assertMarker(t, id, date, "alerted")
 		assertOwnRowTTL(t, id, types.SensorSK("postrun-check#"+date), pass)
-		waitAlerts(t, id, alert{id, date, jc}, alert{id, date, missing})
+		waitAlerts(t, id, date, alert{id, date, jc}, alert{id, date, missing})
 	}
 	assertMarker(t, arrived, yesterday, "arrived")
 	waitEvents(t, arrived, yesterday, map[string]int{jt: 2, vp: 1, jc: 1, passed: 1})
-	waitAlerts(t, arrived, alert{arrived, yesterday, jc})
+	waitAlerts(t, arrived, yesterday, alert{arrived, yesterday, jc})
 }
 
 // assertMarker fails unless the pipeline's postrun-check marker for date

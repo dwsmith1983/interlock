@@ -30,8 +30,8 @@ func TestScenarioRuleSensorOtherDate(t *testing.T) {
 	invalid, jt, vp, jc := string(types.EventSensorInvalid), string(types.EventJobTriggered), string(types.EventValidationPassed), string(types.EventJobCompleted)
 
 	writeSensor(t, id, "upstream", map[string]interface{}{"status": "ok"})
-	waitEventCounts(t, id, map[string]int{invalid: 1})
-	assertDetails(t, id, invalid, map[string]any{"sensorKey": "upstream", "role": "rule", "reason": "the row has no date field"})
+	waitEvents(t, id, date, map[string]int{invalid: 1})
+	assertDetails(t, id, date, invalid, map[string]any{"sensorKey": "upstream", "role": "rule", "reason": "the row has no date field"})
 	assertControlRow(t, id, "SENSOR_INVALID#upstream#missing-date")
 
 	writeSensor(t, id, "upstream", map[string]interface{}{"status": "ok", "date": yesterday})
@@ -43,13 +43,13 @@ func TestScenarioRuleSensorOtherDate(t *testing.T) {
 		}
 		return exec != "" && stateExits(executionHistory(t, exec), "IsReady") >= 3
 	})
-	waitEventCounts(t, id, map[string]int{invalid: 1, jt: 1})
+	waitEvents(t, id, date, map[string]int{invalid: 1, jt: 1})
 	assertLaunches(t, id, 0)
 
 	writeSensor(t, id, "upstream", map[string]interface{}{"status": "ok", "date": date})
 	reportJob(t, id, date, waitLaunch(t, id, 1), types.JobEventSuccess)
 	waitCompleted(t, id, date)
-	waitEventCounts(t, id, map[string]int{invalid: 1, jt: 2, vp: 1, jc: 1})
+	waitEvents(t, id, date, map[string]int{invalid: 1, jt: 2, vp: 1, jc: 1})
 	assertLaunches(t, id, 1)
 	if names := executionNames(t, id+"-"); len(names) != 1 {
 		t.Fatalf("%s executions = %v, want one", id, names)

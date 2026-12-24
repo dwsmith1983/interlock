@@ -60,8 +60,8 @@ func TestScenarioJobCancelled(t *testing.T) {
 	if got := waitJobExecutions(t, sm, 1); len(got) != 1 {
 		t.Fatalf("job executions = %d, want 1", len(got))
 	}
-	waitAlerts(t, id, alert{id, date, cancelled})
-	waitSNS(t, types.LevelCritical, id, snsSummary(types.LevelCritical, id, cancelled, date))
+	waitAlerts(t, id, date, alert{id, date, cancelled})
+	waitSNS(t, types.LevelCritical, id, date, snsSummary(types.LevelCritical, id, cancelled, date))
 
 	ctx, cancel = callCtx()
 	_, err = sfnAPI.UpdateStateMachine(ctx, &sfn.UpdateStateMachineInput{StateMachineArn: aws.String(sm),
@@ -89,8 +89,8 @@ func TestScenarioJobCancelled(t *testing.T) {
 			t.Fatalf("%s execution %s is a retry, want none", id, name)
 		}
 	}
-	waitAlerts(t, id, alert{id, date, cancelled}, alert{id, date, accepted}, alert{id, date, jc})
-	waitSNS(t, types.LevelCritical, id, snsSummary(types.LevelCritical, id, cancelled, date))
+	waitAlerts(t, id, date, alert{id, date, cancelled}, alert{id, date, accepted}, alert{id, date, jc})
+	waitSNS(t, types.LevelCritical, id, date, snsSummary(types.LevelCritical, id, cancelled, date))
 }
 
 // createJobStateMachine creates a state machine for a step-function job and

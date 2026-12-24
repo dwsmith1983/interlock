@@ -111,7 +111,7 @@ func TestScenarioLateDataWatchWindow(t *testing.T) {
 	reportJob(t, id, date, run3, types.JobEventSuccess)
 	waitEvents(t, id, date, map[string]int{jt: 4, vp: 3, jc: 3, late: 1, accepted: 2, manual: 1})
 	waitCompleted(t, id, date)
-	assertDetails(t, id, manual, map[string]any{"reason": "late-data", "blockedBy": "postRun.watchWindow", "source": "sensor", "sensorKey": scenarioSensor})
+	assertDetails(t, id, date, manual, map[string]any{"reason": "late-data", "blockedBy": "postRun.watchWindow", "source": "sensor", "sensorKey": scenarioSensor})
 
 	wantLog := []string{types.JobEventSuccess, types.JobEventRerunAccepted,
 		types.JobEventSuccess, types.JobEventRerunAccepted, types.JobEventSuccess}
@@ -120,7 +120,7 @@ func TestScenarioLateDataWatchWindow(t *testing.T) {
 	}
 	assertLaunches(t, id, 3)
 	assertTriggerStatus(t, id, date, types.TriggerStatusCompleted)
-	waitAlerts(t, id, alert{id, date, jc}, alert{id, date, jc}, alert{id, date, jc},
+	waitAlerts(t, id, date, alert{id, date, jc}, alert{id, date, jc}, alert{id, date, jc},
 		alert{id, date, late}, alert{id, date, accepted}, alert{id, date, accepted}, alert{id, date, manual})
 }
 
@@ -252,11 +252,11 @@ func TestScenarioDriftWatchWindow(t *testing.T) {
 	waitEvents(t, id, date, map[string]int{jt: 5, vp: 4, jc: 4, base: 4, drift: 2, accepted: 3, manual: 2, rejected: 1})
 	window := map[string]any{"reason": "data-drift", "blockedBy": "postRun.watchWindow", "source": "sensor",
 		"sensorKey": postRunSensor, "driftField": "count"}
-	assertDetails(t, id, manual,
+	assertDetails(t, id, date, manual,
 		map[string]any{"reason": "data-drift", "blockedBy": "job.maxDriftReruns", "source": "sensor", "sensorKey": postRunSensor,
 			"driftField": "count", "previousCount": 140.0, "currentCount": 160.0, "rerunCount": 2.0, "budget": 2.0},
 		window)
-	assertDetails(t, id, rejected, map[string]any{"reason": "manual", "why": "manual rerun limit exceeded"})
+	assertDetails(t, id, date, rejected, map[string]any{"reason": "manual", "why": "manual rerun limit exceeded"})
 
 	wantLog := []string{types.JobEventSuccess, types.JobEventRerunAccepted, types.JobEventSuccess, types.JobEventRerunAccepted,
 		types.JobEventSuccess, types.JobEventRerunAccepted, types.JobEventSuccess}
@@ -265,7 +265,7 @@ func TestScenarioDriftWatchWindow(t *testing.T) {
 	}
 	assertLaunches(t, id, 4)
 	assertTriggerStatus(t, id, date, types.TriggerStatusCompleted)
-	waitAlerts(t, id, alert{id, date, jc}, alert{id, date, jc}, alert{id, date, jc}, alert{id, date, jc},
+	waitAlerts(t, id, date, alert{id, date, jc}, alert{id, date, jc}, alert{id, date, jc}, alert{id, date, jc},
 		alert{id, date, drift}, alert{id, date, drift}, alert{id, date, accepted}, alert{id, date, accepted},
 		alert{id, date, accepted}, alert{id, date, manual}, alert{id, date, manual}, alert{id, date, rejected})
 }

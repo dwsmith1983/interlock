@@ -47,13 +47,13 @@ func TestScenarioJobRunsPastPollWindow(t *testing.T) {
 		t.Fatalf("%s executions = %v, want one (no retry)", id, runs)
 	}
 	// A step-function run ID is the job execution's ARN.
-	assertDetails(t, id, long, map[string]any{"runId": aws.ToString(job.ExecutionArn), "pollWindowSeconds": float64(window)})
+	assertDetails(t, id, date, long, map[string]any{"runId": aws.ToString(job.ExecutionArn), "pollWindowSeconds": float64(window)})
 	if rows := jobRows(t, id); len(rows) != 1 || rows[0].Event != types.JobEventSuccess {
 		t.Fatalf("%s job log = %+v, want one success row", id, rows)
 	}
 	if got := waitJobExecutions(t, sm, 1); len(got) != 1 {
 		t.Fatalf("job executions = %d, want 1", len(got))
 	}
-	waitAlerts(t, id, alert{id, date, long}, alert{id, date, jc})
-	waitSNS(t, types.LevelCritical, id)
+	waitAlerts(t, id, date, alert{id, date, long}, alert{id, date, jc})
+	waitSNS(t, types.LevelCritical, id, date)
 }

@@ -66,19 +66,19 @@ func TestScenarioSharedCalendar(t *testing.T) {
 	invokeWatchdog(t)
 	missed := string(types.EventScheduleMissed)
 	waitEvents(t, sentinelID, date, map[string]int{missed: 1})
-	waitAlerts(t, sentinelID, alert{sentinelID, date, missed})
-	waitAlerts(t, followerID, alert{followerID, date, excluded})
+	waitAlerts(t, sentinelID, date, alert{sentinelID, date, missed})
+	waitAlerts(t, followerID, date, alert{followerID, date, excluded})
 	waitEvents(t, followerID, date, map[string]int{excluded: 1})
 	jf, jc := string(types.EventJobFailed), string(types.EventJobCompleted)
-	waitAlerts(t, otherID, alert{otherID, date, jf}, alert{otherID, date, jc})
+	waitAlerts(t, otherID, date, alert{otherID, date, jf}, alert{otherID, date, jc})
 	// Keep this order: the checks for nothing rely on the sentinel's summary
 	// arriving first, since every event they could catch was published before it.
-	waitSNS(t, types.LevelHigh, sentinelID, snsSummary(types.LevelHigh, sentinelID, missed, date))
+	waitSNS(t, types.LevelHigh, sentinelID, date, snsSummary(types.LevelHigh, sentinelID, missed, date))
 	for _, level := range []string{types.LevelCritical, types.LevelHigh} {
-		waitSNS(t, level, otherID)
-		waitSNS(t, level, followerID)
+		waitSNS(t, level, otherID, date)
+		waitSNS(t, level, followerID, date)
 	}
-	waitSNS(t, types.LevelCritical, sentinelID)
+	waitSNS(t, types.LevelCritical, sentinelID, date)
 	assertLaunches(t, followerID, 0)
 	assertLaunches(t, otherID, 2)
 	assertLaunches(t, sentinelID, 0)

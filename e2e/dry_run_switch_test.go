@@ -37,7 +37,7 @@ func TestScenarioStartedRunStaysReal(t *testing.T) {
 	jt, vp := string(types.EventJobTriggered), string(types.EventValidationPassed)
 	jf, jc := string(types.EventJobFailed), string(types.EventJobCompleted)
 	waitEvents(t, id, date, map[string]int{jt: 3, vp: 2, jf: 1, jc: 1}, []string{vp, jf, jc})
-	waitAlerts(t, id, alert{id, date, jf}, alert{id, date, jc})
+	waitAlerts(t, id, date, alert{id, date, jf}, alert{id, date, jc})
 	assertLaunches(t, id, 2)
 }
 
@@ -75,5 +75,5 @@ func TestScenarioCompletedRunStaysReal(t *testing.T) {
 	run(2, map[string]int{jt: 3, vp: 2, jc: 2, base: 2, drift: 1, accepted: 1})
 	assertLaunches(t, id, 2)
 	assertTriggerStatus(t, id, date, types.TriggerStatusCompleted)
-	waitAlerts(t, id, alert{id, date, jc}, alert{id, date, jc}, alert{id, date, drift}, alert{id, date, accepted})
+	waitAlerts(t, id, date, alert{id, date, jc}, alert{id, date, jc}, alert{id, date, drift}, alert{id, date, accepted})
 }

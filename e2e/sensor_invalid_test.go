@@ -30,8 +30,8 @@ func TestScenarioSensorWithoutDate(t *testing.T) {
 	noDate := "the row has no date field"
 
 	writeSensor(t, id, scenarioSensor, map[string]interface{}{"status": "ready"})
-	waitEventCounts(t, id, map[string]int{invalid: 1})
-	assertDetails(t, id, invalid, map[string]any{"sensorKey": scenarioSensor, "role": "trigger", "reason": noDate})
+	waitEvents(t, id, date, map[string]int{invalid: 1})
+	assertDetails(t, id, date, invalid, map[string]any{"sensorKey": scenarioSensor, "role": "trigger", "reason": noDate})
 	assertControlRow(t, id, "SENSOR_INVALID#"+scenarioSensor+"#missing-date")
 
 	writeSensor(t, id, scenarioSensor, map[string]interface{}{"status": "ready", "attempt": 2})
@@ -46,23 +46,24 @@ func TestScenarioSensorWithoutDate(t *testing.T) {
 	run := waitLaunch(t, id, 1)
 	reportJob(t, id, date, run, types.JobEventSuccess)
 	waitCompleted(t, id, date)
-	waitEventCounts(t, id, map[string]int{invalid: 1, jt: 2, vp: 1, jc: 1})
+	waitEvents(t, id, date, map[string]int{invalid: 1, jt: 2, vp: 1, jc: 1})
 
 	writeSensor(t, id, postRunSensor, map[string]interface{}{"count": 5})
-	waitEventCounts(t, id, map[string]int{invalid: 2, jt: 2, vp: 1, jc: 1})
-	assertDetails(t, id, invalid,
+	waitEvents(t, id, date, map[string]int{invalid: 2, jt: 2, vp: 1, jc: 1})
+	assertDetails(t, id, date, invalid,
 		map[string]any{"sensorKey": scenarioSensor, "role": "trigger", "reason": noDate},
 		map[string]any{"sensorKey": postRunSensor, "role": "post-run", "reason": noDate})
 	assertControlRow(t, id, "SENSOR_INVALID#"+postRunSensor+"#missing-date")
 	assertLaunches(t, id, 1)
 
-	waitAlerts(t, id, alert{id, "", invalid}, alert{id, date, jc}, alert{id, "", invalid})
+	waitAlerts(t, id, date, alert{id, "", invalid}, alert{id, date, jc}, alert{id, "", invalid})
 	summary := "CRITICAL " + id + " " + invalid
-	waitSNS(t, types.LevelCritical, id, summary, summary)
+	waitSNS(t, types.LevelCritical, id, date, summary, summary)
 }
 
 // waitEventCounts waits until the pipeline's events, of any date, are exactly
-// want (type -> count).
+// want (type -> count). It is for events about a pipeline as a whole, such as
+// a bad RUN# row's WATCHDOG_DEGRADED, which carries no run date.
 func waitEventCounts(t *testing.T, pipeline string, want map[string]int) {
 	t.Helper()
 	var got map[string]int

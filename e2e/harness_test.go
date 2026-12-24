@@ -367,7 +367,9 @@ func putItem(t *testing.T, item map[string]ddbtypes.AttributeValue) {
 }
 
 // putConfig writes the CONFIG row the way Terraform's config loader does:
-// the config as a JSON string attribute, and live = CONFIG.
+// the config as a JSON string attribute, and live = CONFIG. Its cleanup
+// deletes every control table row of the pipeline (pipeline IDs are unique
+// to a scenario), so no later watchdog pass acts on them.
 func putConfig(t *testing.T, cfg types.PipelineConfig) {
 	t.Helper()
 	data, err := json.Marshal(cfg)
@@ -375,6 +377,54 @@ func putConfig(t *testing.T, cfg types.PipelineConfig) {
 		t.Fatalf("marshal config: %v", err)
 	}
 	putItem(t, configItem(cfg.Pipeline.ID, string(data)))
+	t.Cleanup(func() { deletePipelineRows(t, cfg.Pipeline.ID) })
+}
+
+// deletePipelineRows deletes the control table rows under the pipeline's
+// key: CONFIG, RUN#, TRIGGER#, PROBLEM#, SENSOR# and the rest. It reports a
+// failure with t.Errorf, as a cleanup should.
+func deletePipelineRows(t *testing.T, pipeline string) {
+	t.Helper()
+	sks, err := controlSortKeys(pipeline)
+	if err != nil {
+		t.Errorf("list control rows of %s: %v", pipeline, err)
+	}
+	for _, sk := range sks {
+		deleteControlRow(t, types.PipelinePK(pipeline), sk)
+	}
+}
+
+// controlSortKeys is the sort key of every control table row under the
+// pipeline's key.
+func controlSortKeys(pipeline string) ([]string, error) {
+	ctx, cancel := callCtx()
+	defer cancel()
+	p := dynamodb.NewQueryPaginator(ddb, &dynamodb.QueryInput{
+		TableName:              aws.String(controlTable),
+		ConsistentRead:         aws.Bool(true),
+		KeyConditionExpression: aws.String("PK = :pk"),
+		ProjectionExpression:   aws.String("SK"),
+		ExpressionAttributeValues: map[string]ddbtypes.AttributeValue{
+			":pk": &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK(pipeline)},
+		},
+	})
+	var sks []string
+	for p.HasMorePages() {
+		page, err := p.NextPage(ctx)
+		if err != nil {
+			return sks, err
+		}
+		var rows []struct {
+			SK string `dynamodbav:"SK"`
+		}
+		if err := attributevalue.UnmarshalListOfMaps(page.Items, &rows); err != nil {
+			return sks, err
+		}
+		for _, r := range rows {
+			sks = append(sks, r.SK)
+		}
+	}
+	return sks, nil
 }
 
 // configItem is the CONFIG row for pipeline id holding config.
