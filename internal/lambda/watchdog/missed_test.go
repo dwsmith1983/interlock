@@ -18,25 +18,35 @@ import (
 	ddbtypes "github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 
 	"github.com/dwsmith1983/interlock/internal/store/storetest"
+	"github.com/dwsmith1983/interlock/pkg/schedule"
 	"github.com/dwsmith1983/interlock/pkg/types"
 	"github.com/dwsmith1983/interlock/pkg/validation"
 )
 
-// TestDetectMissedSchedules: one SCHEDULE_MISSED per RUN# key past its start-by
-// time unless the job started, the run finished, or the key was alerted. Cron
-// 0 8 * * * in UTC and one RUN# row for slaTestDate unless a case says otherwise.
+// TestDetectMissedSchedules: one SCHEDULE_MISSED per RUN# key past its row's
+// startBy unless the job started, the run finished, or the key was alerted.
+// A row with no startBy (frozen by its passed cutoff or a trigger row) is
+// checked at the start-by the schedule gives its key, and a key the schedule
+// does not expect is logged and skipped. Cron 0 8 * * * in UTC,
+// schedule.period current and one RUN# row for slaTestDate unless a case
+// says otherwise.
 func TestDetectMissedSchedules(t *testing.T) {
 	at := func(day, hour, minute int) time.Time { return time.Date(2026, 3, day, hour, minute, 0, 0, time.UTC) }
+	previous := func(c *types.PipelineConfig) { c.Schedule.Period = types.SchedulePeriodPrevious }
+	const notExpected = `level=WARN msg="RUN# row has no startBy and the schedule expects no run for its key, no start-by check" pipelineId=p runKey=2026-03-14`
 	tests := []struct {
 		name      string
 		cron, tz  string
 		keys      []string // nil means slaTestDate
+		startBy   string   // each row's startBy, or "" for the cron's first fire in the key's period
+		noStartBy bool     // each row has no startBy and a cutoffAt of 07:00 on its date
 		now       time.Time
 		trigger   string // status of the cron trigger row for each key; "" means no row
 		startedAt string
 		marked    bool // the key's alert marker is already there
 		tweak     func(*types.PipelineConfig)
 		want      map[string]string // date -> startBy of each SCHEDULE_MISSED
+		wantLog   string
 	}{
 		{name: "not started after start-by", now: at(10, 8, 5), want: map[string]string{slaTestDate: "2026-03-10T08:00:00Z"}},
 		{name: "already alerted", now: at(10, 8, 5), marked: true},
@@ -58,6 +68,17 @@ func TestDetectMissedSchedules(t *testing.T) {
 		{name: "excluded date", keys: []string{"2026-03-14"}, now: at(14, 9, 0),
 			tweak: func(c *types.PipelineConfig) { c.Schedule.Exclude = &types.ExclusionConfig{Weekends: true} }},
 		{name: "dry run", now: at(10, 8, 5), tweak: dryRunHTTP},
+		{name: "previous period, before the next day's start-by", startBy: "2026-03-11T08:00:00Z", now: at(10, 8, 5), tweak: previous},
+		{name: "previous period, past the next day's start-by", startBy: "2026-03-11T08:00:00Z", now: at(11, 8, 5), tweak: previous,
+			want: map[string]string{slaTestDate: "2026-03-11T08:00:00Z"}},
+		{name: "no startBy, past start-by", noStartBy: true, now: at(10, 8, 5), want: map[string]string{slaTestDate: "2026-03-10T08:00:00Z"}},
+		{name: "no startBy, before start-by", noStartBy: true, now: at(10, 7, 55)},
+		{name: "no startBy, previous period, before the next day's start-by", noStartBy: true, now: at(10, 8, 5), tweak: previous},
+		{name: "no startBy, previous period, past the next day's start-by", noStartBy: true, now: at(11, 8, 5), tweak: previous, want: map[string]string{slaTestDate: "2026-03-11T08:00:00Z"}},
+		{name: "no startBy, evaluating, job not started", noStartBy: true, now: at(10, 8, 5), trigger: types.TriggerStatusRunning, want: map[string]string{slaTestDate: "2026-03-10T08:00:00Z"}},
+		{name: "no startBy, job started", noStartBy: true, now: at(11, 8, 5), tweak: previous, trigger: types.TriggerStatusRunning, startedAt: "2026-03-10T07:30:00Z"},
+		{name: "no startBy, key not expected", cron: "0 8 * * 1-5", keys: []string{"2026-03-14"}, noStartBy: true, now: at(16, 9, 0), wantLog: notExpected},
+		{name: "no startBy, previous period, key not expected", cron: "0 8 * * 1-5", keys: []string{"2026-03-14"}, noStartBy: true, now: at(16, 9, 0), tweak: previous, wantLog: notExpected},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -67,7 +88,7 @@ func TestDetectMissedSchedules(t *testing.T) {
 				keys = []string{slaTestDate}
 			}
 			d, mem, rec := slaDeps(t, "", "", func(c *types.PipelineConfig) {
-				c.Schedule.Cron, c.Schedule.Timezone, c.SLA = cron, tt.tz, nil
+				c.Schedule.Cron, c.Schedule.Timezone, c.Schedule.Period, c.SLA = cron, tt.tz, types.SchedulePeriodCurrent, nil
 				if tt.tweak != nil {
 					tt.tweak(c)
 				}
@@ -80,7 +101,14 @@ func TestDetectMissedSchedules(t *testing.T) {
 				t.Fatalf("delete default RUN# row: %v", err)
 			}
 			for _, key := range keys {
-				mem.Put("control", sItem("PK", pk, "SK", types.RunSK(key)))
+				row := runRowItem("p", cron, tt.tz, key)
+				if tt.startBy != "" {
+					row["startBy"] = &ddbtypes.AttributeValueMemberS{Value: tt.startBy}
+				}
+				if tt.noStartBy {
+					row = sItem("PK", pk, "SK", types.RunSK(key), "cutoffAt", key+"T07:00:00Z")
+				}
+				mem.Put("control", row)
 				if tt.trigger != "" {
 					mem.Put("control", sItem("PK", pk, "SK", types.TriggerSK("cron", key), "status", tt.trigger, "startedAt", tt.startedAt))
 				}
@@ -91,9 +119,14 @@ func TestDetectMissedSchedules(t *testing.T) {
 				}
 			}
 			d.NowFunc = func() time.Time { return tt.now }
+			var logs bytes.Buffer
+			d.Logger = slog.New(slog.NewTextHandler(&logs, nil))
 
 			if err := detectMissedSchedules(ctx, d); err != nil {
 				t.Fatalf("detectMissedSchedules: %v", err)
+			}
+			if !strings.Contains(logs.String(), tt.wantLog) {
+				t.Errorf("logs = %s, want %q", logs.String(), tt.wantLog)
 			}
 
 			got := map[string]string{}
@@ -123,6 +156,46 @@ func TestDetectMissedSchedules(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// runRowItem is pipeline id's RUN# row for key, with startBy at the first
+// fire of cron (in tz) in the key's period, as schedule.period current puts
+// it, or without one when the cron does not fire in that period.
+func runRowItem(id, cron, tz, key string) map[string]ddbtypes.AttributeValue {
+	row := sItem("PK", types.PipelinePK(id), "SK", types.RunSK(key))
+	if fire, ok, _ := schedule.StartByTime(cron, key, schedule.ResolveTimezone(tz)); ok {
+		row["startBy"] = &ddbtypes.AttributeValueMemberS{Value: fire.Format(time.RFC3339)}
+	}
+	return row
+}
+
+// TestCutoffBeforeStartBy_ClosesDate: under schedule.period previous a cutoff
+// on the run date (12:00, start-by 08:00 the next day) closes the date first,
+// and a closed date gets no SCHEDULE_MISSED.
+func TestCutoffBeforeStartBy_ClosesDate(t *testing.T) {
+	d, mem, rec := slaDeps(t, "", "", func(c *types.PipelineConfig) {
+		c.Schedule.Cron, c.Schedule.Period, c.SLA = "0 8 * * *", types.SchedulePeriodPrevious, nil
+		c.Schedule.Trigger.Cutoff, c.Schedule.Trigger.CutoffDayOffset = "12:00", 0
+	})
+	ctx, pk := context.Background(), types.PipelinePK("p")
+	mem.Put("control", sItem("PK", pk, "SK", types.RunSK(slaTestDate), "startBy", "2026-03-11T08:00:00Z", "cutoffAt", slaTestDate+"T12:00:00Z"))
+	now := time.Date(2026, 3, 10, 12, 5, 0, 0, time.UTC)
+	d.Store.Now = func() time.Time { return now }
+	d.NowFunc = func() time.Time { return now }
+
+	errCutoff := checkTriggerDeadlines(ctx, d)
+	now = time.Date(2026, 3, 11, 8, 5, 0, 0, time.UTC)
+	if err := errors.Join(errCutoff, detectMissedSchedules(ctx, d)); err != nil {
+		t.Fatalf("checks: %v", err)
+	}
+
+	tr := mem.Get("control", pk, types.TriggerSK("cron", slaTestDate))
+	if status, _ := tr["status"].(*ddbtypes.AttributeValueMemberS); status == nil || status.Value != types.TriggerStatusFailedFinal {
+		t.Errorf("trigger row = %v, want FAILED_FINAL", tr)
+	}
+	if want := []string{string(types.EventSensorDeadlineExpired)}; !slices.Equal(rec.events, want) {
+		t.Fatalf("events = %v, want %v", rec.events, want)
 	}
 }
 

@@ -13,7 +13,8 @@ import (
 	"github.com/dwsmith1983/interlock/pkg/types"
 )
 
-// A critical cron pipeline (10m reminders) misses its 08:00 start-by: the 08:05
+// A critical cron pipeline (10m reminders), its RUN# row written by the 06:00
+// pass, misses its 08:00 start-by: the 08:05
 // pass publishes SCHEDULE_MISSED, the 08:15:30 pass one ALERT_REMINDER (Slack
 // and the critical SNS topic, with the problem's key). A breaker row then makes
 // the 08:20:30 pass publish REMINDERS_STOPPED and the 08:30:30 pass, with a
@@ -29,7 +30,7 @@ func TestScenarioReminders(t *testing.T) {
 	cfg := scenarioConfig(id)
 	cfg.Schedule.Cron = "0 8 * * *"
 	putConfig(t, cfg)
-	putRunDate(t, id, date)
+	invokeWatchdog(t)
 	missed, reminder, stopped := string(types.EventScheduleMissed), string(types.EventAlertReminder), string(types.EventRemindersStopped)
 	pass := func(minute, second int) { // seconds give the ticking mock clock slack both ways
 		t.Helper()

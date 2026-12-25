@@ -13,10 +13,11 @@ import (
 )
 
 // An SLA alert checks its run when it fires. Four pipelines share the 08:00
-// deadline and have a RUN# row, so the 06:00 watchdog pass creates a warning
-// and a breach schedule for each, and at 07:00 every warning goes out. Then
-// one loses its RUN# row, one is switched to dry run before it starts, and one
-// starts its job and is switched to dry run while the job runs. At 08:00 all
+// deadline. The 06:00 watchdog pass writes their RUN# rows and creates a
+// warning and a breach schedule for each, and at 07:00 every warning goes
+// out. Then one loses its RUN# row, one is switched to dry run before it
+// starts, and one starts its job and is switched to dry run while the job
+// runs. At 08:00 all
 // four breach schedules fire. The run in progress is a real run, so only its
 // breach and the untouched pipeline's publish.
 func TestScenarioSLAAlertChecksRun(t *testing.T) {
@@ -33,7 +34,6 @@ func TestScenarioSLAAlertChecksRun(t *testing.T) {
 	}
 	for _, id := range ids {
 		putConfig(t, config(id))
-		putRunDate(t, id, date)
 	}
 	fireAll := func(hour, wantScanned int) {
 		t.Helper()

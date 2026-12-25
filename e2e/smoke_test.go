@@ -22,8 +22,9 @@ const (
 
 // smokeConfig is a sensor-triggered pipeline whose http job is the mock,
 // expected to start by its 10:00 cutoff. The start-by and the cutoff give the
-// watchdog something to do on the next simulated day (which has a RUN# row),
-// which is how the test sees the advanced clock reach the Lambdas. Its
+// watchdog something to do on the next simulated day (whose RUN# row the
+// first watchdog pass writes), which is how the test sees the advanced clock
+// reach the Lambdas. Its
 // schedule.period is current, as in scenarioConfig.
 func smokeConfig() types.PipelineConfig {
 	return types.PipelineConfig{
@@ -56,6 +57,7 @@ func TestHarnessSmoke(t *testing.T) {
 	// The config goes in first: the stream-router's config cache is pinned
 	// to the simulated clock, so it must see the config on its first load.
 	putConfig(t, smokeConfig())
+	invokeWatchdog(t) // writes the RUN# rows, the next day's among them
 	writeSensor(t, smokePipeline, smokeSensor, map[string]interface{}{"status": "ready", "date": date})
 
 	// The http job reports its own result under the run ID it was sent.
@@ -85,7 +87,6 @@ func TestHarnessSmoke(t *testing.T) {
 	// SENSOR_DEADLINE_EXPIRED stamped with simulated time.
 	next := time.Date(day.Year(), day.Month(), day.Day()+1, 12, 0, 0, 0, time.UTC)
 	nextDate := next.Format(smokeDateLayout)
-	putRunDate(t, smokePipeline, nextDate)
 	advanceTo(t, next)
 	invokeWatchdog(t)
 	if got := triggerStatus(t, smokePipeline, nextDate); got != types.TriggerStatusFailedFinal {

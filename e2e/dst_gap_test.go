@@ -11,8 +11,9 @@ import (
 
 // TestScenarioStartByInDSTGap: a daily cron time inside New York's
 // spring-forward gap (02:30) still gives the date a start-by time, at the
-// gap's end (03:00 EDT). A pass at 01:59 EST publishes nothing, and the pass
-// just after 03:00 EDT publishes one SCHEDULE_MISSED with that start-by.
+// gap's end (03:00 EDT). A pass at 01:00 EST writes the date's RUN# row, one
+// at 01:59 EST publishes nothing, and the pass just after 03:00 EDT publishes
+// one SCHEDULE_MISSED with that start-by.
 // Instead of startDay, the scenario moves the shared simulated clock forward
 // to the next New York spring-forward day after the mock's now, so every
 // later scenario starts after that day.
@@ -29,8 +30,9 @@ func TestScenarioStartByInDSTGap(t *testing.T) {
 	cfg := scenarioConfig(id)
 	cfg.Schedule.Cron, cfg.Schedule.Timezone = "30 2 * * *", "America/New_York"
 	putConfig(t, cfg)
-	putRunDate(t, id, date)
 
+	advanceTo(t, gapEnd.Add(-time.Hour))
+	invokeWatchdog(t)
 	advanceTo(t, gapEnd.Add(-time.Minute))
 	invokeWatchdog(t)
 	advanceTo(t, gapEnd.Add(30*time.Second))

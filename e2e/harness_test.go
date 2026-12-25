@@ -489,13 +489,14 @@ func problemRow(t *testing.T, pipeline, date, eventType string) map[string]ddbty
 	return out.Item
 }
 
-// assertCriticality fails unless the pipeline has events and each one carries
-// level, the criticality its publisher read from the mapping row.
-func assertCriticality(t *testing.T, pipeline, level string) {
+// assertCriticality fails unless the pipeline has events for date, with its
+// dateless ones (ofDate), and each one carries level, the criticality its
+// publisher read from the mapping row.
+func assertCriticality(t *testing.T, pipeline, date, level string) {
 	t.Helper()
-	evs := events(t, pipeline)
+	evs := ofDate(events(t, pipeline), date, eventDate)
 	if len(evs) == 0 {
-		t.Fatalf("%s has no events to check for criticality %q", pipeline, level)
+		t.Fatalf("%s has no events (%s) to check for criticality %q", pipeline, ofDateText(date), level)
 	}
 	for _, e := range evs {
 		if e.Criticality != level {
