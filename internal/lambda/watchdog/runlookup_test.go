@@ -141,18 +141,22 @@ func failRunQuery(fake *storetest.FakeDynamo, _ *storetest.Mem, id string) {
 	}
 }
 
-// addPipelineCopy stores p's config as pipeline id, with the same RUN# row.
-func addPipelineCopy(t *testing.T, mem *storetest.Mem, id string) {
+// addPipelineCopy stores p's config, edited by tweak, as pipeline id, with
+// a RUN# row for slaTestDate (runRowItem).
+func addPipelineCopy(t *testing.T, mem *storetest.Mem, id string, tweak ...func(*types.PipelineConfig)) {
 	t.Helper()
 	var cfg types.PipelineConfig
 	if err := json.Unmarshal([]byte(mem.Get("control", types.PipelinePK("p"), types.ConfigSK)["config"].(*ddbtypes.AttributeValueMemberS).Value), &cfg); err != nil {
 		t.Fatal(err)
 	}
 	cfg.Pipeline.ID = id
+	for _, f := range tweak {
+		f(&cfg)
+	}
 	data, err := json.Marshal(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	mem.Put("control", storetest.ConfigRow(types.PipelinePK(id), string(data)))
-	mem.Put("control", sItem("PK", types.PipelinePK(id), "SK", types.RunSK(slaTestDate)))
+	mem.Put("control", runRowItem(id, cfg.Schedule.Cron, cfg.Schedule.Timezone, slaTestDate))
 }

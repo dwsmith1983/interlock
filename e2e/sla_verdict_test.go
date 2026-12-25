@@ -38,8 +38,8 @@ func triggerVerdict(t *testing.T, pipeline, date string) string {
 	return v.Value
 }
 
-// A date is judged by its first run only. With the deadline at 08:00, a RUN#
-// row and a 4h watch window, the 06:00 watchdog pass creates the warning and
+// A date is judged by its first run only. With the deadline at 08:00 and a
+// 4h watch window, the 06:00 watchdog pass writes its RUN# row, warning and
 // breach schedules, run 1 completes near 06:00 and the cancel step deletes
 // them and publishes SLA_MET. Late data at 07:30 starts run 2; while it runs,
 // a watchdog pass creates no schedule for the date, and at 08:30 nothing is
@@ -57,7 +57,6 @@ func TestScenarioSLAVerdictFirstRun(t *testing.T) {
 	cfg.SLA = &types.SLAConfig{Deadline: slaDeadline, ExpectedDuration: slaExpected}
 	cfg.PostRun = &types.PostRunConfig{WatchWindow: "4h"}
 	putConfig(t, cfg)
-	putRunDate(t, id, date)
 	jt, vp, jc := string(types.EventJobTriggered), string(types.EventValidationPassed), string(types.EventJobCompleted)
 	late, accepted, met := string(types.EventLateDataArrival), string(types.EventRerunAccepted), string(types.EventSLAMet)
 

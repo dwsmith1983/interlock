@@ -1,13 +1,14 @@
 ---
 title: Watchdog
 weight: 3
-description: Ten scheduled checks for stale runs, missed cron schedules, missed inclusion-calendar dates, missed triggers, SLA schedules, cutoffs, post-run sensors, relative SLAs, invalid configs and open problems.
+description: Run reconciliation and ten scheduled checks for stale runs, missed cron schedules, missed inclusion-calendar dates, missed triggers, SLA schedules, cutoffs, post-run sensors, relative SLAs, invalid configs and open problems.
 ---
 
-The watchdog is one of six Lambda functions in the Interlock framework. It runs independently on an EventBridge schedule (default: every 5 minutes) and runs ten checks in a table-driven loop to detect silent failures:
+The watchdog is one of six Lambda functions in the Interlock framework. It runs independently on an EventBridge schedule (default: every 5 minutes). Each pass first writes each pipeline's expected runs (`RUN#` rows) from its schedule, then runs ten checks in a table-driven loop to detect silent failures:
 
+0. **Run reconciliation** -- creates, rewrites and deletes `RUN#` rows so they follow each pipeline's schedule (see [Run Reconciliation](#run-reconciliation)). It runs first, so the checks below read the rows it wrote
 1. **Stale triggers** -- a Step Function execution started but never completed (timeout, infrastructure failure)
-2. **Missed schedules** -- a cron pipeline's job has not started by the cron start-by time for a `RUN#` date
+2. **Missed schedules** -- a cron pipeline's job has not started by the `startBy` stored in its `RUN#` row
 3. **Missed inclusion schedules** -- a pipeline with an inclusion calendar has no trigger on a scheduled date. The check starts when the date begins in `schedule.timezone` (UTC when unset), or at `schedule.time` on that date when it is set; without `schedule.time` it fires at local midnight of the date, so set `time` to avoid an alert before the run is due. A date whose evaluation was released before its cutoff has no trigger row either, so `IRREGULAR_SCHEDULE_MISSED` fires once for it, as for a date that never started. The once-per-date marker (`SENSOR#irregular-missed-check#<date>`) is written only after the publish succeeds, so a failed publish is retried on the next pass. Each pass checks only inclusion dates up to 8 days before the current date in `schedule.timezone` (that date included), at most the 3 most recent of them; a missed date older than that is not reported. A calendar-excluded date is skipped
 4. **Sensor-trigger reconciliation** -- a sensor-triggered pipeline's conditions (with or without `schedule.cron`) are met but no trigger exists (self-heals missed triggers); past the date's `schedule.trigger.cutoff` it closes the date with `FAILED_FINAL` and one `SENSOR_DEADLINE_EXPIRED` instead of starting it. A run it starts records the date's first sensor arrival at that start, unless one is already recorded, so its SLA verdict counts `maxDuration` from it. A sensor naming a calendar-excluded run date is skipped, whatever the current day. A row with no valid run date (no `date`, a bad `date` or a bad `hour`) is skipped with an info log and no event; the stream-router reports it as `SENSOR_INVALID`. Each pass reads the pipeline's sensor rows whose keys begin with the trigger key with one consistent Query (a key that only begins with it, such as `orders2` for `orders`, is read and skipped), then its trigger rows over the dates it acts on with one consistent Query (a failed Query is logged and skips the pipeline until the next pass). A date is acted on until 8 days after its cutoff, however old the date is. A ready sensor row with no trigger row for a date more than 8 days past its cutoff is never closed by the watchdog; the stream-router closes the date when the row is written again. Interlock never deletes the sensor rows you write, so give per-period trigger rows a `ttl` (see [Pushing Sensor Data](../../configuration/pipelines/#pushing-sensor-data))
 5. **SLA scheduling** -- proactively ensures EventBridge Scheduler entries exist for each expected run date (`RUN#` row) of a pipeline with an `sla.deadline`, once its warning is at most 6 hours away, unless its run has finished or the date has an SLA verdict, so a rerun of a judged date gets none. The sla-monitor checks the run again when an entry fires (see [Deadline Evaluation](../../configuration/schedules/#deadline-evaluation))
@@ -17,7 +18,7 @@ The watchdog is one of six Lambda functions in the Interlock framework. It runs 
 9. **Invalid configs** -- a pipeline's `CONFIG` row was rejected (malformed or failing validation), so that pipeline is skipped while the others run; reported as `CONFIG_INVALID` once per broken config version and day
 10. **Open problems** -- a `PROBLEM#` row whose problem has cleared is deleted (see [Clearing Open Problems](#clearing-open-problems)), and one still open is repeated as `ALERT_REMINDER` at its level's interval (see [Reminders](../../reference/alerting/#reminders))
 
-A dry-run pipeline is skipped by every check except stale triggers, invalid configs, open problems, SLA scheduling, relative SLA and post-run sensors. SLA scheduling and relative SLA act only on a date [that has started](../../guides/dry-run/#switching-a-live-pipeline-to-dry-run): a failed read of its trigger rows is logged and skips the date until the next pass. The post-run sensor check reads only `COMPLETED` rows, whose dates have all started.
+A dry-run pipeline is skipped by every check except run reconciliation, stale triggers, invalid configs, open problems, SLA scheduling, relative SLA and post-run sensors. SLA scheduling and relative SLA act only on a date [that has started](../../guides/dry-run/#switching-a-live-pipeline-to-dry-run): a failed read of its trigger rows is logged and skips the date until the next pass. The post-run sensor check reads only `COMPLETED` rows, whose dates have all started.
 
 In STAMP terms, these are safety constraint violations caused by _what didn't happen_ rather than what went wrong.
 
@@ -89,7 +90,7 @@ A `RUNNING` row of a dry-run pipeline belongs to a run that started before the s
 
 ## Missed Schedule Detection
 
-For a cron pipeline the cron time is a start-by checkpoint, not a trigger. The watchdog checks each expected run date (a `RUN#` row written by the user) and alerts when the job has not started by then. A `RUN#` row inside the dates the watchdog reads (8 days before to 2 days after today, UTC) whose key is not a run date stops the start-by, cutoff and SLA checks for its pipeline (for a dry run, only the SLA check) and alerts once (see [Unreadable RUN# Rows](#unreadable-run-rows)), while the other pipelines are still checked. A row outside those dates is not read.
+For a cron pipeline the cron time is a start-by checkpoint, not a trigger. The watchdog checks each expected run date (a `RUN#` row, written by [run reconciliation](#run-reconciliation)) and alerts when the job has not started by the row's `startBy`. A `RUN#` row inside the dates the watchdog reads (8 days before to 7 days after today, UTC) whose key is not a run date stops run reconciliation for its pipeline, and each start-by, cutoff and SLA check whose read window holds the row, and alerts once (see [Unreadable RUN# Rows](#unreadable-run-rows)), while the other pipelines are still checked. A row outside those dates is not read.
 
 ### Algorithm
 
@@ -97,15 +98,18 @@ For a cron pipeline the cron time is a start-by checkpoint, not a trigger. The w
 Load all pipeline configs (via config cache)
 
 For each pipeline with schedule.cron that is not a dry run:
-  List RUN# keys from 8 days before to 2 days after today (UTC)
+  List RUN# keys from 8 days before to 2 days after today (UTC), strongly
+  consistent, so the rows run reconciliation just wrote are read
   (an unreadable row skips the pipeline and alerts once, see Unreadable
   RUN# Rows. A failed read is logged, skips the pipeline and fails the check)
   No keys → skip the pipeline
 
   For each key:
     Skip an excluded date
-    Start-by = the cron's first fire in the key's local day (or hour)
-    No fire in that period, or now before start-by → skip
+    No startBy in the row → the start-by the schedule gives the key, with
+      schedule.period. None (the key is not expected) → log a WARN naming
+      the pipeline and key, skip
+    Now before startBy → skip
 
     Find TRIGGER#cron#<key> among the pipeline's TRIGGER#cron# rows in the
     same range, read with one consistent Query at the first key that gets here
@@ -146,6 +150,18 @@ The orchestrator writes `startedAt` on the trigger row just before it launches t
   }
 }
 ```
+
+## Run Reconciliation
+
+The first check of each pass makes every loaded pipeline's `RUN#` rows, dry runs included, follow its schedule (see [Expected Run Dates](../../configuration/schedules/#expected-run-dates) for the row format and rules). For each pipeline it works out the expected runs from the config, reads the stored rows from 8 days before to 7 days after today (UTC) and the trigger rows under both schedule IDs over the same dates, all strongly consistent, and then:
+
+- creates the row of an expected run whose start-by (or cutoff, without one) is still ahead, through 7 days after today. A run whose times have passed is never created.
+- rewrites a row whose times or `scheduledFrom` differ from its expected run, and deletes a row the schedule has dropped while none of its times have passed. It first deletes the run's SLA Scheduler entries that the change leaves at old times, and leaves the row as it was when one of those deletes fails.
+- leaves a run that has started (a trigger row under either schedule ID, read again by key before a rewrite or delete) and a row whose times have all passed.
+
+Each created, rewritten or deleted row is logged at INFO (`run row changed`, with `change`). One pipeline's failure is logged at ERROR and fails the check, while the others are still reconciled, and the pass then publishes one `WATCHDOG_DEGRADED` naming `run-reconciliation`. An unreadable row is reported as in [Unreadable RUN# Rows](#unreadable-run-rows), once however many checks read it.
+
+Pipelines are taken in random order, within a time budget: half of the real time from the start of the pass to the Lambda deadline, 30 of the watchdog's 60 seconds, which leaves the other checks the rest. No pipeline starts after the budget, and one still running is cut off. A stop for the budget logs a WARN, `run reconciliation stopped for its time budget`, with `pipelinesLeft`, and is not an error, so Lambda does not retry the pass. The random order makes a later pass reach the pipelines left out. A pass whose own context ends first logs an ERROR and fails the check.
 
 ## Missing Post-Run Sensor Detection
 
@@ -251,7 +267,7 @@ EventBridge rule (rate) → watchdog Lambda → DynamoDB (read configs, triggers
                                           → EventBridge custom bus (publish events)
 ```
 
-The watchdog reads from the control and joblog tables and writes only to the control table (trigger status, dedup markers, released locks, deleted problem rows). It also starts executions during sensor-trigger reconciliation and creates the SLA Scheduler entries.
+The watchdog reads from the control and joblog tables and writes only to the control table (`RUN#` rows, trigger status, dedup markers, released locks, deleted problem rows). It also starts executions during sensor-trigger reconciliation, creates the SLA Scheduler entries and deletes those of a run whose `RUN#` row it rewrites or deletes.
 
 ### IAM Permissions
 
@@ -282,7 +298,7 @@ If the watchdog stops running (its rule is disabled or stalls, or invocations st
 
 ## Error Handling
 
-All ten checks run independently in sequence. An error in any check does not prevent the remaining checks from running. Errors are collected into an aggregate error and returned to the Lambda runtime.
+Run reconciliation and the ten checks run independently in sequence. An error in any check does not prevent the remaining checks from running. Errors are collected into an aggregate error and returned to the Lambda runtime.
 
 A `RUN#` row that cannot be read does not fail its check: it alerts once, as described below. When one or more checks fail for any other reason, the watchdog publishes a `WATCHDOG_DEGRADED` event to EventBridge on each pass, whose message lists the failed check names and whose detail carries `kind: check-failure` and `checks`, the same names as a list. Its `pipelineId` is empty, so the event-sink stores it under the PK `PIPELINE#`. The event-sink records it. It is not on the module's alert rule, and the rule `{environment}-interlock-alert-bad-run-row` sends `WATCHDOG_DEGRADED` to Slack only with `kind: bad-run-row`, so it does not reach Slack, but an event with no pipeline is `critical`, so it goes to the `critical` SNS topics when `alert_sns_topic_arns` sets them (see [Paging by Criticality](../../reference/alerting/#paging-by-criticality)). Add a rule on the bus only to route it to other targets. It has no `problemKey`, since it names no pipeline or date.
 
@@ -303,7 +319,7 @@ A `RUN#` row that cannot be read does not fail its check: it alerts once, as des
 
 ### Unreadable RUN# Rows
 
-A `RUN#` row the watchdog reads (8 days before to 2 days after today, UTC) cannot be read when its key is not `YYYY-MM-DD` or `YYYY-MM-DDThh`, a time attribute (`startBy`, `cutoffAt`, `slaWarningAt`, `slaBreachAt`) is not RFC3339, or an attribute has the wrong type. The start-by, cutoff and SLA scheduling checks skip that pipeline until the row is fixed or deleted, and every unreadable row of the pipeline is reported, not only the first.
+A `RUN#` row the watchdog reads (8 days before to 7 days after today, UTC) cannot be read when its key is not `YYYY-MM-DD` or `YYYY-MM-DDThh`, a time attribute (`startBy`, `cutoffAt`, `slaWarningAt`, `slaBreachAt`) is not RFC3339, or an attribute has the wrong type. Run reconciliation and the start-by, cutoff and SLA scheduling checks (which read to 2 days after today) skip that pipeline until the row is fixed or deleted, and every unreadable row of the pipeline is reported, not only the first.
 
 For each such row the watchdog opens a problem and publishes one `WATCHDOG_DEGRADED` for the pipeline, however many checks read the row and however many passes or Lambda retries follow. The rule `{environment}-interlock-alert-bad-run-row` sends it to the alert queue (Slack). It carries the pipeline's `criticality`, so it goes to the SNS topics of its level, and the event-sink records it with its detail:
 
@@ -327,7 +343,7 @@ aws dynamodb delete-item --table-name <environment>-interlock-control \
   --key '{"PK": {"S": "PIPELINE#<pipeline>"}, "SK": {"S": "RUN#<runKey>"}}'
 ```
 
-Write the row again with a valid key if the date is a run the pipeline expects (see [Expected Run Dates](../../configuration/schedules/#expected-run-dates)). The next pass clears the problem and checks the pipeline again.
+The next pass clears the problem, writes the pipeline's rows from its schedule again and checks the pipeline (see [Expected Run Dates](../../configuration/schedules/#expected-run-dates)).
 
 ## Relationship to Step Functions
 

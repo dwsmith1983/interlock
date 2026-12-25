@@ -11,9 +11,12 @@ import (
 )
 
 // detectMissedSchedules is the start-by check for cron pipelines: for each RUN#
-// key whose start-by time (the cron time) passed before its job started, it
-// publishes SCHEDULE_MISSED once (a SENSOR# marker per key keeps later passes quiet).
-// A pipeline whose RUN# rows cannot be read is skipped and its error returned.
+// row whose startBy passed before its job started, it publishes
+// SCHEDULE_MISSED once (a SENSOR# marker per key keeps later passes quiet). A
+// row without startBy is checked at the start-by the schedule gives its key,
+// or logged and skipped when the schedule does not expect the key. Rows are
+// read strongly consistent, after run reconciliation. A pipeline whose RUN#
+// rows cannot be read is skipped and its error returned.
 func detectMissedSchedules(ctx context.Context, d *lambda.Deps) error {
 	configs, err := d.ConfigCache.GetAll(ctx)
 	if err != nil {
@@ -30,7 +33,7 @@ func detectMissedSchedules(ctx context.Context, d *lambda.Deps) error {
 			continue
 		}
 
-		runs, err := d.Store.ListRuns(ctx, id, from, to)
+		runs, err := d.Store.ListRunsConsistent(ctx, id, from, to)
 		if err != nil {
 			d.Logger.Error("run key lookup failed in start-by check", "pipelineId", id, "error", err)
 			errs = append(errs, err)
@@ -41,20 +44,29 @@ func detectMissedSchedules(ctx context.Context, d *lambda.Deps) error {
 			continue
 		}
 
-		loc := lambda.ResolveTimezone(cfg.Schedule.Timezone)
 		scheduleID := lambda.ResolveScheduleID(cfg)
 		var triggers map[string]*types.ControlRecord // read at the first key past its start-by
+		var expected map[string]time.Time            // made at the first row with no startBy
 		for _, run := range runs {
 			key := run.RunKey
 			if lambda.IsExcludedDate(cfg, key) {
 				continue
 			}
-			startBy, ok, err := lambda.StartByTime(cfg.Schedule.Cron, key, loc)
-			if err != nil {
-				d.Logger.Warn("start-by time failed", "pipelineId", id, "runKey", key, "error", err)
-				continue
+			startBy := run.StartBy
+			if startBy.IsZero() {
+				if expected == nil {
+					if expected, err = scheduleStartBys(cfg, now); err != nil {
+						d.Logger.Error("expected runs failed in start-by check", "pipelineId", id, "error", err)
+						errs = append(errs, fmt.Errorf("pipeline %s: %w", id, err))
+						break
+					}
+				}
+				if startBy = expected[key]; startBy.IsZero() {
+					d.Logger.Warn("RUN# row has no startBy and the schedule expects no run for its key, no start-by check", "pipelineId", id, "runKey", key)
+					continue
+				}
 			}
-			if !ok || now.Before(startBy) {
+			if now.Before(startBy) {
 				continue
 			}
 			if triggers == nil {
@@ -67,6 +79,22 @@ func detectMissedSchedules(ctx context.Context, d *lambda.Deps) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// scheduleStartBys returns the start-by the schedule gives each expected run
+// key, with schedule.period applied, walking two days past the dates the
+// start-by check reads on each side, as reconcilePipelineRuns does.
+func scheduleStartBys(cfg *types.PipelineConfig, now time.Time) (map[string]time.Time, error) {
+	now = now.UTC()
+	runs, err := lambda.ExpectedRuns(cfg, now.AddDate(0, 0, -runKeysDaysBack-2), now.AddDate(0, 0, runKeysDaysAhead+2))
+	if err != nil {
+		return nil, fmt.Errorf("expected runs: %w", err)
+	}
+	startBys := make(map[string]time.Time, len(runs))
+	for _, r := range runs {
+		startBys[r.RunKey] = r.StartBy
+	}
+	return startBys, nil
 }
 
 // checkStartBy publishes SCHEDULE_MISSED for one run key past its start-by

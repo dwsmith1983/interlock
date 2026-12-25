@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/dwsmith1983/interlock/pkg/schedule"
 	"github.com/dwsmith1983/interlock/pkg/types"
 )
 
@@ -17,13 +18,13 @@ func cutoffConfig(cutoff string, offset int, tz string) *types.PipelineConfig {
 	}}
 }
 
-// TestRunKeysMatchExecutionDates: StartByTime returns no error, and a run key
-// has a cutoff, exactly when the key is a valid execution date.
+// TestRunKeysMatchExecutionDates: schedule.StartByTime returns no error, and
+// a run key has a cutoff, exactly when the key is a valid execution date.
 func TestRunKeysMatchExecutionDates(t *testing.T) {
 	for _, key := range []string{"2026-03-10", "2026-03-10T07", "20260310", "2026-03-10T", "2026-03-10t07",
 		"2026-03-10T07x", "2026-03-10x", "2026-03-10T7", "2026-03-10T24", "2026-03-10T7x", "2026-03-10T 7",
 		"2026-03-10T+7", "2026-03-10xyz", "2026-02-30", "2026-02-30T07", "", "T07"} {
-		_, _, err := StartByTime("0 8 * * *", key, time.UTC)
+		_, _, err := schedule.StartByTime("0 8 * * *", key, time.UTC)
 		assert.Equal(t, !IsValidExecutionDate(key), err != nil, "start-by, key %q", key)
 		for _, cutoff := range []string{"14:00", ":15"} {
 			assert.Equal(t, !IsValidExecutionDate(key), ResolveCutoffTime(cutoffConfig(cutoff, 0, "UTC"), key).IsZero(), "key %q, cutoff %q", key, cutoff)
@@ -106,7 +107,7 @@ func TestExpectedRuns_MatchesWatchdogTimes(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, recs, 8)
 	for _, r := range recs {
-		startBy, ok, err := StartByTime(cfg.Schedule.Cron, r.RunKey, loc)
+		startBy, ok, err := schedule.StartByTime(cfg.Schedule.Cron, r.RunKey, loc)
 		require.NoError(t, err)
 		require.True(t, ok, r.RunKey)
 		assert.True(t, startBy.Equal(r.StartBy), "%s start-by %s, want %s", r.RunKey, r.StartBy, startBy)

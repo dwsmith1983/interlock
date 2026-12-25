@@ -3,8 +3,6 @@
 package e2e
 
 import (
-	"fmt"
-	"maps"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -59,26 +57,6 @@ func TestScenarioSensorWithoutDate(t *testing.T) {
 	waitAlerts(t, id, date, alert{id, "", invalid}, alert{id, date, jc}, alert{id, "", invalid})
 	summary := "CRITICAL " + id + " " + invalid
 	waitSNS(t, types.LevelCritical, id, date, summary, summary)
-}
-
-// waitEventCounts waits until the pipeline's events, of any date, are exactly
-// want (type -> count). It is for events about a pipeline as a whole, such as
-// a bad RUN# row's WATCHDOG_DEGRADED, which carries no run date.
-func waitEventCounts(t *testing.T, pipeline string, want map[string]int) {
-	t.Helper()
-	var got map[string]int
-	t.Cleanup(func() {
-		if t.Failed() {
-			t.Logf("%s: last event counts read: %v", pipeline, got)
-		}
-	})
-	waitFor(t, settleTimeout, fmt.Sprintf("%s events %v", pipeline, want), func() bool {
-		got = map[string]int{}
-		for _, e := range events(t, pipeline) {
-			got[e.Type]++
-		}
-		return maps.Equal(got, want)
-	})
 }
 
 // assertControlRow fails unless the pipeline has a control row with sk.

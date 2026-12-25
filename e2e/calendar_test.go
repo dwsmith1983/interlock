@@ -12,10 +12,11 @@ import (
 )
 
 // The mapping row's company-shutdown calendar covers the day and its
-// quarter-close calendar does not. Three pipelines expect a run by 08:00
-// (cron and a RUN# row). The follower names company-shutdown: its 06:00
-// sensor is suppressed with one PIPELINE_EXCLUDED, nothing launches, and the
-// 08:05 watchdog pass publishes no SCHEDULE_MISSED for it. The other names
+// quarter-close calendar does not. Three pipelines have an 08:00 cron, and
+// the 06:00 watchdog pass writes RUN# rows for the two that expect a run. The
+// follower names company-shutdown, so it has no row: its 06:00 sensor is
+// suppressed with one PIPELINE_EXCLUDED, nothing launches, and the 08:05
+// watchdog pass publishes no SCHEDULE_MISSED for it. The other names
 // quarter-close: its job fails once and the orchestrator's failure retry,
 // which reads the config cache, runs it again. The sentinel names no calendar
 // and never turns ready, so the same watchdog pass reports it missed. The
@@ -42,8 +43,8 @@ func TestScenarioSharedCalendar(t *testing.T) {
 			cfg.Schedule.Exclude = &types.ExclusionConfig{Calendars: []string{calendar}}
 		}
 		putConfig(t, cfg)
-		putRunDate(t, id, date)
 	}
+	invokeWatchdog(t)
 	t.Cleanup(func() { // configs naming a calendar first, so no load sees them without it
 		deleteControlRow(t, types.PipelinePK(followerID), types.ConfigSK)
 		deleteControlRow(t, types.PipelinePK(otherID), types.ConfigSK)
@@ -82,7 +83,7 @@ func TestScenarioSharedCalendar(t *testing.T) {
 	assertLaunches(t, followerID, 0)
 	assertLaunches(t, otherID, 2)
 	assertLaunches(t, sentinelID, 0)
-	assertCriticality(t, sentinelID, types.LevelHigh)
-	assertCriticality(t, followerID, types.LevelCritical)
-	assertCriticality(t, otherID, types.LevelNonCritical)
+	assertCriticality(t, sentinelID, date, types.LevelHigh)
+	assertCriticality(t, followerID, date, types.LevelCritical)
+	assertCriticality(t, otherID, date, types.LevelNonCritical)
 }

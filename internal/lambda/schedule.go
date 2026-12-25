@@ -48,12 +48,6 @@ func CutoffPassed(cfg *types.PipelineConfig, runKey string, now time.Time) bool 
 	return !cutoff.IsZero() && !now.Before(cutoff)
 }
 
-// StartByTime is schedule.StartByTime: the first fire of expr in runKey's
-// period, read in loc.
-func StartByTime(expr, runKey string, loc *time.Location) (time.Time, bool, error) {
-	return schedule.StartByTime(expr, runKey, loc)
-}
-
 // IncludeStartBy is schedule.IncludeStartBy: the instant schedule.time falls
 // on an include date in loc.
 func IncludeStartBy(date, clock string, loc *time.Location) (time.Time, error) {

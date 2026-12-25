@@ -213,7 +213,7 @@ func triggerQueryFails(t *testing.T, check func(context.Context, *lambda.Deps) e
 	mem.Put("control", storetest.ConfigRow(types.PipelinePK("q"), string(data)))
 	for _, id := range []string{"p", "q"} {
 		for _, key := range []string{"2026-03-09", slaTestDate} {
-			mem.Put("control", sItem("PK", types.PipelinePK(id), "SK", types.RunSK(key)))
+			mem.Put("control", runRowItem(id, cfg.Schedule.Cron, cfg.Schedule.Timezone, key))
 		}
 	}
 	var logs bytes.Buffer

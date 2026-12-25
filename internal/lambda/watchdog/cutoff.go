@@ -12,8 +12,9 @@ import (
 
 // checkTriggerDeadlines closes each RUN# key whose schedule.trigger.cutoff
 // passed before its run started: a FAILED_FINAL trigger row and one
-// SENSOR_DEADLINE_EXPIRED, so nothing more starts for that date. A pipeline
-// whose RUN# rows cannot be read is skipped and its error returned.
+// SENSOR_DEADLINE_EXPIRED, so nothing more starts for that date. Rows are read
+// strongly consistent, after run reconciliation. A pipeline whose RUN# rows
+// cannot be read is skipped and its error returned.
 func checkTriggerDeadlines(ctx context.Context, d *lambda.Deps) error {
 	configs, err := d.ConfigCache.GetAll(ctx)
 	if err != nil {
@@ -30,7 +31,7 @@ func checkTriggerDeadlines(ctx context.Context, d *lambda.Deps) error {
 			continue
 		}
 
-		runs, err := d.Store.ListRuns(ctx, id, from, to)
+		runs, err := d.Store.ListRunsConsistent(ctx, id, from, to)
 		if err != nil {
 			d.Logger.Error("run key lookup failed in cutoff check", "pipelineId", id, "error", err)
 			errs = append(errs, err)

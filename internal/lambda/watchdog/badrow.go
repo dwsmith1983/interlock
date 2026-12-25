@@ -85,7 +85,7 @@ func (a *badRunRowAlerts) send(ctx context.Context, d *lambda.Deps, bad *store.B
 		return err
 	}
 	key := store.QuoteValue(bad.RunKey)
-	msg := fmt.Sprintf("RUN# row %s cannot be read (%s): no start-by, cutoff or SLA checks for %s until the row is fixed or deleted",
+	msg := fmt.Sprintf("RUN# row %s cannot be read (%s): no run reconciliation for %s, nor any check that reads the row, until it is fixed or deleted",
 		key, bad.Reason, bad.PipelineID)
 	detail := map[string]interface{}{"kind": "bad-run-row", "runKey": key, "reason": bad.Reason}
 	if err = lambda.PublishEvent(ctx, d, string(types.EventWatchdogDegraded), bad.PipelineID, "", p.Date, msg, detail); err == nil {

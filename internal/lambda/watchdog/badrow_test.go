@@ -88,12 +88,15 @@ func badRowProblems(t *testing.T, d *lambda.Deps) []store.Problem {
 	return slices.DeleteFunc(ps, func(p store.Problem) bool { return p.Type != string(degraded) })
 }
 
-// TestBadRunRow_Lifecycle: a bad key read by the start-by, cutoff and SLA
-// checks (only SLA for a dry run) gives a pass, its retry and the next pass one
-// WATCHDOG_DEGRADED for p. It reminds at 10m, clears once the row is deleted,
-// and a row broken again alerts again.
+// TestBadRunRow_Lifecycle: a bad key read by run reconciliation and the
+// start-by, cutoff and SLA checks (reconciliation and SLA for a dry run,
+// reconciliation alone for a dry run without an SLA) gives a pass, its retry
+// and the next pass one WATCHDOG_DEGRADED for p. It reminds at 10m, clears
+// once the row is deleted, and a row broken again alerts again.
 func TestBadRunRow_Lifecycle(t *testing.T) {
-	for name, tweak := range map[string]func(*types.PipelineConfig){"live": func(*types.PipelineConfig) {}, "dry run": dryRunHTTP} {
+	tweaks := map[string]func(*types.PipelineConfig){"live": func(*types.PipelineConfig) {}, "dry run": dryRunHTTP,
+		"dry run without SLA": func(c *types.PipelineConfig) { dryRunHTTP(c); c.SLA = nil }}
+	for name, tweak := range tweaks {
 		t.Run(name, func(t *testing.T) {
 			d, mem, rec, pass := badRowDeps(t, tweak)
 			putRunRow(mem, "2026-03-10x")
@@ -107,8 +110,9 @@ func TestBadRunRow_Lifecycle(t *testing.T) {
 			}
 			e := got[0]
 			if e.Detail["kind"] != "bad-run-row" || e.Detail["runKey"] != `"2026-03-10x"` || e.Detail["reason"] != "the key is not YYYY-MM-DD or YYYY-MM-DDThh" ||
-				!strings.Contains(e.Message, `"2026-03-10x"`) || e.Criticality != "critical" {
-				t.Errorf("event = %+v, want kind, quoted key, reason and p's level", e)
+				e.Message != `RUN# row "2026-03-10x" cannot be read (the key is not YYYY-MM-DD or YYYY-MM-DDThh): no run reconciliation for p, nor any check that reads the row, until it is fixed or deleted` ||
+				e.Criticality != "critical" {
+				t.Errorf("event = %+v, want kind, quoted key, reason, message and p's level", e)
 			}
 			if ps := badRowProblems(t, d); len(ps) != 1 || ps[0].RunKey != "2026-03-10x" || ps[0].Date != e.Date {
 				t.Errorf("problems = %+v, want one for the row under the event's date %q", ps, e.Date)
@@ -171,8 +175,8 @@ func TestBadRunRow_TwoRows(t *testing.T) {
 }
 
 // TestBadRunRow_WriteOrPublishFails: a failed problem write or publish fails
-// the start-by check, leaves no problem, is not retried by the later checks,
-// and the next pass alerts.
+// run reconciliation, the first check to read the row, leaves no problem, is
+// not retried by the later checks, and the next pass alerts.
 func TestBadRunRow_WriteOrPublishFails(t *testing.T) {
 	for name, fail := range map[string]func(*slaRecorder, *storetest.FakeDynamo){
 		"write":   func(_ *slaRecorder, f *storetest.FakeDynamo) { failProblemPuts(f, 1) },
@@ -183,14 +187,14 @@ func TestBadRunRow_WriteOrPublishFails(t *testing.T) {
 			putRunRow(mem, "2026-03-10x")
 			fail(rec, d.Store.Client.(*storetest.FakeDynamo))
 
-			pass("09:00", "missed-schedules")
+			pass("09:00", "run-reconciliation")
 			if ps := badRowProblems(t, d); len(ps) != 0 || len(published(rec, degraded, "p")) != 0 {
 				t.Fatalf("problems = %+v, events = %v, want none open and no alert", ps, rec.events)
 			}
 			pass("09:05")
-			if f := published(rec, degraded, ""); len(f) != 1 || f[0].Message != "watchdog checks failed: missed-schedules" ||
+			if f := published(rec, degraded, ""); len(f) != 1 || f[0].Message != "watchdog checks failed: run-reconciliation" ||
 				len(published(rec, degraded, "p")) != 1 || len(badRowProblems(t, d)) != 1 {
-				t.Errorf("events = %v, want one start-by check failure and one WATCHDOG_DEGRADED for p", rec.events)
+				t.Errorf("events = %v, want one run reconciliation failure and one WATCHDOG_DEGRADED for p", rec.events)
 			}
 		})
 	}

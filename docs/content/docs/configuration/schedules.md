@@ -18,6 +18,7 @@ schedule:
     field: status
     value: ready
     cutoff: "12:00"
+    cutoffDayOffset: 1   # after the 08:00 start-by the next day
   evaluation:
     window: 1h
     interval: 5m
@@ -35,7 +36,7 @@ schedule:
 | `include` | object | `cron` or `include` | `dates` (`YYYY-MM-DD` list) the pipeline is expected to run on; the watchdog publishes `IRREGULAR_SCHEDULE_MISSED` for a date with no trigger row once that date has begun in `timezone` (UTC when unset). It checks only dates from the last 8 days, at most the 3 most recent, so a missed date older than that is not reported. It does not stop runs on other dates. Not allowed with `cron` |
 | `time` | string | no | `HH:MM` with a two-digit hour (`00:00` to `23:59`) in `timezone`: on an `include` date, the missed-date check waits until this time. Without it the check fires at local midnight of the date, so set `time` to avoid an alert before the run is due. Used only with `include`. Another format (`9:00`, `24:00`, `:30`), `time` without `include`, or `time` with `cron` rejects the config as `CONFIG_INVALID` |
 | `order` | string | no | `linear` (the default) when each run follows the one before it, `concurrent` when runs are independent of each other. Interlock validates the value and does not act on it yet. Another value rejects the config as `CONFIG_INVALID` |
-| `period` | string | no | `previous` (the default) or `current`. Interlock validates the value and does not act on it yet: the start-by check uses the cron's first fire on the run date itself (see [Cron-Based Schedules](#cron-based-schedules)). Another value rejects the config as `CONFIG_INVALID` |
+| `period` | string | no | `previous` (the default) or `current`: which run a cron fire is the start-by of. With `previous` a fire is the start-by of the run of the period before it (the 08:00 fire on 2026-03-11 for the run of 2026-03-10), with `current` of the run of its own period (see [Cron-Based Schedules](#cron-based-schedules)). Another value rejects the config as `CONFIG_INVALID` |
 
 Every pipeline sets `cron` or `include`, so that Interlock can watch each run against its expected times. A config with neither is rejected as `CONFIG_INVALID` with the reason `schedule.cron or schedule.include is required: Interlock watches each run against its expected times`. The schedule ID in trigger rows, execution names and events is `cron` for a pipeline with `cron` and `stream` for one with `include`.
 
@@ -137,7 +138,7 @@ If the validation rules are not satisfied within the evaluation window, the exec
 
 ### Sensor-Started Runs
 
-Every run starts from a sensor write: when a trigger sensor record is written to DynamoDB, the stream-router Lambda starts the Step Functions execution for the date the record names. The cron starts nothing. Its fire is the time by which the run is expected to have started, which the watchdog checks for run dates with a `RUN#` row (see [Expected Run Dates](#expected-run-dates)). A pipeline that evaluates as soon as upstream data lands still sets a cron, at the time the data is due:
+Every run starts from a sensor write: when a trigger sensor record is written to DynamoDB, the stream-router Lambda starts the Step Functions execution for the date the record names. The cron starts nothing. Its fire is the time by which the run is expected to have started, which the watchdog checks for each expected run (see [Expected Run Dates](#expected-run-dates)). A pipeline that evaluates as soon as upstream data lands still sets a cron, at the time the data is due:
 
 ```yaml
 schedule:
@@ -146,12 +147,13 @@ schedule:
     key: orders-landed
     check: exists
     cutoff: "23:00"
+    cutoffDayOffset: 1
   evaluation:
     window: 30m
     interval: 2m
 ```
 
-The run starts whenever `orders-landed` is written before the 23:00 cutoff, and a run date with a `RUN#` row that has not started by 06:00 gets `SCHEDULE_MISSED`.
+The run starts whenever `orders-landed` is written before the 23:00 cutoff on the day after the run date, and a run date that has not started by 06:00 that day (the default `schedule.period: previous`) gets `SCHEDULE_MISSED`.
 
 ### Execution Granularity
 
@@ -163,13 +165,13 @@ The granularity is determined by the sensor data, not the pipeline config. A sin
 
 ### Cron-Based Schedules
 
-A cron expression never starts a run: the sensor trigger does, as for any other pipeline. The cron time is the start-by time for each run date that has a `RUN#` row (see the SLA section for the row format). If the job has not started by then, the watchdog publishes `SCHEDULE_MISSED` once for that date, with the start-by time in its detail. A pipeline with no `RUN#` rows gets no start-by check. A run counts as started when the orchestrator launches its job, not when evaluation begins; a run that already finished (`COMPLETED` or `FAILED_FINAL`) is not reported.
+A cron expression never starts a run: the sensor trigger does, as for any other pipeline. The cron time is the start-by time of each expected run, which the watchdog stores as `startBy` in the run's `RUN#` row (see [Expected Run Dates](#expected-run-dates)). If the job has not started by then, the watchdog publishes `SCHEDULE_MISSED` once for that date, with the start-by time in its detail. A row with no `startBy`, written by hand and left as it is because its run started or its times have passed, is checked at the start-by time the schedule gives its run date, with `schedule.period` applied. When the schedule expects no run on that date, the watchdog logs a WARN naming the pipeline and run key and skips the row. A run counts as started when the orchestrator launches its job, not when evaluation begins; a run that already finished (`COMPLETED` or `FAILED_FINAL`) is not reported.
 
 The watchdog's reconciler covers cron pipelines as it does other sensor-triggered pipelines. It starts only the run dates that sensor rows name: a trigger sensor with no valid `date` starts nothing, and the stream-router reports it as `SENSOR_INVALID` (see [Run Date](../pipelines/#run-date)).
 
 ```yaml
 schedule:
-  cron: "0 8 * * *"        # start by 08:00 New York time on each RUN# date
+  cron: "0 8 * * *"        # the run for each date starts by 08:00 New York time the next day
   timezone: America/New_York
   trigger:
     key: upstream-complete
@@ -177,12 +179,13 @@ schedule:
     field: status
     value: ready
     cutoff: "12:00"
+    cutoffDayOffset: 1     # after the start-by
   evaluation:
     window: 2h
     interval: 10m
 ```
 
-For a daily run date the start-by time is the cron's first fire on that local day; for an hourly run date (`YYYY-MM-DDThh`), its first fire in that local hour. A date the cron does not fire on (a Saturday for `0 8 * * 1-5`) and an excluded date get no check. `schedule.time` is for inclusion calendars only; together with `schedule.cron`, or without `schedule.include`, it rejects the config.
+A cron that fires at most once a local day gives daily run dates, any other hourly ones (`YYYY-MM-DDThh`). With `schedule.period: current` the start-by time of a daily run date is the cron's first fire on that local day, and of an hourly one its first fire in that local hour. With `previous`, the default, it is the cron's first fire in the next period: the run for 2026-03-10 under `0 8 * * *` is due to start by 08:00 on 2026-03-11. A run date with no fire in that period is not expected: under `0 8 * * 1-5`, Saturday and Sunday with `current`, Friday and Saturday with `previous`. Under `previous` the cutoff must fall after the start-by, as with `cutoffDayOffset: 1` and a daily cron: a cutoff on the run date closes the date first (`SENSOR_DEADLINE_EXPIRED`), and a closed date gets no `SCHEDULE_MISSED`. An excluded date gets no check. `schedule.time` is for inclusion calendars only; together with `schedule.cron`, or without `schedule.include`, it rejects the config.
 
 The expression is validated when the config loads. It must be standard five-field cron (minute, hour, day of month, month, day of week), evaluated in `schedule.timezone`. Each field takes `*`, numbers, ranges (`1-5`), steps (`*/15`, `0-30/10`), lists (`1,15`) and, for month and day of week, names (`JAN`, `MON-FRI`). Day of week runs 0 to 6 with 0 as Sunday; `7` is not accepted. `?` means the same as `*` in the day fields. `L`, `W` and `#` are not supported. A seconds or year field, a descriptor such as `@daily` or `@every 1h`, a `TZ=` prefix, or an out-of-range value like `61 8 * * *` or `0 8 * * 1,9` rejects the config, which is reported as `CONFIG_INVALID`. When both day of month and day of week are restricted, either one matching is enough, as in standard cron. On a DST change the cron follows the local clock (see [Times and DST](#times-and-dst)): a daily run date whose cron time falls in the skipped hour gets its start-by time at the end of the gap, a skipped hour has no hourly run date, and a cron time in the repeated hour is taken at its first occurrence.
 
@@ -238,25 +241,26 @@ The deadline is placed on the execution date, a UTC date, at `deadline` in `sla.
 
 ### Expected Run Dates
 
-The watchdog schedules SLA alerts only for run dates the pipeline says it expects. You write one row per expected run to the control table (`<environment>-interlock-control`); Interlock never works out a run date from the clock. A pipeline with no rows gets no proactive SLA alerts, start-by checks or watchdog cutoff checks (a sensor processed after the cutoff still starts nothing).
+Each expected run has a row in the control table (`<environment>-interlock-control`), which the watchdog writes from the pipeline's schedule (`schedule.cron` or `schedule.include`, with `schedule.period`, the cutoff and the SLA) at the start of every pass. Do not write these rows yourself. The start-by check, SLA scheduling and the watchdog's cutoff check act only on runs with a row.
 
 | `PK` | `SK` | Attributes |
 |---|---|---|
-| `PIPELINE#<id>` | `RUN#<runKey>` | `ttl` (optional): epoch seconds after which DynamoDB deletes the row |
+| `PIPELINE#<id>` | `RUN#<runKey>` | `startBy`, `cutoffAt`, `slaWarningAt`, `slaBreachAt`: the run's times, RFC3339 in UTC, each left out when the run has none. `scheduledFrom`: a digest of the config fields the times come from. `ttl`: 30 days after the latest of the run's key and times |
 
-Leave `startBy`, `cutoffAt`, `slaWarningAt`, `slaBreachAt` and `scheduledFrom` out of a row you write: those attributes are reserved for the run times Interlock stores. A time attribute that is not RFC3339 is an error: the watchdog logs it, alerts once with `WATCHDOG_DEGRADED` (see [Unreadable RUN# Rows](../../architecture/watchdog/#unreadable-run-rows)) and runs no cutoff, start-by or SLA check for that pipeline until the row is fixed or deleted.
+`<runKey>` is the execution date: `YYYY-MM-DD` for a cron that fires at most once a local day and for include dates, `YYYY-MM-DDThh` for any other cron. `slaWarningAt` and `slaBreachAt` are set when `sla.deadline` fits the key (`HH:MM` for a daily key, `:MM` for an hourly one). An excluded date gets no row, and the row of a date excluded later is deleted while none of its times have passed. The checks skip an excluded date's row either way.
 
-`<runKey>` is the execution date: `YYYY-MM-DD` for a daily `HH:MM` deadline, `YYYY-MM-DDThh` (one row per hour) for an hourly `:MM` deadline. A key of the other form gets no SLA schedules and no verdict when its run ends (see [Deadline Evaluation](#deadline-evaluation)), though the watchdog still closes it at its cutoff (see [Cutoff](#cutoff)), and a key on an excluded date is skipped. A row inside the dates the watchdog reads (8 days before to 2 days after today, UTC) whose key is not a run date stops the start-by, cutoff and SLA checks for its pipeline (for a dry run, only the SLA check) and alerts once with `WATCHDOG_DEGRADED`, while the other pipelines are still checked. A row outside those dates is not read. Generate a calendar of rows ahead of time, or add each day's row before its deadline:
+On each pass the watchdog makes the rows from 8 days before to 7 days after the current UTC date follow the schedule:
 
-```sh
-aws dynamodb put-item --table-name production-interlock-control --item '{
-  "PK": {"S": "PIPELINE#gold-revenue"},
-  "SK": {"S": "RUN#2026-03-10"},
-  "ttl": {"N": "1775692800"}
-}'
-```
+- it creates the row of an expected run whose start-by (or cutoff, for a run with no start-by) is still ahead, through 7 days ahead. A run whose start-by (or cutoff) has passed gets no row and no checks, as for a date the watchdog was down for. A date before the pipeline was deployed gets a row when its start-by is still ahead: under `previous`, the first pass before 08:00 writes the row of the day before for `0 8 * * *`.
+- it rewrites a row whose times or `scheduledFrom` differ from its expected run, as after a config change, and a row written by hand.
+- it deletes a row the schedule has dropped while none of its times have passed.
+- it never changes the row of a run that has started (a trigger row under either schedule ID), nor one whose times have all passed.
 
-The control table's TTL attribute is `ttl`; setting it (above, 2026-04-09, the run date plus 30 days) keeps old rows from piling up. Each pass the watchdog reads the rows from 8 days before to 2 days after the current UTC date and schedules alerts for every row whose warning is at most 6 hours away, whose breach is still ahead, whose run has not finished and that has no SLA verdict (see [Deadline Evaluation](#deadline-evaluation)). That window covers any timezone and `deadlineDayOffset` up to 7, the most validation allows.
+Before it rewrites or deletes a row, it deletes the run's Scheduler entries that the change leaves at old times (see [Deadline Evaluation](#deadline-evaluation)). When one of those deletes fails, the row is left as it was and the next pass tries again. A pipeline that fails is logged and fails the pass with `WATCHDOG_DEGRADED`, and the others are still written. The writing takes at most half of the time left in the pass; a pipeline it does not reach is written by a later pass (see [Run Reconciliation](../../architecture/watchdog/#run-reconciliation)).
+
+A time attribute that is not RFC3339 is an error: the watchdog logs it, alerts once with `WATCHDOG_DEGRADED` (see [Unreadable RUN# Rows](../../architecture/watchdog/#unreadable-run-rows)) and runs no reconciliation for that pipeline, nor any cutoff, start-by or SLA check whose read window holds the row, until the row is fixed or deleted. A key of the other form than the deadline gets no SLA schedules and no verdict when its run ends (see [Deadline Evaluation](#deadline-evaluation)), though the watchdog still closes it at its cutoff (see [Cutoff](#cutoff)). A row inside the dates the watchdog reads whose key is not a run date stops those checks for its pipeline (for a dry run, reconciliation and the SLA check) and alerts once with `WATCHDOG_DEGRADED`, while the other pipelines are still checked.
+
+Each pass the watchdog reads the rows from 8 days before to 2 days after the current UTC date and schedules alerts for every row whose warning is at most 6 hours away, whose breach is still ahead, whose run has not finished and that has no SLA verdict (see [Deadline Evaluation](#deadline-evaluation)). That window covers any timezone and `deadlineDayOffset` up to 7, the most validation allows.
 
 A run has finished when its trigger row is `COMPLETED` or `FAILED_FINAL`; the job log is read only for a date with no trigger row, where a newest result of `success`, `fail`, `timeout`, `infra-trigger-exhausted` or `validation-exhausted` counts as finished (`rerun-accepted` rows are skipped). So a retry, or a rerun of a date with no SLA verdict, keeps its alerts while its row is `RUNNING`, and a job that reported success can still get an alert due before CompleteTrigger sets `COMPLETED`, normally within one job check interval (60 seconds). If the final status cannot be recorded, or the step that ends a date after a failed launch fails after writing its job row, the row stays `RUNNING` and alerts due meanwhile go out until the watchdog closes the stale row with `SFN_TIMEOUT` (by default 4.5h after the latest attempt started). Where the cancel step ran, or a rerun starts a date that finished before its schedules were created, the watchdog has to schedule `SLA_WARNING` and `SLA_BREACH`, which it does only for a date without an SLA verdict, so one due before its next pass is not sent.
 
@@ -282,16 +286,9 @@ The sla-monitor reads the run's state before it publishes, and an entry that fir
 
 A run that started before its pipeline was switched to dry run is a real run and still gets its alerts. A failed read of the config, the `RUN#` row or a trigger row does not hold the alert back, although after a failed config read the finished, verdict and no longer expected checks can still stop it. A `RUN#` row with a time that does not parse counts as a row. An entry whose time no longer matches a changed deadline still alerts (see below).
 
-A pass that fails to create an entry is made up by the next one. `SLA_WARNING` is lost when no pass creates its entry between 6 hours before the warning and the warning itself, and `SLA_BREACH` when no pass from the same point up to the breach does: a watchdog outage, a `watchdog_schedule` slower than 6 hours, a config that stays rejected (`CONFIG_INVALID`), a dry run that has not started, Scheduler throttling, or a missing `RUN#` row (keep its `ttl` past the breach). Neither the verdict when a run ends (below) nor the [cutoff](#cutoff) depends on the entries.
+A pass that fails to create an entry is made up by the next one. `SLA_WARNING` is lost when no pass creates its entry between 6 hours before the warning and the warning itself, and `SLA_BREACH` when no pass from the same point up to the breach does: a watchdog outage, a `watchdog_schedule` slower than 6 hours, a config that stays rejected (`CONFIG_INVALID`), a dry run that has not started, Scheduler throttling, or a missing `RUN#` row. Neither the verdict when a run ends (below) nor the [cutoff](#cutoff) depends on the entries.
 
-An entry keeps the time it was created with. A change to the SLA's `deadline`, `expectedDuration`, `timezone` or `deadlineDayOffset` reaches every date that has no entries yet and leaves existing entries alone. To move those, wait 5 minutes for the watchdog's cached configs to expire, then delete both:
-
-```sh
-aws scheduler delete-schedule --group-name production-interlock-sla --name gold-revenue-cron-2026-03-10-sla-warning
-aws scheduler delete-schedule --group-name production-interlock-sla --name gold-revenue-cron-2026-03-10-sla-breach
-```
-
-The names are `<pipeline>-cron-<runKey>-sla-warning` and `-sla-breach`, with `stream` in place of `cron` for a pipeline with `schedule.include`. The watchdog creates them again at the new times, by the rules above. A warning that already fired is sent again if its new time is still ahead.
+An entry keeps the time it was created with. A change to the SLA's `deadline`, `expectedDuration`, `timezone` or `deadlineDayOffset` changes the SLA times of each run that has not started and has a time still ahead: the next pass after the watchdog's cached configs expire (5 minutes) deletes the run's entries, rewrites its row and creates the entries again at the new times, by the rules above. A warning that already fired is sent again if its new time is still ahead. A run that has started keeps its row and its entries. The names are `<pipeline>-cron-<runKey>-sla-warning` and `-sla-breach`, with `stream` in place of `cron` for a pipeline with `schedule.include`.
 
 When the pipeline job completes (or all retries are exhausted), the state machine cancels any unfired Scheduler entries. `SLA_MET` is published only when the run ends before the breach time and completed. The state machine passes the cancel step how its own run ended, because late data or drift handled in the seconds between the run's completion and the cancel step can start a rerun that has already set the trigger row `RUNNING`; when CompleteTrigger itself failed, the step passes nothing and the trigger row must be `COMPLETED`. A run that did not complete (it ended `FAILED_FINAL` or its final status could not be recorded), or whose trigger row could not be read, gets no `SLA_MET`; `SLA_BREACH` is still published when the breach time has passed. Besides the cancel step's verdict, a run whose final status could not be recorded keeps its SLA alerts while its row is `RUNNING` (see [Expected Run Dates](#expected-run-dates)). A date that fails before its breach time gets its failure alert (`RETRY_EXHAUSTED`, `JOB_FAILED` and the like) and neither `SLA_MET` nor `SLA_BREACH`, because the cancel step removes the breach schedule.
 

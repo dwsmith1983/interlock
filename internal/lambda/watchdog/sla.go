@@ -52,7 +52,9 @@ func scheduleSLAAlerts(ctx context.Context, d *lambda.Deps) error {
 			continue
 		}
 
-		runs, err := d.Store.ListRuns(ctx, id, from, to)
+		// Strongly consistent, so a run that reconciliation deleted this pass
+		// gets no new schedules.
+		runs, err := d.Store.ListRunsConsistent(ctx, id, from, to)
 		if err != nil {
 			d.Logger.Error("run key lookup failed in SLA scheduling", "pipelineId", id, "error", err)
 			errs = append(errs, err)

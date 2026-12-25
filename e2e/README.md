@@ -51,8 +51,13 @@ without repository activity.
   `waitAlerts` and `waitSNS` take the date and read that date's events,
   alerts and summaries with the dateless ones (such as a `SENSOR_INVALID`
   for a sensor with no date), so another date's alert can neither satisfy
-  nor fail the wait. `waitEventCounts` reads every date, for events that
-  carry no run date (a bad RUN# row's `WATCHDOG_DEGRADED`).
+  nor fail the wait. A bad RUN# row's `WATCHDOG_DEGRADED` carries its
+  problem's date, `run-` and a digest of the row key, in place of a run date.
+- The watchdog writes each pipeline's `RUN#` rows from its schedule, and
+  creates only runs whose start-by (else cutoff) is still ahead. Run a
+  watchdog pass before the times of the run date a scenario needs: a pass
+  after them finds no row to check. `putRunDate` writes a row by hand, for a
+  scenario about such a row.
 - `putConfig` registers a cleanup that deletes every control table row of
   the pipeline (its `CONFIG`, `RUN#`, `TRIGGER#`, `PROBLEM#`, `SENSOR#` and
   other rows) when the test ends, so no later watchdog pass acts on them.
@@ -236,8 +241,8 @@ code path first and assert the exact values it produces.
   rerun's window alerts it again. Not run: late data over the budget, the
   request-side check, and a spent budget on a date whose last run failed.
   Unit tests cover these.
-- Part of one SLA verdict per date. `TestScenarioSLAVerdictFirstRun` gives
-  the date a `RUN#` row, so the 06:00 watchdog pass creates the warning and
+- Part of one SLA verdict per date. In `TestScenarioSLAVerdictFirstRun` the
+  06:00 watchdog pass writes the date's `RUN#` row and creates the warning and
   breach entries. A first run meets its 08:00 deadline (`SLA_MET`) and its
   cancel step deletes both. Late data at 07:30 starts a rerun; a watchdog
   pass while it is `RUNNING` creates no entry for the date, and at 08:30
@@ -316,17 +321,28 @@ code path first and assert the exact values it produces.
   launches, while a good pipeline in the same table runs. Not run: the other
   validation rules, which unit tests cover.
 - Part of a `RUN#` row whose key is not a run date. `TestScenarioBadRunKey`
-  gives one pipeline a row for its date plus `x` and leaves another healthy.
-  Both miss their start-by. The healthy pipeline gets its `SCHEDULE_MISSED`,
-  and the other one `WATCHDOG_DEGRADED` with `kind: bad-run-row` and the quoted
-  key, an open problem and one Slack post naming the key. The next pass sends
-  no second alert. Once the row is deleted, the pass after clears the problem
-  and alerts the start-by. e2e runs only the start-by check with a bad key: the
-  cutoff and SLA scheduling checks with one, a failed `RUN#` read and the
-  reminders are covered by unit tests only. e2e does not check that a
-  `WATCHDOG_DEGRADED` check failure stays out of Slack: the Terraform tests pin
-  both rule patterns. Not run either: Lambda's retries of a failed pass, since
-  the harness invokes the watchdog synchronously.
+  writes one pipeline a row for its date plus `x`, after the pass that wrote
+  both pipelines' rows, and leaves the other healthy. Both miss their
+  start-by. The healthy pipeline gets its `SCHEDULE_MISSED`, and the other
+  one `WATCHDOG_DEGRADED` with `kind: bad-run-row` and the quoted key, an open
+  problem and one Slack post naming the key. The next pass sends no second
+  alert. Once the row is deleted, the pass after clears the problem and
+  alerts the start-by. e2e runs run reconciliation and the start-by check
+  with a bad key, which alert it once: the cutoff and SLA scheduling checks
+  with one, a failed `RUN#` read and the reminders are covered by unit tests
+  only. e2e does not check that a `WATCHDOG_DEGRADED` check failure stays out
+  of Slack: the Terraform tests pin both rule patterns. Not run either:
+  Lambda's retries of a failed pass, since the harness invokes the watchdog
+  synchronously.
+- Part of the `RUN#` rows the watchdog writes. `TestScenarioScheduleChange`
+  runs a daily cron on the default `schedule.period` (`previous`): the first
+  pass writes the rows, a cron change moves the start-by of the run not
+  started while the completed run's row keeps its time, `SCHEDULE_MISSED` for
+  a date comes at the next day's cron time, and a job that starts after it
+  completes with no second alert. Not run: the time budget and its WARN, a
+  row deleted because the schedule dropped its date, the SLA schedules a
+  rewrite or delete removes, hourly crons, include dates, and a row written
+  by hand that a pass rewrites. Unit tests cover these.
 - Part of Slack delivery. `TestScenarioSlackThreads` checks one post per alert
   with its text, token and channel, a date's second alert replying in its
   thread, and dateless `CONFIG_INVALID` alerts sharing a thread of their own,
