@@ -31,6 +31,7 @@ schedule:
     field: files_processed
     value: 4
     cutoff: "08:00"
+    cutoffDayOffset: 1
 
 validation:
   trigger: "ALL"
@@ -47,6 +48,7 @@ job:
 
 sla:
   deadline: "06:00"
+  deadlineDayOffset: 1
   expectedDuration: "45m"
 
 postRun:

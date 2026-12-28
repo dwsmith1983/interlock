@@ -23,12 +23,14 @@ schedule:
     field: status
     value: ready
     cutoff: "12:00"
+    cutoffDayOffset: 1
   evaluation:
     window: 1h
     interval: 5m
 
 sla:
   deadline: "10:00"
+  deadlineDayOffset: 1
   expectedDuration: 30m
 
 validation:
@@ -348,7 +350,7 @@ aws dynamodb put-item --table-name production-interlock-control --item '{
 }'
 ```
 
-For an hourly run, add `"hour": {"S": "07"}` to `data`. Write numbers as `N`, such as `"count": {"N": "15432"}`. Rerun requests and expected run dates use other rows; see [Writing Sensor Data and Rerun Requests](../../guides/shared-deployment/#writing-sensor-data-and-rerun-requests).
+For an hourly run, add `"hour": {"S": "07"}` to `data`. Write numbers as `N`, such as `"count": {"N": "15432"}`. Rerun requests use another row (see [Writing Sensor Data and Rerun Requests](../../guides/shared-deployment/#writing-sensor-data-and-rerun-requests)).
 
 Interlock never deletes the sensor rows you write. A per-period key (`orders#2026-03-10`) makes a new row every period, and the watchdog reads every row of the trigger key on each pass, so these rows add reads for as long as they stay: an hourly pipeline adds about one read unit per watchdog pass for each day of its trigger key's sensor rows kept. Give each per-period row a `ttl` attribute (a number, epoch seconds), which the control table's DynamoDB TTL uses to delete it. Set it later than three points: 8 days after the date's cutoff, the last time the watchdog acts on the date; the end of the post-run watch window; and the last day you might rerun the date, since a rerun evaluates the date's rules against these rows and a rule whose row has expired fails. DynamoDB deletes an expired row some time after its `ttl`, usually within a few days.
 
