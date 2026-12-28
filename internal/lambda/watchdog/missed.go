@@ -1,6 +1,7 @@
 package watchdog
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -144,7 +145,14 @@ func startByMet(tr *types.ControlRecord) bool {
 	return tr != nil && (tr.StartedAt != "" || tr.Status == types.TriggerStatusCompleted || tr.Status == types.TriggerStatusFailedFinal)
 }
 
-// detectMissedInclusionSchedules checks pipelines with inclusion calendar config.
+// detectMissedInclusionSchedules is the start-by check for include
+// pipelines: each listed date from the lookback (PastInclusionDates) whose
+// start-by passed with no trigger row gets IRREGULAR_SCHEDULE_MISSED once (a
+// SENSOR# marker per date keeps later passes quiet). The start-by is the
+// date's RUN# row's when the row has one, so a run keeps the start-by it was
+// scheduled with. A date with no row (listed after its cutoff, or from
+// before the first deploy) or a row with no startBy takes schedule.time on
+// the date, or its local midnight without one (includeStartBy).
 func detectMissedInclusionSchedules(ctx context.Context, d *lambda.Deps) error {
 	configs, err := d.ConfigCache.GetAll(ctx)
 	if err != nil {
@@ -169,17 +177,23 @@ func detectMissedInclusionSchedules(ctx context.Context, d *lambda.Deps) error {
 		}
 
 		scheduleID := lambda.ResolveScheduleID(cfg)
-		today := now.In(tzLoc).Format("2006-01-02")
+		// A failed read leaves every date on the config's start-by. The other
+		// checks alert a bad row.
+		runs, err := runsByKey(ctx, d, id, pastDates[len(pastDates)-1], pastDates[0])
+		if err != nil {
+			d.Logger.Warn("RUN# read failed in inclusion start-by check, start-bys from the config", "pipelineId", id, "error", err)
+		}
 
 		for _, date := range pastDates {
 			if lambda.IsExcludedDate(cfg, date) {
 				continue
 			}
-			if cfg.Schedule.Time != "" && date == today {
-				expectedStart, err := lambda.IncludeStartBy(date, cfg.Schedule.Time, tzLoc)
-				if err == nil && now.Before(expectedStart) {
-					continue
-				}
+			startBy, fromRow := includeStartBy(cfg, runs[date], date, tzLoc)
+			if !fromRow {
+				d.Logger.Debug("no RUN# startBy for the include date, start-by from the config", "pipelineId", id, "date", date)
+			}
+			if now.Before(startBy) {
+				continue
 			}
 
 			found, err := d.Store.HasTriggerForDate(ctx, id, scheduleID, date)
@@ -224,4 +238,19 @@ func detectMissedInclusionSchedules(ctx context.Context, d *lambda.Deps) error {
 		}
 	}
 	return nil
+}
+
+// includeStartBy returns an include date's start-by: its RUN# row's startBy
+// when run has one, with fromRow true, else schedule.time on the date in loc,
+// or the date's local midnight without schedule.time. A schedule.time that
+// does not parse gives the zero time, so the date is checked at once.
+func includeStartBy(cfg *types.PipelineConfig, run *types.RunRecord, date string, loc *time.Location) (startBy time.Time, fromRow bool) {
+	if run != nil && !run.StartBy.IsZero() {
+		return run.StartBy, true
+	}
+	startBy, err := lambda.IncludeStartBy(date, cmp.Or(cfg.Schedule.Time, "00:00"), loc)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return startBy, false
 }

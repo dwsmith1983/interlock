@@ -5,16 +5,18 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	lambda "github.com/dwsmith1983/interlock/internal/lambda"
 	"github.com/dwsmith1983/interlock/pkg/types"
 )
 
-// checkTriggerDeadlines closes each RUN# key whose schedule.trigger.cutoff
-// passed before its run started: a FAILED_FINAL trigger row and one
-// SENSOR_DEADLINE_EXPIRED, so nothing more starts for that date. Rows are read
-// strongly consistent, after run reconciliation. A pipeline whose RUN# rows
-// cannot be read is skipped and its error returned.
+// checkTriggerDeadlines closes each RUN# key whose cutoff passed before its
+// run started: a FAILED_FINAL trigger row and one SENSOR_DEADLINE_EXPIRED, so
+// nothing more starts for that date. The cutoff is the row's (RunCutoffAt),
+// so a run keeps the cutoff it was scheduled with. Rows are read strongly
+// consistent, after run reconciliation. A pipeline whose RUN# rows cannot be
+// read is skipped and its error returned.
 func checkTriggerDeadlines(ctx context.Context, d *lambda.Deps) error {
 	configs, err := d.ConfigCache.GetAll(ctx)
 	if err != nil {
@@ -44,10 +46,14 @@ func checkTriggerDeadlines(ctx context.Context, d *lambda.Deps) error {
 
 		scheduleID := lambda.ResolveScheduleID(cfg)
 		var triggers map[string]*types.ControlRecord // read at the first key past its cutoff
-		for _, run := range runs {
-			key := run.RunKey
-			if !lambda.CutoffPassed(cfg, key, now) {
+		for i := range runs {
+			key := runs[i].RunKey
+			cutoffAt, fromRow := lambda.RunCutoffAt(cfg, &runs[i], key)
+			if !cutoffPassed(cutoffAt, now) {
 				continue
+			}
+			if !fromRow {
+				d.Logger.Debug("RUN# row written by hand, cutoff from the config", "pipelineId", id, "runKey", key)
 			}
 			if triggers == nil {
 				if triggers, err = listTriggers(ctx, d, id, scheduleID, from, to); err != nil {
@@ -59,12 +65,30 @@ func checkTriggerDeadlines(ctx context.Context, d *lambda.Deps) error {
 				continue
 			}
 			// An error is retried on the next pass.
-			if _, err := lambda.CloseRunAtCutoff(ctx, d, cfg, id, scheduleID, key, "watchdog"); err != nil {
+			if _, err := lambda.CloseRunAtCutoff(ctx, d, cfg, id, scheduleID, key, cutoffAt, "watchdog"); err != nil {
 				d.Logger.Error("cutoff close failed", "pipelineId", id, "date", key, "error", err)
 			}
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// cutoffPassed reports whether cutoffAt is set and now is at or after it.
+func cutoffPassed(cutoffAt, now time.Time) bool {
+	return !cutoffAt.IsZero() && !now.Before(cutoffAt)
+}
+
+// runsByKey reads the pipeline's RUN# rows from fromDate through toDate in
+// one strongly consistent Query, keyed by run key. On a failed read, or a row
+// that does not read, the store returns no runs, which leaves the map empty,
+// and the error is returned with it.
+func runsByKey(ctx context.Context, d *lambda.Deps, id, fromDate, toDate string) (map[string]*types.RunRecord, error) {
+	runs, err := d.Store.ListRunsConsistent(ctx, id, fromDate, toDate)
+	byKey := make(map[string]*types.RunRecord, len(runs))
+	for i := range runs {
+		byKey[runs[i].RunKey] = &runs[i]
+	}
+	return byKey, err
 }
 
 // listTriggers reads the pipeline's trigger rows for scheduleID from fromDate

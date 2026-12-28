@@ -49,13 +49,22 @@ func recordRunReads(fake *storetest.FakeDynamo, failPK, failTo string) map[strin
 // slaTestDate, per pipeline in call order. Each read is strongly consistent,
 // so the checks see the rows reconciliation just wrote or deleted. Run
 // reconciliation reads first, through 7 days ahead, then the start-by check,
-// SLA scheduling and the cutoff check read through 2 days ahead. "p" is read
-// by all four, "dry" (a dry run) by reconciliation and SLA scheduling,
-// "nosla" (no SLA) by all but SLA scheduling.
+// SLA scheduling and the cutoff check read through 2 days ahead. Sensor
+// reconciliation reads over its sensor dates (p's 2026-03-01, past its
+// cutoff with no trigger row) and the include start-by check over the listed
+// dates of its lookback (incl's 2026-03-09). "p" is read by all six but the
+// include check, "dry" (a dry run) by reconciliation and SLA scheduling,
+// "nosla" (no SLA) by all but SLA scheduling and the sensor and include
+// reads, "incl" (include dates, no SLA) by reconciliation, the include check
+// and the cutoff check.
 func TestHandleWatchdog_RunReads(t *testing.T) {
 	d, mem, _ := slaDeps(t, "", "", func(c *types.PipelineConfig) { c.Schedule.Cron = "0 8 * * *" })
 	addPipelineCopy(t, mem, "dry", dryRunHTTP)
 	addPipelineCopy(t, mem, "nosla", func(c *types.PipelineConfig) { c.SLA = nil })
+	addPipelineCopy(t, mem, "incl", func(c *types.PipelineConfig) {
+		c.SLA, c.Schedule.Cron, c.Schedule.Include = nil, "", &types.InclusionConfig{Dates: []string{"2026-03-09"}}
+	})
+	putSensor(t, mem, "p", "upstream", map[string]interface{}{"date": "2026-03-01"})
 	reads := recordRunReads(d.Store.Client.(*storetest.FakeDynamo), "", "")
 
 	if err := HandleWatchdog(context.Background(), d); err != nil {
@@ -63,10 +72,12 @@ func TestHandleWatchdog_RunReads(t *testing.T) {
 	}
 
 	reconcile, check := runRead{true, types.RunSK("2026-03-17")}, runRead{true, types.RunSK("2026-03-12")}
+	sensors, include := runRead{true, types.RunSK("2026-03-01")}, runRead{true, types.RunSK("2026-03-09")}
 	want := map[string][]runRead{
-		types.PipelinePK("p"):     {reconcile, check, check, check},
+		types.PipelinePK("p"):     {reconcile, check, sensors, check, check},
 		types.PipelinePK("dry"):   {reconcile, check},
 		types.PipelinePK("nosla"): {reconcile, check, check},
+		types.PipelinePK("incl"):  {reconcile, include, check},
 	}
 	if !maps.EqualFunc(reads, want, slices.Equal[[]runRead]) {
 		t.Errorf("RUN# reads = %v, want %v", reads, want)

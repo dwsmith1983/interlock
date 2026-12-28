@@ -114,7 +114,9 @@ const reconcileDaysAfterCutoff = runKeysDaysBack
 // Self-heals missed triggers caused by silent completion-write failures.
 // A pipeline's trigger rows over its dates are read with one consistent Query
 // before its first date is handled. A run that starts after that read keeps
-// its row, since AcquireTriggerLock writes only where no row exists.
+// its row, since AcquireTriggerLock writes only where no row exists. Each
+// date's cutoff is its RUN# row's (RunCutoffAt), from one consistent Query
+// at the first date with no trigger row.
 func reconcileSensorTriggers(ctx context.Context, d *lambda.Deps) error {
 	configs, err := d.ConfigCache.GetAll(ctx)
 	if err != nil {
@@ -145,14 +147,28 @@ func reconcileSensorTriggers(ctx context.Context, d *lambda.Deps) error {
 			continue
 		}
 
+		var runs map[string]*types.RunRecord // read at the first date with no trigger row
+		readFailed := false
 		for _, date := range dates {
 			if hasTriggerFor(triggers, date) {
 				continue
 			}
+			if runs == nil {
+				// A failed read leaves self-heal on the config's cutoffs. The
+				// other checks alert a bad row.
+				if runs, err = runsByKey(ctx, d, id, dates[0], dates[len(dates)-1]); err != nil {
+					readFailed = true
+					d.Logger.Warn("RUN# read failed in sensor reconciliation, cutoffs from the config", "pipelineId", id, "error", err)
+				}
+			}
+			cutoffAt, fromRow := lambda.RunCutoffAt(cfg, runs[date], date)
+			if !fromRow && !readFailed {
+				d.Logger.Debug("no RUN# row from the schedule, cutoff from the config", "pipelineId", id, "date", date)
+			}
 
 			// After the cutoff nothing starts: close the date instead.
-			if lambda.CutoffPassed(cfg, date, now) {
-				if _, err := lambda.CloseRunAtCutoff(ctx, d, cfg, id, scheduleID, date, "reconciliation"); err != nil {
+			if cutoffPassed(cutoffAt, now) {
+				if _, err := lambda.CloseRunAtCutoff(ctx, d, cfg, id, scheduleID, date, cutoffAt, "reconciliation"); err != nil {
 					d.Logger.Error("cutoff close failed during reconciliation",
 						"pipelineId", id, "date", date, "error", err)
 				}
@@ -209,7 +225,9 @@ func reconcileSensorTriggers(ctx context.Context, d *lambda.Deps) error {
 // valid run date, are not excluded, and whose cutoff is less than
 // reconcileDaysAfterCutoff days ago. A row with no valid run date is logged
 // and skipped; the stream-router reports it.
-// Validation requires a cutoff, so every date has one.
+// Validation requires a cutoff, so every date has one. The window is the
+// config's cutoff, not the RUN# row's: it bounds how far back the watchdog
+// reads (its retention window) and is no time a run is expected by.
 func reconcileDates(ctx context.Context, d *lambda.Deps, id string, cfg *types.PipelineConfig, now time.Time) ([]string, error) {
 	trigger := cfg.Schedule.Trigger
 	sensors, err := d.Store.GetSensorsWithPrefix(ctx, id, trigger.Key)

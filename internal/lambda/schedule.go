@@ -42,6 +42,18 @@ func ResolveCutoffTime(cfg *types.PipelineConfig, runKey string) time.Time {
 	return schedule.ResolveCutoffTime(cfg, runKey)
 }
 
+// RunCutoffAt returns the cutoff of runKey's run. A RUN# row the schedule
+// wrote (ScheduledFrom set) gives its own CutoffAt, with fromRow true, so a
+// run keeps the cutoff it was scheduled with. A zero CutoffAt there means the
+// config had no cutoff. With no row (run nil) or a row written by hand it is
+// ResolveCutoffTime of the current config, with fromRow false.
+func RunCutoffAt(cfg *types.PipelineConfig, run *types.RunRecord, runKey string) (at time.Time, fromRow bool) {
+	if run != nil && run.ScheduledFrom != "" {
+		return run.CutoffAt, true
+	}
+	return ResolveCutoffTime(cfg, runKey), false
+}
+
 // CutoffPassed reports whether runKey's cutoff is set and now is at or after it.
 func CutoffPassed(cfg *types.PipelineConfig, runKey string, now time.Time) bool {
 	cutoff := ResolveCutoffTime(cfg, runKey)
