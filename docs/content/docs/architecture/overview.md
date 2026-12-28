@@ -96,6 +96,7 @@ schedule:
     key: orders-landed
     check: exists
     cutoff: "23:00"
+    cutoffDayOffset: 1
 ```
 
 When the stream-router Lambda sees a `SENSOR#` record matching this key, it evaluates the trigger condition immediately. If the condition passes, it starts a Step Function execution for the run date the record's `date` and `hour` name. A record with no valid run date starts nothing and is reported as `SENSOR_INVALID`: Interlock never dates a run from the clock.

@@ -77,10 +77,10 @@ The team's jobs write to the control table (`<environment>-interlock-control`), 
 |---|---|---|---|
 | Sensor | `PIPELINE#<id>` | `SENSOR#<key>` | `data`: a map of the fields the rules read (`status`, `count`, ...); `ttl` (optional, epoch seconds) |
 | Rerun request | `PIPELINE#<id>` | `RERUN_REQUEST#<schedule>#<date>` | `reason` (optional, default `manual`), `requestedAt` (the request time) and `ttl` (optional, epoch seconds) |
-| Expected run date | `PIPELINE#<id>` | `RUN#<runKey>` | `ttl` (optional, epoch seconds); see [Expected Run Dates](../../configuration/schedules/#expected-run-dates) |
 | Reminder breaker | `PIPELINE#<id>` | `STOP_REMINDERS#<date>#<type>` | `by` and `why` (optional strings) and `ttl` (optional, epoch seconds); see [Stopping Reminders](../stopping-reminders/) |
 
 - Put sensor fields in `data`: rule evaluation reads only that map.
+- Expected run dates (`RUN#` rows) are not written by the team: the watchdog writes them from the pipeline's schedule (see [Expected Run Dates](../../configuration/schedules/#expected-run-dates)).
 - The trigger sensor, whose key is `schedule.trigger.key` or that key followed by `#` and a period (`orders#2026-03-10`), sets the execution date from its `date` (`YYYY-MM-DD` or `YYYYMMDD`) and `hour` (`00` to `23`) fields. Both must be strings. A trigger or post-run sensor with no valid `date`, or with an invalid `hour`, starts nothing and is reported as `SENSOR_INVALID` (see [Run Date](../../configuration/pipelines/#run-date)).
 - In a rerun request, `<schedule>` is `cron` when the pipeline has `schedule.cron` and `stream` when it has `schedule.include`, and `<date>` is the execution date, `YYYY-MM-DD` or `YYYY-MM-DDThh`. A request with any other schedule or date is skipped. Requests with the same `reason` share one rerun budget per date, `job.maxManualReruns` (default 1); `data-drift` and `late-data` share `job.maxDriftReruns` (default 2), and once it is spent Interlock asks for a manual rerun (`MANUAL_RERUN_REQUIRED`) instead of rerunning.
 - A request for a date whose run is still `RUNNING` is rejected with `RERUN_REJECTED` (`a run is in progress for <date>`) and spends no budget. A run whose execution ended without closing its row (it timed out or was stopped, or the step that would have closed the row failed) stays `RUNNING` until the watchdog's [stale-trigger check](../../architecture/watchdog/#stale-trigger-detection) publishes `SFN_TIMEOUT` and sets it to `FAILED_FINAL`, once the row's stale deadline (`staleAt`) has passed. The deadline counts from the run's latest attempt (each retry refreshes it) and is `sfn_timeout_seconds` plus 30 minutes, 4h30m by default; add up to one `watchdog_schedule` interval. Nothing shortens the wait. Write the request again, with a new `requestedAt`, once the run ends or after the `SFN_TIMEOUT`.
@@ -162,7 +162,6 @@ Attach the first statement to the job role and the other two to the Terraform ro
 - `StringLike` matches the partition key by prefix; for one pipeline, use `ForAllValues:StringEquals` with `PIPELINE#sales-orders-daily`.
 - `ForAllValues` passes a request that names no partition key, such as a `Scan`, so keep the `Null` condition and leave `Scan` out.
 - IAM cannot restrict by sort key, so the job role can still write any row under its prefix, `CONFIG` included.
-- The same `LeadingKeys` condition covers a team's `RUN#` rows: whichever role writes them needs only `PutItem` under its prefix.
 - An Allow confines a role only if it is that role's only access to these tables. Enforce that with a permissions boundary or an SCP.
 - Pick prefixes that don't overlap (`sales-` covers `sales-eu-`). A file in `pipelines_path` and a team's module for the same ID would write the same row and fight over it, which `team: true` prevents: the central plan refuses a marked entry that has a file, and the module refuses an unmarked one.
 

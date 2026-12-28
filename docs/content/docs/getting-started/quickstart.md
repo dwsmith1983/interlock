@@ -28,6 +28,7 @@ schedule:
     field: status
     value: ready
     cutoff: "23:00"
+    cutoffDayOffset: 1
   evaluation:
     window: 1h
     interval: 5m
@@ -57,8 +58,8 @@ job:
 
 What it does:
 
-- `schedule.cron`: each run is expected to start by 06:00 in `schedule.timezone`. Every pipeline needs a cron, or `schedule.include` dates for one that runs only on chosen dates. The cron starts nothing itself.
-- `schedule.trigger`: a write to the `upstream-complete` sensor with `status: ready` starts a run for the date the sensor names. `cutoff` is the last time (23:00 in `schedule.timezone`) a sensor can start a run for that date. Every pipeline needs a trigger with a cutoff.
+- `schedule.cron`: each run is expected to start by 06:00 in `schedule.timezone` on the day after its run date (the default `schedule.period: previous`). Every pipeline needs a cron, or `schedule.include` dates for one that runs only on chosen dates. The cron starts nothing itself.
+- `schedule.trigger`: a write to the `upstream-complete` sensor with `status: ready` starts a run for the date the sensor names. `cutoff` is the last time (23:00 in `schedule.timezone`, on the day after the run date by `cutoffDayOffset: 1`) a sensor can start a run for that date. It must fall after the start-by, or the date closes before it is due. Every pipeline needs a trigger with a cutoff.
 - `schedule.evaluation`: once started, the rules are checked every 5 minutes for up to 1 hour.
 - `validation`: with `ALL`, every rule must pass. A rule reads the sensor named by its own `key`, so each key a rule uses must be written (step 3).
 - `job`: when the rules pass, Interlock starts the Glue job `gold-revenue-etl` and polls it until it finishes. Use the name of an existing Glue job in your account that succeeds when run. Interlock adds the argument `--par_day` with the run date as `YYYYMMDD` (for example `--par_day 20261127`); the job can read it or ignore it.
@@ -80,6 +81,7 @@ schedule:
     key: orders-landed
     check: exists
     cutoff: "23:00"
+    cutoffDayOffset: 1
 
 validation:
   trigger: "ANY"
@@ -227,7 +229,7 @@ table.put_item(Item={
 })
 ```
 
-The trigger sensor must arrive before the cutoff of the date it names, 23:00 UTC here. A sensor processed after the cutoff starts nothing: if the date has no run yet, Interlock closes it and publishes `SENSOR_DEADLINE_EXPIRED`. So build the date when you write the sensor, as above, rather than copying a fixed one.
+The trigger sensor must arrive before the cutoff of the date it names, 23:00 UTC on the following day here. A sensor processed after the cutoff starts nothing: if the date has no run yet, Interlock closes it and publishes `SENSOR_DEADLINE_EXPIRED`. So build the date when you write the sensor, as above, rather than copying a fixed one.
 
 ## 4. The Pipeline Runs
 
@@ -287,24 +289,17 @@ An `sla` block sets a deadline for the run to finish:
 ```yaml
 sla:
   deadline: "22:00"
+  deadlineDayOffset: 1
   expectedDuration: 30m
 ```
 
-With this block in `gold-revenue.yaml`, `SLA_WARNING` fires at 21:30 UTC (`deadline` minus `expectedDuration`) and `SLA_BREACH` at 22:00 if the run has not finished. The cutoff must not be earlier than the deadline, or the config is rejected; 23:00 is later than 22:00.
+With this block in `gold-revenue.yaml`, `SLA_WARNING` fires at 21:30 UTC on the day after the run date (`deadline` minus `expectedDuration`) and `SLA_BREACH` at 22:00 if the run has not finished. The cutoff must not be earlier than the deadline, or the config is rejected. Both fall on the day after the run date, and 23:00 is later than 22:00.
 
 Run `terraform apply` to load the change. The Lambdas cache configs for up to 5 minutes, so wait that long before the next step.
 
-The SLA applies to a run that starts after the change, and its alerts are for a date whose run has not finished. Today's date already ran in step 3, so use a date that has not, such as tomorrow's. The watchdog sets up alerts only for dates the pipeline expects, so first write a `RUN#` row for that date:
+The SLA applies to a run that starts after the change, and its alerts are for a date whose run has not finished. Today's date already ran in step 3, so use a date that has not, such as tomorrow's. The watchdog writes a `RUN#` row for each date the schedule expects, up to 7 days ahead, and sets up that date's alerts from it (see [Expected Run Dates](../../configuration/schedules/#expected-run-dates)).
 
-```bash
-run_date=$(date -u -d tomorrow +%Y-%m-%d)   # GNU date; on macOS: date -u -v+1d +%Y-%m-%d
-aws dynamodb put-item --table-name production-interlock-control --item \
-  "{\"PK\": {\"S\": \"PIPELINE#gold-revenue\"}, \"SK\": {\"S\": \"RUN#$run_date\"}}"
-```
-
-Then push the sensors as in step 3, with `"date"` set to that date (in the Python, `run_date = (now + timedelta(days=1)).strftime("%Y-%m-%d")`, importing `timedelta`). When the run finishes before its 22:00 deadline, the events table shows `SLA_MET` for the date. A run still going at 21:30 or 22:00 gets `SLA_WARNING` or `SLA_BREACH` instead.
-
-Without a `RUN#` row the date gets no `SLA_WARNING` and no `SLA_BREACH` ahead of time; when its run ends, it still gets `SLA_MET` if it completed before the deadline, or `SLA_BREACH` if the deadline had passed. See [Expected Run Dates](../../configuration/schedules/#expected-run-dates).
+Push the sensors as in step 3, with `"date"` set to that date (in the Python, `run_date = (now + timedelta(days=1)).strftime("%Y-%m-%d")`, importing `timedelta`). When the run finishes before its deadline, 22:00 UTC on the day after that date, the events table shows `SLA_MET` for the date. A run still going at 21:30 or 22:00 that day gets `SLA_WARNING` or `SLA_BREACH` instead.
 
 ## 7. Subscribe to Events
 

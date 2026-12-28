@@ -60,6 +60,7 @@ schedule:
     field: status
     value: ready
     cutoff: "12:00"
+    cutoffDayOffset: 1
 ```
 
 When the trigger condition is met (e.g., an upstream pipeline signals completion), the evaluation loop begins. The loop then evaluates the full set of `validation` rules at the configured interval.
@@ -332,11 +333,11 @@ Example event:
     "scheduleId": "cron",
     "date": "2026-03-01",
     "message": "pipeline gold-revenue: SLA_BREACH",
-    "timestamp": "2026-03-01T10:00:01.204Z",
+    "timestamp": "2026-03-02T10:00:01.204Z",
     "detail": {
       "status": "RUNNING",
       "source": "schedule",
-      "breachAt": "2026-03-01T10:00:00Z",
+      "breachAt": "2026-03-02T10:00:00Z",
       "deadline": "10:00",
       "timezone": "UTC"
     },

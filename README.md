@@ -132,7 +132,7 @@ pipeline:
   description: Gold-tier revenue aggregation pipeline
 
 schedule:
-  cron: "0 8 * * *"
+  cron: "0 8 * * *"        # the run for each date starts by 08:00 the next day
   timezone: UTC
   trigger:                 # the sensor's data.date sets the run date
     key: upstream-complete
@@ -140,12 +140,14 @@ schedule:
     field: status
     value: ready
     cutoff: "12:00"        # latest automatic start; after it only a RERUN_REQUEST runs the date
+    cutoffDayOffset: 1     # on the day after the run date, after the start-by
   evaluation:
     window: 1h
     interval: 5m
 
 sla:
   deadline: "10:00"
+  deadlineDayOffset: 1     # due 10:00 the day after the run date
   expectedDuration: 30m
 
 validation:
@@ -188,8 +190,10 @@ schedule:
     field: status
     value: ready
     cutoff: "12:00"
+    cutoffDayOffset: 1
 sla:
   deadline: "10:00"
+  deadlineDayOffset: 1
   expectedDuration: 30m
 validation:
   trigger: "ALL"
@@ -248,13 +252,14 @@ Wait for an upstream job to report completion and a minimum row count before tri
 
 ```yaml
 schedule:
-  cron: "0 8 * * *"        # start-by time, not a trigger
+  cron: "0 8 * * *"        # start-by time, not a trigger: 08:00 the day after the run date
   trigger:                 # the sensor's data.date sets the run date
     key: upstream-complete
     check: equals
     field: status
     value: ready
     cutoff: "12:00"
+    cutoffDayOffset: 1
   evaluation:
     window: 1h
     interval: 5m
@@ -279,13 +284,14 @@ A Kafka consumer processes transactions throughout the day. At close-of-business
 # schedule.trigger starts evaluation when lag drops below threshold;
 # validation.rules re-check at each interval until the window closes
 schedule:
-  cron: "0 18 * * *"
+  cron: "0 18 * * *"       # the run for date D is expected to start by 18:00 on D
+  period: current          # a fire is the start-by of its own day's run
   trigger:
     key: consumer-lag
     check: lte
     field: lag_seconds
     value: 30
-    cutoff: "20:00"
+    cutoff: "20:00"        # the run for date D closes at 20:00 on D
   evaluation:
     window: 30m
     interval: 2m
@@ -313,7 +319,7 @@ Upstream pipeline handlers write success sensors directly to the downstream pipe
 ```yaml
 # daily pipeline: waits for all 24 hourly runs to complete
 schedule:
-  cron: "59 23 * * *"     # start-by: the last minute of the run date
+  cron: "0 5 * * *"        # start-by: 05:00 the morning after the run date
   trigger:
     key: daily-status
     check: equals
@@ -330,7 +336,7 @@ validation:
       value: true
 ```
 
-Each hourly run's job, or a small function listening for the hourly pipeline's `JOB_COMPLETED` events, records its hour in the daily pipeline's `daily-status` row and sets `all_hours_complete` once all 24 hours are in. The daily run starts after its run date ends, later than any start-by time on that date, so give it no `RUN#` rows: the watchdog would report every date as `SCHEDULE_MISSED`.
+Each hourly run's job, or a small function listening for the hourly pipeline's `JOB_COMPLETED` events, records its hour in the daily pipeline's `daily-status` row and sets `all_hours_complete` once all 24 hours are in. The daily run starts after its run date ends, once the last hour is in. Under the default `schedule.period: previous` the 05:00 cron fire is the start-by of the day before it, so a date whose run has not started by then gets `SCHEDULE_MISSED`.
 
 ### Ad-Hoc / Irregular Schedule
 

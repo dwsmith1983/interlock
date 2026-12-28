@@ -136,12 +136,12 @@ The orchestrator writes `startedAt` on the trigger row just before it launches t
     "pipelineId": "gold-revenue",
     "scheduleId": "cron",
     "date": "2026-03-01",
-    "message": "job for gold-revenue on 2026-03-01 has not started by 2026-03-01T09:00:00Z",
-    "timestamp": "2026-03-01T09:10:00Z",
+    "message": "job for gold-revenue on 2026-03-01 has not started by 2026-03-02T09:00:00Z",
+    "timestamp": "2026-03-02T09:10:00Z",
     "detail": {
       "source": "watchdog",
       "cron": "0 9 * * *",
-      "startBy": "2026-03-01T09:00:00Z",
+      "startBy": "2026-03-02T09:00:00Z",
       "actionHint": "start-by time passed and the job has not started; the SLA is at risk"
     },
     "criticality": "high",

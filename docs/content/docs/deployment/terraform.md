@@ -47,12 +47,14 @@ schedule:
     field: status
     value: ready
     cutoff: "12:00"
+    cutoffDayOffset: 1
   evaluation:
     window: 1h
     interval: 5m
 
 sla:
   deadline: "10:00"
+  deadlineDayOffset: 1
   expectedDuration: 30m
 
 validation:
