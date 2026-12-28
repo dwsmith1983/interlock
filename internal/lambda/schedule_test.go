@@ -1,6 +1,7 @@
 package lambda
 
 import (
+	"cmp"
 	"testing"
 	"time"
 
@@ -121,5 +122,50 @@ func TestExpectedRuns_MatchesWatchdogTimes(t *testing.T) {
 		require.True(t, r.SLABreachAt != nil && r.SLAWarningAt != nil, r.RunKey)
 		assert.Equal(t, calc.BreachAt, r.SLABreachAt.Format(time.RFC3339), r.RunKey)
 		assert.Equal(t, calc.WarningAt, r.SLAWarningAt.Format(time.RFC3339), r.RunKey)
+	}
+}
+
+// TestRunSLATimes: a RUN# row the schedule wrote gives its own SLA times, nil
+// ones included, whatever the config says. A row written by hand, or no row,
+// takes the config's deadline when it fits the key's cadence.
+func TestRunSLATimes(t *testing.T) {
+	at := func(h, m int) time.Time { return time.Date(2026, 3, 10, h, m, 0, 0, time.UTC) }
+	ptr := func(t time.Time) *time.Time { return &t }
+	withSLA := &types.PipelineConfig{SLA: &types.SLAConfig{Deadline: "10:00", ExpectedDuration: "30m"}}
+	scheduled := func(warning, breach *time.Time) *types.RunRecord {
+		return &types.RunRecord{RunKey: "2026-03-10", ScheduledFrom: "0123456789abcdef", SLAWarningAt: warning, SLABreachAt: breach}
+	}
+	tests := []struct {
+		name                  string
+		cfg                   *types.PipelineConfig
+		run                   *types.RunRecord
+		key                   string // "" means 2026-03-10
+		wantWarning, wantBrch time.Time
+		wantFromRow, wantErr  bool
+	}{
+		{name: "row times", cfg: withSLA, run: scheduled(ptr(at(11, 15)), ptr(at(12, 0))), wantWarning: at(11, 15), wantBrch: at(12, 0), wantFromRow: true},
+		{name: "row without SLA times", cfg: withSLA, run: scheduled(nil, nil), wantFromRow: true},
+		{name: "row with a breach and no warning", cfg: withSLA, run: scheduled(nil, ptr(at(12, 0))), wantBrch: at(12, 0), wantFromRow: true},
+		{name: "row times without a config SLA", cfg: &types.PipelineConfig{}, run: scheduled(ptr(at(11, 15)), ptr(at(12, 0))), wantWarning: at(11, 15), wantBrch: at(12, 0), wantFromRow: true},
+		{name: "hand row", cfg: withSLA, run: &types.RunRecord{RunKey: "2026-03-10"}, wantWarning: at(9, 30), wantBrch: at(10, 0)},
+		{name: "no row", cfg: withSLA, wantWarning: at(9, 30), wantBrch: at(10, 0)},
+		{name: "no config, no row"},
+		{name: "no config, row times", run: scheduled(ptr(at(11, 15)), ptr(at(12, 0))), wantWarning: at(11, 15), wantBrch: at(12, 0), wantFromRow: true},
+		{name: "hand row without a config SLA", cfg: &types.PipelineConfig{}, run: &types.RunRecord{RunKey: "2026-03-10"}},
+		{name: "relative SLA only", cfg: &types.PipelineConfig{SLA: &types.SLAConfig{MaxDuration: "2h"}}},
+		{name: "daily deadline, hourly key", cfg: withSLA, key: "2026-03-10T07"},
+		{name: "hourly deadline, hourly key", cfg: &types.PipelineConfig{SLA: &types.SLAConfig{Deadline: ":30", ExpectedDuration: "15m"}},
+			key: "2026-03-10T07", wantWarning: at(8, 15), wantBrch: at(8, 30)},
+		{name: "bad timezone", cfg: &types.PipelineConfig{SLA: &types.SLAConfig{Deadline: "10:00", ExpectedDuration: "30m", Timezone: "Nowhere/City"}}, wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			warning, breach, fromRow, err := RunSLATimes(tt.cfg, tt.run, cmp.Or(tt.key, "2026-03-10"), at(6, 0))
+			assert.Equal(t, tt.wantErr, err != nil, "error %v", err)
+			assert.True(t, warning.Equal(tt.wantWarning), "warning %s, want %s", warning, tt.wantWarning)
+			assert.True(t, breach.Equal(tt.wantBrch), "breach %s, want %s", breach, tt.wantBrch)
+			assert.Equal(t, time.UTC, breach.Location())
+			assert.Equal(t, tt.wantFromRow, fromRow)
+		})
 	}
 }

@@ -54,9 +54,9 @@ func recordRunReads(fake *storetest.FakeDynamo, failPK, failTo string) map[strin
 // cutoff with no trigger row) and the include start-by check over the listed
 // dates of its lookback (incl's 2026-03-09). "p" is read by all six but the
 // include check, "dry" (a dry run) by reconciliation and SLA scheduling,
-// "nosla" (no SLA) by all but SLA scheduling and the sensor and include
-// reads, "incl" (include dates, no SLA) by reconciliation, the include check
-// and the cutoff check.
+// "nosla" (no SLA) by all but the sensor and include reads, since a started
+// run keeps the SLA its row holds, "incl" (include dates, no SLA) by
+// reconciliation, the include check, SLA scheduling and the cutoff check.
 func TestHandleWatchdog_RunReads(t *testing.T) {
 	d, mem, _ := slaDeps(t, "", "", func(c *types.PipelineConfig) { c.Schedule.Cron = "0 8 * * *" })
 	addPipelineCopy(t, mem, "dry", dryRunHTTP)
@@ -76,8 +76,8 @@ func TestHandleWatchdog_RunReads(t *testing.T) {
 	want := map[string][]runRead{
 		types.PipelinePK("p"):     {reconcile, check, sensors, check, check},
 		types.PipelinePK("dry"):   {reconcile, check},
-		types.PipelinePK("nosla"): {reconcile, check, check},
-		types.PipelinePK("incl"):  {reconcile, include, check},
+		types.PipelinePK("nosla"): {reconcile, check, check, check},
+		types.PipelinePK("incl"):  {reconcile, include, check, check},
 	}
 	if !maps.EqualFunc(reads, want, slices.Equal[[]runRead]) {
 		t.Errorf("RUN# reads = %v, want %v", reads, want)

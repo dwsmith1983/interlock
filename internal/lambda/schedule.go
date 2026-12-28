@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/dwsmith1983/interlock/pkg/schedule"
+	pkgsla "github.com/dwsmith1983/interlock/pkg/sla"
 	"github.com/dwsmith1983/interlock/pkg/types"
 )
 
@@ -52,6 +53,36 @@ func RunCutoffAt(cfg *types.PipelineConfig, run *types.RunRecord, runKey string)
 		return run.CutoffAt, true
 	}
 	return ResolveCutoffTime(cfg, runKey), false
+}
+
+// RunSLATimes returns the SLA warning and breach of runKey's run, in UTC. A
+// RUN# row the schedule wrote (ScheduledFrom set) gives its own SLAWarningAt
+// and SLABreachAt, with fromRow true, so a started run keeps the SLA it was
+// scheduled with after sla changes or is removed. A nil time there is a zero
+// one: the config had no SLA for the run, or the row holds no warning. With no
+// row (run nil) or a row written by hand the times come from the current
+// config's sla.deadline, with fromRow false, and are zero without one or when
+// it is not of runKey's cadence (SLADeadlineFitsDate). The error is the
+// deadline calculation's.
+func RunSLATimes(cfg *types.PipelineConfig, run *types.RunRecord, runKey string, now time.Time) (warningAt, breachAt time.Time, fromRow bool, err error) {
+	if run != nil && run.ScheduledFrom != "" {
+		if run.SLAWarningAt != nil {
+			warningAt = run.SLAWarningAt.UTC()
+		}
+		if run.SLABreachAt != nil {
+			breachAt = run.SLABreachAt.UTC()
+		}
+		return warningAt, breachAt, true, nil
+	}
+	if cfg == nil || cfg.SLA == nil || cfg.SLA.Deadline == "" || !SLADeadlineFitsDate(cfg.SLA.Deadline, runKey) {
+		return time.Time{}, time.Time{}, false, nil
+	}
+	breach, warning, err := pkgsla.CalculateAbsoluteDeadline(ResolveSLADate(cfg, runKey),
+		cfg.SLA.Deadline, cfg.SLA.ExpectedDuration, cfg.SLA.Timezone, now)
+	if err != nil {
+		return time.Time{}, time.Time{}, false, err
+	}
+	return warning.UTC(), breach.UTC(), false, nil
 }
 
 // CutoffPassed reports whether runKey's cutoff is set and now is at or after it.

@@ -325,6 +325,7 @@ func TestReconcileRuns_StoredRow(t *testing.T) {
 	}{
 		{name: "cron hour changed", tweak: func(c *types.PipelineConfig) { c.Schedule.Cron = "0 8 * * *" }, unschedule: "stream", want: "13T08:00 13T12:00 13T09:30 13T10:00"},
 		{name: "SLA deadline changed", tweak: func(c *types.PipelineConfig) { c.SLA.Deadline = "11:00" }, want: "13T06:00 13T12:00 13T10:30 13T11:00"},
+		{name: "SLA removed", tweak: func(c *types.PipelineConfig) { c.SLA = nil }, want: "13T06:00 13T12:00 - -"},
 		{name: "hourly SLA deadline changed, the later pass past :30", key: "2026-03-12T05", now: march(10, 5).Add(28 * time.Minute),
 			old: hourlySLA(":20"), tweak: hourlySLA(":30"), want: "12T06:05 13T12:00 12T06:20 12T06:30"},
 		{name: "cutoff changed", tweak: cutoff("13:00"), unschedule: "stream", want: "13T06:00 13T13:00 13T09:30 13T10:00"},
