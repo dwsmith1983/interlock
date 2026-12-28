@@ -109,7 +109,7 @@ func handleSensorEvent(ctx context.Context, d *lambda.Deps, pk, sk string, recor
 	// trigger row yet; otherwise only late data is handled. An error fails
 	// the record, so its redelivery retries the close.
 	if lambda.CutoffPassed(cfg, date, now) {
-		closed, err := lambda.CloseRunAtCutoff(ctx, d, cfg, pipelineID, scheduleID, date, "stream-router")
+		closed, err := lambda.CloseRunAtCutoff(ctx, d, cfg, pipelineID, scheduleID, date, lambda.ResolveCutoffTime(cfg, date), "stream-router")
 		if err != nil {
 			return fmt.Errorf("close %q at its cutoff: %w", pipelineID, err)
 		}

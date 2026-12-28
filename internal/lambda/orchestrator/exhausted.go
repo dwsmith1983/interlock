@@ -110,7 +110,7 @@ func failAtCutoff(ctx context.Context, d *lambda.Deps, cfg *types.PipelineConfig
 	if running, err := triggerRunning(ctx, d, input); err != nil || !running {
 		return err
 	}
-	if err := lambda.PublishCutoffExpired(ctx, d, cfg, pipelineID, schedule, date, "orchestrator"); err != nil {
+	if err := lambda.PublishCutoffExpired(ctx, d, cfg, pipelineID, schedule, date, lambda.ResolveCutoffTime(cfg, date), "orchestrator"); err != nil {
 		return fmt.Errorf("validation-exhausted cutoff: %w", err)
 	}
 	if err := d.Store.SetTriggerStatus(ctx, pipelineID, schedule, date, types.TriggerStatusFailedFinal); err != nil {
