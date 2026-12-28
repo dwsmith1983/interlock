@@ -24,9 +24,11 @@ const (
 const slaScheduleLead = 6 * time.Hour
 
 // scheduleSLAAlerts proactively creates EventBridge Scheduler entries for
-// every expected run date (RUN# row) of each pipeline with an sla.deadline,
-// once the date's warning is at most slaScheduleLead away. A pipeline whose
-// RUN# rows cannot be read is skipped and its error returned.
+// every expected run date (RUN# row) of each pipeline, at the times
+// lambda.RunSLATimes gives for the row, once the date's warning is at most
+// slaScheduleLead away. Every pipeline's rows are read, with or without
+// sla.deadline in its config, since a started run keeps the SLA its row holds.
+// A pipeline whose RUN# rows cannot be read is skipped and its error returned.
 func scheduleSLAAlerts(ctx context.Context, d *lambda.Deps) error {
 	if d.Scheduler == nil {
 		return nil
@@ -47,11 +49,6 @@ func scheduleSLAAlerts(ctx context.Context, d *lambda.Deps) error {
 
 	var errs []error
 	for id, cfg := range configs {
-		// A relative-only SLA (maxDuration) has no absolute deadline to schedule.
-		if cfg.SLA == nil || cfg.SLA.Deadline == "" {
-			continue
-		}
-
 		// Strongly consistent, so a run that reconciliation deleted this pass
 		// gets no new schedules.
 		runs, err := d.Store.ListRunsConsistent(ctx, id, from, to)
@@ -65,47 +62,55 @@ func scheduleSLAAlerts(ctx context.Context, d *lambda.Deps) error {
 			continue
 		}
 
-		for _, run := range runs {
-			key := run.RunKey
-			if !lambda.SLADeadlineFitsDate(cfg.SLA.Deadline, key) || lambda.IsExcludedDate(cfg, key) {
+		for i := range runs {
+			if lambda.IsExcludedDate(cfg, runs[i].RunKey) {
 				continue
 			}
-			scheduleSLAForDate(ctx, d, id, cfg, key, now)
+			scheduleSLAForDate(ctx, d, id, cfg, &runs[i], now)
 		}
 	}
 	return errors.Join(errs...)
 }
 
-// scheduleSLAForDate ensures the warning and breach schedules for one run
-// date, unless its warning is more than slaScheduleLead away, it is a dry run
-// (skipDryRun), the date has an SLA verdict, its run has finished or its breach
-// has passed.
-func scheduleSLAForDate(ctx context.Context, d *lambda.Deps, id string, cfg *types.PipelineConfig, date string, now time.Time) {
-	scheduleID := lambda.ResolveScheduleID(cfg)
-	calc, err := lambda.HandleSLACalculate(lambda.SLAMonitorInput{
-		PipelineID:       id,
-		ScheduleID:       scheduleID,
-		Date:             lambda.ResolveSLADate(cfg, date),
-		Deadline:         cfg.SLA.Deadline,
-		ExpectedDuration: cfg.SLA.ExpectedDuration,
-		Timezone:         cfg.SLA.Timezone,
-	}, now)
+// scheduleSLAForDate ensures the warning and breach schedules for one run at
+// the row's SLA times (lambda.RunSLATimes: the config's for a row written by
+// hand), unless the run has no breach time or it has passed, the earlier of
+// its warning and breach is more than slaScheduleLead away, it is a dry run
+// (skipDryRun), the date has an SLA verdict or its run has finished. A row
+// with a warning and no breach logs a WARN and gets none. A warning at or
+// before now, or after the breach, is left out. Both alerts carry the config's
+// deadline text, if any, and the run's breach time.
+func scheduleSLAForDate(ctx context.Context, d *lambda.Deps, id string, cfg *types.PipelineConfig, run *types.RunRecord, now time.Time) {
+	date := run.RunKey
+	warningAt, breachAt, fromRow, err := lambda.RunSLATimes(cfg, run, date, now)
 	if err != nil {
 		d.Logger.Error("SLA calculate failed", "pipelineId", id, "date", date, "error", err)
 		return
 	}
-	// A passed breach needs no schedules, so a past row costs no reads.
-	breachAt, _ := time.Parse(time.RFC3339, calc.BreachAt)
-	if !breachAt.IsZero() && !breachAt.After(now) {
+	// A warning with no breach to warn of is a row written wrong.
+	if breachAt.IsZero() && !warningAt.IsZero() {
+		d.Logger.Warn("RUN# row has an SLA warning and no breach, no SLA schedules",
+			"pipelineId", id, "date", date, "warningAt", warningAt.Format(time.RFC3339))
 		return
 	}
-	// Not due yet, so no reads either. A warning that does not parse is not
-	// held back: CreateSchedule rejects it and the error is logged.
-	warningAt, warnErr := time.Parse(time.RFC3339, calc.WarningAt)
-	if warnErr == nil && warningAt.After(now.Add(slaScheduleLead)) {
+	// No breach, or a passed one, needs no schedules, so a past row costs no reads.
+	if breachAt.IsZero() || !breachAt.After(now) {
+		return
+	}
+	if !fromRow {
+		d.Logger.Debug("RUN# row written by hand, SLA times from the config", "pipelineId", id, "date", date)
+	}
+	// Not due yet, so no reads either. The lead counts from the earlier of
+	// the warning and the breach.
+	lead := warningAt
+	if lead.IsZero() || lead.After(breachAt) {
+		lead = breachAt
+	}
+	if lead.After(now.Add(slaScheduleLead)) {
 		return
 	}
 
+	scheduleID := lambda.ResolveScheduleID(cfg)
 	if skipDryRun(ctx, d, cfg, id, date) {
 		return
 	}
@@ -118,13 +123,16 @@ func scheduleSLAForDate(ctx context.Context, d *lambda.Deps, id string, cfg *typ
 		return
 	}
 
-	// A warning at or before now has fired already (or is due): a
-	// schedule with a past at() would fire it again.
-	toCreate := calc
-	if warnErr == nil && !warningAt.After(now) {
-		toCreate.WarningAt = ""
+	// RFC3339 in UTC: the strings equal those lambda.HandleSLACalculate gave,
+	// so an entry created before has the same expression and payload, and a
+	// create on its name conflicts and keeps it. A warning at or before now
+	// has fired already (or is due): a schedule with a past at() would fire it
+	// again. A warning after its breach is left out, as fire-alert drops it.
+	calc := lambda.SLAMonitorOutput{BreachAt: breachAt.UTC().Format(time.RFC3339)}
+	if warningAt.After(now) && !warningAt.After(breachAt) {
+		calc.WarningAt = warningAt.UTC().Format(time.RFC3339)
 	}
-	if err := lambda.CreateSLASchedules(ctx, d, id, scheduleID, date, cfg.SLA, toCreate, true); err != nil {
+	if err := lambda.CreateSLASchedules(ctx, d, id, scheduleID, date, cfg.SLA, calc, true); err != nil {
 		d.Logger.Error("create SLA schedule failed",
 			"pipelineId", id, "date", date, "error", err)
 		return

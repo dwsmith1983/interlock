@@ -65,8 +65,8 @@ func TestHandleWatchdog_Reads(t *testing.T) {
 		{query, 3, 11 + 263 + 2}, // start-by: ListRunsConsistent from 2026-11-22 to 12-02, the stored rows and those created through 12-02
 		{query, 1 + 1, 8 + 202},  // start-by: ListTriggersConsistent, daily 22 to 29 (none today) and hourly 22T00 to 30T09
 		{get, 1, 1},              // start-by: schedule-missed marker, today not started
-		{query, 1, 11},           // SLA: ListRunsConsistent, daily
-		{get, 1, 1},              // SLA: GetTrigger, today only (every other breach has passed)
+		{query, 3, 11 + 263 + 2}, // SLA: ListRunsConsistent for every pipeline, as for start-by, since a started run keeps its row's SLA with no sla in the config
+		{get, 1, 1},              // SLA: GetTrigger, daily today only (every other breach has passed, and hourly and relative have no sla.deadline)
 		{jobs, 1, 0},             // SLA: RunFinished reads job rows, no trigger row today
 		{query, 3, 11 + 263 + 2}, // cutoff: ListRunsConsistent, as for start-by
 		{query, 1 + 1, 8 + 202},  // cutoff: ListTriggersConsistent, daily 22 to 29 and hourly 22T00 to 30T09, none for relative, whose rows are all ahead

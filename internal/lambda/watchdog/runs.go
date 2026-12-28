@@ -196,15 +196,13 @@ func startedRuns(ctx context.Context, d *lambda.Deps, id, fromDate, toDate strin
 // is nil. A row written by hand (no scheduledFrom) says nothing of the
 // schedules made from the config, and a run deleted with SLA times or
 // rewritten with other ones can have schedules at the old times, so these get
-// both ids. A run with no SLA times on either side has no schedules. The
-// schedules are made from the config, though, so a row written before its
-// config gained sla.deadline and not rewritten since (a pass the budget
-// stopped, say) can have schedules that a delete leaves behind. One whose SLA
-// times stay keeps its schedules under the id its config gives, and loses
-// those under the other id, which a cron and include switch leaves behind to
-// alert a second time. The deadline and timezone a schedule carries are only
-// shown in its alert, and its breach time is the row's, so equal times are
-// enough to keep it.
+// both ids. A run with no SLA times on either side has no schedules, since
+// the schedules of a row the schedule wrote are made at its own SLA times. One
+// whose SLA times stay keeps its schedules under the id its config gives, and
+// loses those under the other id, which a cron and include switch leaves
+// behind to alert a second time. The deadline and timezone a schedule carries
+// are only shown in its alert, and its breach time is the row's, so equal
+// times are enough to keep it.
 func unscheduleIDs(cfg *types.PipelineConfig, row types.RunRecord, want *types.RunRecord) []string {
 	hasSLA := func(r types.RunRecord) bool { return r.SLAWarningAt != nil || r.SLABreachAt != nil }
 	switch {

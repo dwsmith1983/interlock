@@ -313,7 +313,7 @@ The details of a scheduled `SLA_WARNING` or `SLA_BREACH` row are `status` (the t
 - `deadline` and `timezone` when the verdict is against `sla.deadline`.
 - `maxDuration` and `sensorArrivalAt` instead when it is against a relative SLA. With both a `deadline` and a `maxDuration`, the relative SLA decides once the first sensor arrival is known.
 
-`deadline` is the configured `HH:MM` or `:MM`. `timezone` is `sla.timezone`, or `UTC` when unset. `breachAt` is the breach time in UTC (RFC 3339). SLA schedules created by v0.11.0 or earlier keep their old payload after an upgrade. Their `SLA_WARNING` has `breachAt` but no `deadline` or `timezone`; their `SLA_BREACH` has none of the three.
+`deadline` is the configured `HH:MM` or `:MM`. `timezone` is `sla.timezone`, or `UTC` when unset. `breachAt` is the breach time in UTC (RFC 3339). In a scheduled alert `breachAt` is the run's `slaBreachAt` from its `RUN#` row, while `deadline` and `timezone` are the config's when the watchdog created the entry, so a run that started before the deadline moved shows the new `deadline` beside its own `breachAt`, and one whose `sla` was removed has neither. SLA schedules created by v0.11.0 or earlier keep their old payload after an upgrade. Their `SLA_WARNING` has `breachAt` but no `deadline` or `timezone`; their `SLA_BREACH` has none of the three.
 
 `INFRA_ALARM` rows are under `PIPELINE#INFRASTRUCTURE` and carry the time of the alarm's state change.
 

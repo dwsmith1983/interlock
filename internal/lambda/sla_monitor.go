@@ -26,8 +26,7 @@ func SkipScheduler() bool {
 }
 
 // HandleSLACalculate is the exported entry point for SLA calculation.
-// Used by the stream dry-run SLA projection, the watchdog's SLA schedules and
-// the sla package's cancel path.
+// Used by the stream dry-run SLA projection and the sla package's cancel path.
 func HandleSLACalculate(input SLAMonitorInput, now time.Time) (SLAMonitorOutput, error) {
 	return handleSLACalculate(input, now)
 }
@@ -142,11 +141,15 @@ func CreateSLASchedules(ctx context.Context, d *Deps, pipelineID, scheduleID, da
 
 // createSLASchedules creates warning and breach one-time schedules, skipping
 // one whose time in calc is empty (the watchdog clears a warning that is
-// already due). Both alerts carry slaCfg's deadline and timezone and the breach
-// time. Returns an error on the first schedule creation failure. If
-// onConflictSkip is true, ConflictException errors are silently skipped
-// (idempotent retries).
+// already due). Both alerts carry slaCfg's deadline and timezone, empty when
+// slaCfg is nil, and the breach time. Returns an error on the first schedule
+// creation failure. If onConflictSkip is true, ConflictException errors are
+// silently skipped (idempotent retries).
 func createSLASchedules(ctx context.Context, d *Deps, pipelineID, scheduleID, date string, slaCfg *types.SLAConfig, calc SLAMonitorOutput, onConflictSkip bool) error {
+	var deadline, timezone string
+	if slaCfg != nil {
+		deadline, timezone = slaCfg.Deadline, slaCfg.Timezone
+	}
 	for _, alert := range []struct {
 		suffix    string
 		alertType string
@@ -165,8 +168,8 @@ func createSLASchedules(ctx context.Context, d *Deps, pipelineID, scheduleID, da
 			ScheduleID: scheduleID,
 			Date:       date,
 			AlertType:  alert.alertType,
-			Deadline:   slaCfg.Deadline,
-			Timezone:   slaCfg.Timezone,
+			Deadline:   deadline,
+			Timezone:   timezone,
 			BreachAt:   calc.BreachAt,
 		}
 		if err := createOneTimeSchedule(ctx, d, name, alert.timestamp, payload); err != nil {
