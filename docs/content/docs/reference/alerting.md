@@ -310,10 +310,10 @@ The table is named `{env}-interlock-events`. Each event row also holds `eventTyp
 The details of a scheduled `SLA_WARNING` or `SLA_BREACH` row are `status` (the trigger row's, or `not started`), `source` (`schedule`), `actionHint`, `deadline`, `timezone` and `breachAt`. Those of `SLA_MET` and of the `SLA_BREACH` sent when the run ends are:
 
 - `source` (`cancel`), `breachAt` and `status`: how the run ended (`COMPLETED` or `FAILED_FINAL`), or the trigger row's status when CompleteTrigger failed. An `SLA_BREACH` sent after a failed CompleteTrigger whose row could not be read has no `status`.
-- `deadline` and `timezone` when the verdict is against `sla.deadline`.
+- `deadline` and `timezone` when the execution started with an `sla.deadline`, whether the verdict is against that deadline or the run's `RUN#` row.
 - `maxDuration` and `sensorArrivalAt` instead when it is against a relative SLA. With both a `deadline` and a `maxDuration`, the relative SLA decides once the first sensor arrival is known.
 
-`deadline` is the configured `HH:MM` or `:MM`. `timezone` is `sla.timezone`, or `UTC` when unset. `breachAt` is the breach time in UTC (RFC 3339). In a scheduled alert `breachAt` is the run's `slaBreachAt` from its `RUN#` row, while `deadline` and `timezone` are the config's when the watchdog created the entry, so a run that started before the deadline moved shows the new `deadline` beside its own `breachAt`, and one whose `sla` was removed has neither. SLA schedules created by v0.11.0 or earlier keep their old payload after an upgrade. Their `SLA_WARNING` has `breachAt` but no `deadline` or `timezone`; their `SLA_BREACH` has none of the three.
+`deadline` is the configured `HH:MM` or `:MM`. `timezone` is `sla.timezone`, or `UTC` when unset. `breachAt` is the breach time in UTC (RFC 3339). In a scheduled alert `breachAt` is the run's `slaBreachAt` from its `RUN#` row, while `deadline` and `timezone` are the config's when the watchdog created the entry, so a run that started before the deadline moved shows the new `deadline` beside its own `breachAt`, and one whose `sla` was removed has neither. In a verdict `breachAt` is the time the run was judged against: the `slaBreachAt` on its `RUN#` row when the watchdog wrote the row, and otherwise the breach the step computes from the deadline. `deadline` and `timezone` there are the config's when the execution started. SLA schedules created by v0.11.0 or earlier keep their old payload after an upgrade. Their `SLA_WARNING` has `breachAt` but no `deadline` or `timezone`; their `SLA_BREACH` has none of the three.
 
 `INFRA_ALARM` rows are under `PIPELINE#INFRASTRUCTURE` and carry the time of the alarm's state change.
 
@@ -394,7 +394,7 @@ With `slack_bot_token`, `slack_secret_arn` and `slack_channel_id` all empty, the
 
 **SLA warning suppression**: when an SLA breach has already occurred, the `fire-alert` handler suppresses the corresponding `SLA_WARNING` to prevent duplicate notifications.
 
-**SLA run check**: a scheduled `SLA_WARNING` or `SLA_BREACH` reads the run's state when it fires. It sends nothing for a dry run that has not started, or for a date with no `RUN#` row and no trigger row. A run that started before its pipeline was switched to dry run still alerts. A failed read does not hold the alert back. [Deadline Evaluation](../../configuration/schedules/#deadline-evaluation) lists every check.
+**SLA run check**: a scheduled `SLA_WARNING` or `SLA_BREACH` reads the run's state when it fires. It sends nothing for a dry run that has not started, or for a date with no `RUN#` row and no trigger row. A run that started before its pipeline was switched to dry run still alerts. A failed read, or a `RUN#` row that cannot be read, does not hold the alert back. [Deadline Evaluation](../../configuration/schedules/#deadline-evaluation) lists every check.
 
 ## Consumer Patterns
 

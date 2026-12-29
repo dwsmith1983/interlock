@@ -370,14 +370,15 @@ func TestSLAFireAlert_DateWithVerdict(t *testing.T) {
 // TestSLAFireAlert_RunCheck: for a run with no TRIGGER# row under either
 // schedule id, a warning or breach publishes nothing and logs why when the
 // pipeline is in dry run or the run has no RUN# row. A run that started
-// alerts, in dry run too. A RUN# row that cannot be parsed is a row, and a
-// failed config, trigger or RUN# read alerts.
+// alerts, in dry run too. A RUN# row that does not read, or a failed config,
+// trigger or RUN# read, logs and alerts.
 func TestSLAFireAlert_RunCheck(t *testing.T) {
 	const (
 		date, hour = "2026-03-10", "2026-03-10T05"
 		dropped    = `level=INFO msg="suppressing SLA alert" reason="run is no longer expected" pipeline=p schedule=stream date=`
 		dryRun     = `level=INFO msg="suppressing SLA alert" reason="dry run has not started" pipeline=p schedule=stream date=`
 		failed     = `level=WARN msg="run lookup failed in fire-alert, proceeding with alert" pipeline=p`
+		badRow     = `level=WARN msg="run row does not read in fire-alert, proceeding with alert" pipeline=p schedule=stream date=2026-03-10`
 	)
 	tests := []struct {
 		name, date string
@@ -394,7 +395,8 @@ func TestSLAFireAlert_RunCheck(t *testing.T) {
 		{name: "no run or trigger row", date: date, wantQuiet: true, wantLog: dropped + date},
 		{name: "hourly run row", date: hour, run: hour},
 		{name: "hourly run with only a daily row", date: hour, run: date, wantQuiet: true, wantLog: dropped + hour},
-		{name: "run row with a bad time", date: date, run: date, attrs: []string{"slaBreachAt", "ten"}},
+		{name: "run row with a bad time", date: date, run: date, attrs: []string{"slaBreachAt", "ten"}, wantLog: badRow},
+		{name: "run row from the schedule", date: date, run: date, attrs: []string{"scheduledFrom", "0123456789abcdef", "slaBreachAt", date + "T10:00:00Z"}},
 		{name: "started under the alert's schedule", date: date, trigger: "stream"},
 		{name: "started under cron, include now", date: date, trigger: "cron"},
 		{name: "started under stream, cron now", date: date, trigger: "stream", alertFor: "cron"},

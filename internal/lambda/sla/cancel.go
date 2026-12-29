@@ -2,10 +2,12 @@ package sla
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
 	lambda "github.com/dwsmith1983/interlock/internal/lambda"
+	"github.com/dwsmith1983/interlock/internal/store"
 	"github.com/dwsmith1983/interlock/pkg/types"
 )
 
@@ -14,13 +16,15 @@ import (
 // state machine passes for its own run, or the trigger row's when it passes
 // none. A rerun accepted before this step has already set the row RUNNING.
 // SLA_BREACH is published once the breach time has passed, for a run in any
-// status or a row that could not be read. A date its deadline does not fit
-// gets no verdict, unless it has a relative SLA. A date gets one verdict: the
-// first published is recorded on its trigger row, and a rerun of the date
-// publishes none.
+// status or a row that could not be read. Without a relative SLA, a run whose
+// RUN# row the schedule wrote is judged against the row's SLA times, and gets
+// no verdict when the row has none. Any other run is judged against the
+// input's deadline, and a date that deadline does not fit gets no verdict. A
+// date gets one verdict: the first published is recorded on its trigger row,
+// and a rerun of the date publishes none.
 func handleSLACancel(ctx context.Context, d *lambda.Deps, input lambda.SLAMonitorInput) (lambda.SLAMonitorOutput, error) {
 	// Schedule names need only the execution date, so delete them first: a
-	// config read error below must not leave them to fire.
+	// row or config read error below must not leave them to fire.
 	if err := lambda.DeleteSLASchedules(ctx, d, input.PipelineID, input.ScheduleID, input.Date); err != nil {
 		d.Logger.WarnContext(ctx, "delete schedule failed", "pipeline", input.PipelineID, "date", input.Date, "error", err)
 	}
@@ -38,6 +42,11 @@ func handleSLACancel(ctx context.Context, d *lambda.Deps, input lambda.SLAMonito
 			input.BreachAt = calc.BreachAt
 			detail["maxDuration"] = input.MaxDuration
 			detail["sensorArrivalAt"] = input.SensorArrivalAt
+		} else if warningAt, breachAt, fromRow, err := rowSLATimes(ctx, d, input); err != nil {
+			return lambda.SLAMonitorOutput{}, err
+		} else if fromRow {
+			input.WarningAt, input.BreachAt = warningAt, breachAt
+			addDeadline(detail, input)
 		} else if input.Deadline != "" && lambda.SLADeadlineFitsDate(input.Deadline, input.Date) {
 			calcInput := input
 			if d.Store != nil {
@@ -139,4 +148,54 @@ func handleSLACancel(ctx context.Context, d *lambda.Deps, input lambda.SLAMonito
 		BreachAt:  input.BreachAt,
 		FiredAt:   now.Format(time.RFC3339),
 	}, nil
+}
+
+// rowSLATimes returns the SLA warning and breach on the run's RUN# row
+// (lambda.RunSLATimes) in RFC3339, "" for none, with fromRow true when the
+// schedule wrote the row. A row with a warning and no breach has no SLA times.
+// No row, a row written by hand or a row that does not read gives fromRow
+// false, so the run is judged from the input. A failed read is returned.
+func rowSLATimes(ctx context.Context, d *lambda.Deps, input lambda.SLAMonitorInput) (warningAt, breachAt string, fromRow bool, err error) {
+	if d.Store == nil {
+		return "", "", false, nil
+	}
+	run, err := d.Store.GetRun(ctx, input.PipelineID, input.Date)
+	var bad *store.BadRunRowError
+	switch {
+	case errors.As(err, &bad):
+		d.Logger.WarnContext(ctx, "run row does not read in cancel, judging the SLA from the input",
+			"pipeline", input.PipelineID, "date", input.Date, "error", err)
+		return "", "", false, nil
+	case err != nil:
+		return "", "", false, fmt.Errorf("cancel run lookup for %s: %w", input.PipelineID, err)
+	case run == nil || run.ScheduledFrom == "":
+		d.Logger.InfoContext(ctx, "the run has no RUN# row the schedule wrote, judging the SLA from the input",
+			"pipeline", input.PipelineID, "date", input.Date, "handRow", run != nil)
+		return "", "", false, nil
+	}
+	warning, breach, _, err := lambda.RunSLATimes(nil, run, input.Date, d.Now())
+	if err != nil {
+		return "", "", false, fmt.Errorf("cancel run SLA times for %s: %w", input.PipelineID, err)
+	}
+	// A warning with no breach to warn of is a row written wrong.
+	if breach.IsZero() && !warning.IsZero() {
+		d.Logger.WarnContext(ctx, "RUN# row has an SLA warning and no breach, no SLA verdict",
+			"pipeline", input.PipelineID, "date", input.Date, "warningAt", warning.Format(time.RFC3339))
+		return "", "", true, nil
+	}
+	// A deadline of the other cadence has no SLA either, so only one that fits
+	// the date is a mismatch.
+	if breach.IsZero() && input.Deadline != "" && lambda.SLADeadlineFitsDate(input.Deadline, input.Date) {
+		d.Logger.WarnContext(ctx, "run row has no SLA times, ignoring the input's deadline",
+			"pipeline", input.PipelineID, "date", input.Date, "deadline", input.Deadline)
+	}
+	return rfc3339(warning), rfc3339(breach), true, nil
+}
+
+// rfc3339 formats t in RFC3339, or "" when it is zero.
+func rfc3339(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.Format(time.RFC3339)
 }

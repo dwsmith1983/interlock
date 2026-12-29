@@ -522,7 +522,7 @@ func TestSLACancel_EventDetail(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			fake := &storetest.FakeDynamo{GetItemFn: func(_ context.Context, get *dynamodb.GetItemInput) (*dynamodb.GetItemOutput, error) {
-				if sk, ok := get.Key["SK"].(*ddbtypes.AttributeValueMemberS); ok && sk.Value == types.ConfigSK {
+				if sk, ok := get.Key["SK"].(*ddbtypes.AttributeValueMemberS); ok && !strings.HasPrefix(sk.Value, "TRIGGER#") {
 					return &dynamodb.GetItemOutput{}, nil
 				}
 				if tt.status == "" {

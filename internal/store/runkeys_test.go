@@ -74,24 +74,37 @@ func TestListRuns(t *testing.T) {
 	}
 }
 
-// TestRunExists: only the pipeline's own row for the exact key counts, read
-// strongly consistent, and a failed read is an error naming the run.
-func TestRunExists(t *testing.T) {
+// TestGetRun: a row written by WriteRun reads back, only the pipeline's own
+// row for the exact key counts, a row that does not read is a
+// *BadRunRowError, every read is strongly consistent, and a failed read is an
+// error naming the run.
+func TestGetRun(t *testing.T) {
 	fake, mem := storetest.NewMem()
-	mem.Put("control", map[string]ddbtypes.AttributeValue{"PK": sAttr(types.PipelinePK("p")), "SK": sAttr(types.RunSK("2026-03-10"))})
 	consistent, get := true, fake.GetItemFn
 	fake.GetItemFn = func(ctx context.Context, in *dynamodb.GetItemInput) (*dynamodb.GetItemOutput, error) {
 		consistent = consistent && aws.ToBool(in.ConsistentRead)
 		return get(ctx, in)
 	}
-	s := storetest.NewStore(fake)
+	s, ctx := storetest.NewStore(fake), context.Background()
+	breach := at("2026-03-11T09:00:00Z")
+	written := types.RunRecord{RunKey: "2026-03-10", CutoffAt: at("2026-03-11T07:00:00Z"), SLABreachAt: &breach, ScheduledFrom: "0123456789abcdef"}
+	if err := s.WriteRun(ctx, "p", written); err != nil {
+		t.Fatalf("WriteRun: %v", err)
+	}
+	mem.Put("control", map[string]ddbtypes.AttributeValue{"PK": sAttr(types.PipelinePK("p")), "SK": sAttr(types.RunSK("2026-03-12")),
+		"slaBreachAt": sAttr("ten")})
 	for _, tt := range []struct {
 		pipeline, key string
-		want          bool
-	}{{"p", "2026-03-10", true}, {"p", "2026-03-10T05", false}, {"q", "2026-03-10", false}} {
-		if got, err := s.RunExists(context.Background(), tt.pipeline, tt.key); err != nil || got != tt.want {
-			t.Errorf("RunExists(%s, %s) = %t, %v, want %t", tt.pipeline, tt.key, got, err, tt.want)
+		want          *types.RunRecord
+	}{{"p", "2026-03-10", &written}, {"p", "2026-03-10T05", nil}, {"q", "2026-03-10", nil}} {
+		got, err := s.GetRun(ctx, tt.pipeline, tt.key)
+		if err != nil || (got == nil) != (tt.want == nil) || (got != nil && !runsEqual(*got, *tt.want)) {
+			t.Errorf("GetRun(%s, %s) = %+v, %v, want %+v", tt.pipeline, tt.key, got, err, tt.want)
 		}
+	}
+	var bad *store.BadRunRowError
+	if got, err := s.GetRun(ctx, "p", "2026-03-12"); got != nil || !errors.As(err, &bad) || bad.Reason != "slaBreachAt is not RFC3339" {
+		t.Errorf("bad row: GetRun = %+v, %v, want a BadRunRowError for slaBreachAt", got, err)
 	}
 	if !consistent {
 		t.Error("want strongly consistent reads")
@@ -99,8 +112,9 @@ func TestRunExists(t *testing.T) {
 
 	throttled := errors.New("throttled")
 	fake.GetItemFn = func(context.Context, *dynamodb.GetItemInput) (*dynamodb.GetItemOutput, error) { return nil, throttled }
-	if _, err := s.RunExists(context.Background(), "p", "2026-03-10"); !errors.Is(err, throttled) || !strings.Contains(err.Error(), `"2026-03-10" for "p"`) {
-		t.Errorf("failed read: err = %v, want one naming the run", err)
+	if got, err := s.GetRun(ctx, "p", "2026-03-10"); got != nil || !errors.Is(err, throttled) || errors.As(err, &bad) ||
+		!strings.Contains(err.Error(), `"2026-03-10" for "p"`) {
+		t.Errorf("failed read: GetRun = %+v, %v, want an error naming the run", got, err)
 	}
 }
 
