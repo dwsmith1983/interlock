@@ -586,7 +586,7 @@ func TestScenarioCutoffDuringEvaluation(t *testing.T) {
 	if got := executionStatus(t, exec); got != sfntypes.ExecutionStatusSucceeded {
 		t.Fatalf("execution %s = %s, want SUCCEEDED", exec, got)
 	}
-	if h := executionHistory(t, exec); !stateExited(h, "ValidationExhausted") || stateExited(h, "Trigger") || stateExited(h, "CheckCancelSLA") {
+	if h := executionHistory(t, exec); !stateExited(h, "ValidationExhausted") || stateExited(h, "Trigger") || stateExited(h, "CancelSLASchedules") {
 		t.Fatalf("execution %s did not end through ValidationExhausted alone", exec)
 	}
 	assertTriggerStatus(t, id, date, types.TriggerStatusFailedFinal)
@@ -707,7 +707,8 @@ func assertReleased(t *testing.T, id, date string, n int) {
 // B. Only B waits in RetryBackoff before it evaluates. The stream-router only
 // publishes JOB_FAILED for the row. B must not read A's fail: it keeps polling
 // until the job reports success for B, and its CompleteTrigger leaves the
-// trigger row COMPLETED.
+// trigger row COMPLETED. The pipeline has no sla: B's cancel step runs and
+// publishes no SLA event.
 func TestScenarioRerunIgnoresPreviousFailure(t *testing.T) {
 	const id = "rerun-after-fail"
 	_, date := startDay(t)
@@ -729,8 +730,8 @@ func TestScenarioRerunIgnoresPreviousFailure(t *testing.T) {
 	if got := executionStatus(t, runA); got != sfntypes.ExecutionStatusSucceeded {
 		t.Fatalf("execution A = %s, want SUCCEEDED (a retry ends through IsRetrying and Done)", got)
 	}
-	if h := executionHistory(t, runA); !stateExited(h, "IsRetrying") || stateExited(h, "CheckCancelSLA") {
-		t.Fatalf("execution A must leave through IsRetrying without CheckCancelSLA")
+	if h := executionHistory(t, runA); !stateExited(h, "IsRetrying") || stateExited(h, "CancelSLASchedules") {
+		t.Fatalf("execution A must leave through IsRetrying without CancelSLASchedules")
 	}
 	if a, b := stateExited(executionHistory(t, runA), "RetryBackoff"), stateExited(executionHistory(t, runB), "RetryBackoff"); a || !b {
 		t.Fatalf("exited RetryBackoff: execution A %v, execution B %v, want only B (the retry)", a, b)
@@ -752,6 +753,11 @@ func TestScenarioRerunIgnoresPreviousFailure(t *testing.T) {
 	})
 	if got := executionStatus(t, runB); got != sfntypes.ExecutionStatusSucceeded {
 		t.Fatalf("execution B = %s, want SUCCEEDED", got)
+	}
+	// With no sla and no SLA times on the row, the cancel step runs and
+	// publishes nothing: the exact counts below hold no SLA event.
+	if !stateExited(executionHistory(t, runB), "CancelSLASchedules") {
+		t.Fatalf("execution B did not run CancelSLASchedules")
 	}
 
 	vp, jc, jf := string(types.EventValidationPassed), string(types.EventJobCompleted), string(types.EventJobFailed)

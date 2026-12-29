@@ -21,8 +21,24 @@ import (
 // no verdict when the row has none. Any other run is judged against the
 // input's deadline, and a date that deadline does not fit gets no verdict. A
 // date gets one verdict: the first published is recorded on its trigger row,
-// and a rerun of the date publishes none.
+// and a rerun of the date publishes none. An input with no SLA (the config has
+// no sla now) is judged by the row alone, and returns with no verdict when the
+// row is not one the schedule wrote with SLA times: with nothing deleted, or
+// with both schedules deleted when the row does not read.
 func handleSLACancel(ctx context.Context, d *lambda.Deps, input lambda.SLAMonitorInput) (lambda.SLAMonitorOutput, error) {
+	// The watchdog makes schedules only from a row's SLA times here, so the
+	// row is read first and a run without them costs no Scheduler calls.
+	if !inputHasSLA(input) {
+		warningAt, breachAt, fromRow, err := rowSLATimes(ctx, d, input)
+		if err != nil {
+			return lambda.SLAMonitorOutput{}, err
+		}
+		if !fromRow || breachAt == "" {
+			return lambda.SLAMonitorOutput{}, nil
+		}
+		input.WarningAt, input.BreachAt = warningAt, breachAt
+	}
+
 	// Schedule names need only the execution date, so delete them first: a
 	// row or config read error below must not leave them to fire.
 	if err := lambda.DeleteSLASchedules(ctx, d, input.PipelineID, input.ScheduleID, input.Date); err != nil {
@@ -69,7 +85,7 @@ func handleSLACancel(ctx context.Context, d *lambda.Deps, input lambda.SLAMonito
 			addDeadline(detail, input)
 		}
 	} else {
-		// The caller gave the times; the state machine never does.
+		// The caller or, for an input with no SLA, the RUN# row gave the times.
 		addDeadline(detail, input)
 	}
 	if input.BreachAt != "" {
@@ -150,11 +166,21 @@ func handleSLACancel(ctx context.Context, d *lambda.Deps, input lambda.SLAMonito
 	}, nil
 }
 
+// inputHasSLA reports whether the cancel input carries an SLA: a deadline, a
+// relative SLA or the times themselves. The state machine sends none when the
+// config has no sla.
+func inputHasSLA(input lambda.SLAMonitorInput) bool {
+	return input.Deadline != "" || input.MaxDuration != "" || input.WarningAt != "" || input.BreachAt != ""
+}
+
 // rowSLATimes returns the SLA warning and breach on the run's RUN# row
 // (lambda.RunSLATimes) in RFC3339, "" for none, with fromRow true when the
 // schedule wrote the row. A row with a warning and no breach has no SLA times.
 // No row, a row written by hand or a row that does not read gives fromRow
-// false, so the run is judged from the input. A failed read is returned.
+// false, so the run is judged from the input. For an input with no SLA, a row
+// that does not read gets both schedules deleted, as entries made while it
+// still read may be waiting, and a run with no SLA times on its row logs only
+// at DEBUG. A failed read is returned.
 func rowSLATimes(ctx context.Context, d *lambda.Deps, input lambda.SLAMonitorInput) (warningAt, breachAt string, fromRow bool, err error) {
 	if d.Store == nil {
 		return "", "", false, nil
@@ -162,6 +188,13 @@ func rowSLATimes(ctx context.Context, d *lambda.Deps, input lambda.SLAMonitorInp
 	run, err := d.Store.GetRun(ctx, input.PipelineID, input.Date)
 	var bad *store.BadRunRowError
 	switch {
+	case errors.As(err, &bad) && !inputHasSLA(input):
+		if delErr := lambda.DeleteSLASchedules(ctx, d, input.PipelineID, input.ScheduleID, input.Date); delErr != nil {
+			d.Logger.WarnContext(ctx, "delete schedule failed", "pipeline", input.PipelineID, "date", input.Date, "error", delErr)
+		}
+		d.Logger.WarnContext(ctx, "run row does not read in cancel and the input has no SLA, no SLA verdict",
+			"pipeline", input.PipelineID, "date", input.Date, "error", err)
+		return "", "", false, nil
 	case errors.As(err, &bad):
 		d.Logger.WarnContext(ctx, "run row does not read in cancel, judging the SLA from the input",
 			"pipeline", input.PipelineID, "date", input.Date, "error", err)
@@ -169,6 +202,10 @@ func rowSLATimes(ctx context.Context, d *lambda.Deps, input lambda.SLAMonitorInp
 	case err != nil:
 		return "", "", false, fmt.Errorf("cancel run lookup for %s: %w", input.PipelineID, err)
 	case run == nil || run.ScheduledFrom == "":
+		if !inputHasSLA(input) {
+			logNothingToCancel(ctx, d, input)
+			return "", "", false, nil
+		}
 		d.Logger.InfoContext(ctx, "the run has no RUN# row the schedule wrote, judging the SLA from the input",
 			"pipeline", input.PipelineID, "date", input.Date, "handRow", run != nil)
 		return "", "", false, nil
@@ -183,6 +220,9 @@ func rowSLATimes(ctx context.Context, d *lambda.Deps, input lambda.SLAMonitorInp
 			"pipeline", input.PipelineID, "date", input.Date, "warningAt", warning.Format(time.RFC3339))
 		return "", "", true, nil
 	}
+	if breach.IsZero() && !inputHasSLA(input) {
+		logNothingToCancel(ctx, d, input)
+	}
 	// A deadline of the other cadence has no SLA either, so only one that fits
 	// the date is a mismatch.
 	if breach.IsZero() && input.Deadline != "" && lambda.SLADeadlineFitsDate(input.Deadline, input.Date) {
@@ -190,6 +230,13 @@ func rowSLATimes(ctx context.Context, d *lambda.Deps, input lambda.SLAMonitorInp
 			"pipeline", input.PipelineID, "date", input.Date, "deadline", input.Deadline)
 	}
 	return rfc3339(warning), rfc3339(breach), true, nil
+}
+
+// logNothingToCancel logs, at DEBUG, a run with no SLA in the cancel input or
+// on its RUN# row: it needs no Scheduler call and gets no verdict.
+func logNothingToCancel(ctx context.Context, d *lambda.Deps, input lambda.SLAMonitorInput) {
+	d.Logger.DebugContext(ctx, "no SLA in the input or on the run's RUN# row, nothing to cancel",
+		"pipeline", input.PipelineID, "date", input.Date)
 }
 
 // rfc3339 formats t in RFC3339, or "" when it is zero.
