@@ -3,10 +3,12 @@ package sla
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
 	lambda "github.com/dwsmith1983/interlock/internal/lambda"
+	"github.com/dwsmith1983/interlock/internal/store"
 	"github.com/dwsmith1983/interlock/pkg/types"
 )
 
@@ -91,8 +93,8 @@ func handleSLAFireAlert(ctx context.Context, d *lambda.Deps, input lambda.SLAMon
 // notStartedReason returns why a run that has not started, with no TRIGGER#
 // row under either schedule id, gets no alert: it is a dry run, or it has no
 // RUN# row. It returns "" for a run that started, which is a real run even if
-// its pipeline is in dry run now. A failed read logs a warning and returns "",
-// so the alert goes out.
+// its pipeline is in dry run now. A failed read, or a RUN# row that does not
+// read, logs a warning and returns "", so the alert goes out.
 func notStartedReason(ctx context.Context, d *lambda.Deps, input lambda.SLAMonitorInput, dryRun bool) string {
 	failed := func(err error) string {
 		d.Logger.WarnContext(ctx, "run lookup failed in fire-alert, proceeding with alert",
@@ -109,11 +111,16 @@ func notStartedReason(ctx context.Context, d *lambda.Deps, input lambda.SLAMonit
 	if dryRun {
 		return "dry run has not started"
 	}
-	exists, err := d.Store.RunExists(ctx, input.PipelineID, input.Date)
-	if err != nil {
+	run, err := d.Store.GetRun(ctx, input.PipelineID, input.Date)
+	var bad *store.BadRunRowError
+	switch {
+	case errors.As(err, &bad):
+		d.Logger.WarnContext(ctx, "run row does not read in fire-alert, proceeding with alert",
+			"pipeline", input.PipelineID, "schedule", input.ScheduleID, "date", input.Date, "error", err)
+		return ""
+	case err != nil:
 		return failed(err)
-	}
-	if !exists {
+	case run == nil:
 		return "run is no longer expected"
 	}
 	return ""

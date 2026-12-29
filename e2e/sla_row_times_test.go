@@ -88,3 +88,33 @@ func TestScenarioSLAFromRunRow(t *testing.T) {
 		waitAlerts(t, id, date, alert{id, date, warn}, alert{id, date, breach})
 	}
 }
+
+// The cancel verdict follows the run's RUN# row. A pipeline with a 16:00
+// deadline gets its row at 06:00 (breach 16:00) and starts, then its config
+// moves sla.deadlineDayOffset to 1 (and the cutoff a day later with it, so the
+// config stays valid). The run completes at 17:00: by the input's
+// deadline and the new offset the breach is 16:00 the next day and the run met
+// it, while the row's breach has passed, and the verdict is SLA_BREACH with
+// the row's breachAt.
+func TestScenarioSLAVerdictFromRunRow(t *testing.T) {
+	const id = "sla-row-verdict"
+	start, date := startDay(t)
+	breachAt := time.Date(start.Year(), start.Month(), start.Day(), 16, 0, 0, 0, time.UTC)
+	cfg := scenarioConfig(id)
+	cfg.SLA = &types.SLAConfig{Deadline: "16:00", ExpectedDuration: slaExpected}
+	putConfig(t, cfg)
+	invokeWatchdog(t)
+	writeReady(t, id, date)
+	runID := waitLaunch(t, id, 1)
+	cfg.SLA.DeadlineDayOffset, cfg.Schedule.Trigger.CutoffDayOffset = 1, 1
+	putConfig(t, cfg)
+
+	advanceTo(t, breachAt.Add(time.Hour))
+	reportJob(t, id, date, runID, types.JobEventSuccess)
+	waitCompleted(t, id, date)
+	waitExecutionDone(t, runID)
+	jt, vp, jc, breach := string(types.EventJobTriggered), string(types.EventValidationPassed), string(types.EventJobCompleted), string(types.EventSLABreach)
+	waitEvents(t, id, date, map[string]int{jt: 2, vp: 1, jc: 1, breach: 1})
+	assertDetails(t, id, date, breach, map[string]any{"source": "cancel", "status": types.TriggerStatusCompleted,
+		"breachAt": breachAt.Format(time.RFC3339), "deadline": "16:00"})
+}

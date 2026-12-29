@@ -439,9 +439,10 @@ func (s *Store) DeleteRun(ctx context.Context, pipelineID, runKey string) error 
 	return nil
 }
 
-// RunExists reports whether the pipeline has a RUN# row for runKey, whatever
-// the row holds. The read is strongly consistent.
-func (s *Store) RunExists(ctx context.Context, pipelineID, runKey string) (bool, error) {
+// GetRun returns the pipeline's RUN# row for runKey, or nil when there is
+// none. The read is strongly consistent. A row that does not read is a
+// *BadRunRowError, and a failed read is returned.
+func (s *Store) GetRun(ctx context.Context, pipelineID, runKey string) (*types.RunRecord, error) {
 	out, err := s.Client.GetItem(ctx, &dynamodb.GetItemInput{
 		TableName: &s.ControlTable,
 		Key: map[string]ddbtypes.AttributeValue{
@@ -451,31 +452,28 @@ func (s *Store) RunExists(ctx context.Context, pipelineID, runKey string) (bool,
 		ConsistentRead: aws.Bool(true),
 	})
 	if err != nil {
-		return false, fmt.Errorf("get run row %q for %q: %w", runKey, pipelineID, err)
+		return nil, fmt.Errorf("get run row %s for %q: %w", QuoteValue(runKey), pipelineID, err)
 	}
-	return out.Item != nil, nil
+	if out.Item == nil {
+		return nil, nil
+	}
+	rec, err := readRunRow(pipelineID, out.Item)
+	if err != nil {
+		return nil, err
+	}
+	return &rec, nil
 }
 
 // RunRowBad reports whether the pipeline's RUN# row runKey is there and does
-// not read. runKey is the key as stored, so a key of any text is read back.
-// The read is strongly consistent, and a failed read is returned.
+// not read (GetRun). runKey is the key as stored, so a key of any text is read
+// back. The read is strongly consistent, and a failed read is returned.
 func (s *Store) RunRowBad(ctx context.Context, pipelineID, runKey string) (bool, error) {
-	out, err := s.Client.GetItem(ctx, &dynamodb.GetItemInput{
-		TableName: &s.ControlTable,
-		Key: map[string]ddbtypes.AttributeValue{
-			"PK": &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK(pipelineID)},
-			"SK": &ddbtypes.AttributeValueMemberS{Value: types.RunSK(runKey)},
-		},
-		ConsistentRead: aws.Bool(true),
-	})
-	if err != nil {
-		return false, fmt.Errorf("get run row %s for %q: %w", QuoteValue(runKey), pipelineID, err)
+	_, err := s.GetRun(ctx, pipelineID, runKey)
+	var bad *BadRunRowError
+	if errors.As(err, &bad) {
+		return true, nil
 	}
-	if out.Item == nil {
-		return false, nil
-	}
-	_, err = readRunRow(pipelineID, out.Item)
-	return err != nil, nil
+	return false, err
 }
 
 // OpenBadRunRowProblem opens the WATCHDOG_DEGRADED problem for the pipeline's

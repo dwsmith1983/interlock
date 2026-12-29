@@ -269,8 +269,9 @@ code path first and assert the exact values it produces.
   starts a third before switching it to dry run. The breach schedules of the
   first two fire and publish nothing. The run in progress and the untouched
   pipeline each get `SLA_BREACH`, published and alerted. Not run: a run whose
-  trigger row is under the other schedule ID, an hourly date, and a failed
-  config, trigger or `RUN#` read (each alerts). Unit tests cover these.
+  trigger row is under the other schedule ID, an hourly date, a `RUN#` row
+  that does not read, and a failed config, trigger or `RUN#` read (each
+  alerts). Unit tests cover these.
 - Part of the SLA times a started run keeps. `TestScenarioSLAFromRunRow`
   starts two runs more than 6 hours before their warning, then moves one
   pipeline's `sla.deadline` later and removes the other's `sla`. The pass at
@@ -278,9 +279,18 @@ code path first and assert the exact values it produces.
   `breachAt` and the config's `deadline` text (none without `sla`), and both
   breaches fire then as `SLA_BREACH`. Not run: a row written by hand, a row
   with no SLA times, a run not started losing its entries when `sla` is
-  removed, an hourly date, a moved deadline met by a job that completes (the
-  cancel step reads the config) and a failed `RUN#` read. Unit tests cover
-  all but the cancel step.
+  removed, an hourly date and a failed `RUN#` read. Unit tests cover these.
+- Part of the SLA verdict a started run gets from its `RUN#` row.
+  `TestScenarioSLAVerdictFromRunRow` starts a run whose row holds a 16:00
+  breach, then sets the config's `sla.deadlineDayOffset` to 1, with the
+  cutoff a day later so the config stays valid. The job completes at 17:00,
+  which the cancel input's deadline with the new offset would judge met, and
+  the verdict is `SLA_BREACH` with the row's 16:00 `breachAt`. Not run: a
+  rerun after a deadline change, a row with no SLA times, a row written by
+  hand or that does not read, a relative SLA beside a row, and a failed
+  `RUN#` read. Unit tests in `TestSLACancel_RunRow` cover these. An execution
+  started after `sla` is removed skips the cancel step, so neither suite runs
+  it.
 - Part of the switch to dry run while a run goes on.
   `TestScenarioStartedRunStaysReal` switches a pipeline whose job is running,
   then fails the job: `JOB_FAILED` alerts, and the retry launches and

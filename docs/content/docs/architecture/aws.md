@@ -153,7 +153,7 @@ Publishes the SLA alerts. The watchdog creates the one-time EventBridge Schedule
 | When | Action |
 |---|---|
 | A Scheduler entry fires | Publishes `SLA_WARNING` or `SLA_BREACH`, unless the run has finished (the trigger row is `COMPLETED` or `FAILED_FINAL`; without a trigger row, the date's newest job result decides). Entries auto-delete after firing. |
-| The run ends without starting a retry (state machine) | Cancels unfired Scheduler entries. Publishes `SLA_MET` if the run completed before the breach time (by the `status` the state machine passes for its own run, or the trigger row's when it passes none), and `SLA_BREACH` once the breach time has passed, then records it as `slaVerdict` on the trigger row (UpdateItem, only when the row exists and has none). A date whose row already has a verdict gets none. |
+| The run ends without starting a retry (state machine) | Cancels unfired Scheduler entries, then reads the run's `RUN#` row (GetItem, strongly consistent) for the breach time of an absolute SLA. Publishes `SLA_MET` if the run completed before the breach time (by the `status` the state machine passes for its own run, or the trigger row's when it passes none), and `SLA_BREACH` once the breach time has passed, then records it as `slaVerdict` on the trigger row (UpdateItem, only when the row exists and has none). A date whose row already has a verdict gets none. |
 
 **Error handling**: each schedule retries the invoke for up to an hour, then sends the alert to the SLA schedule DLQ. Scheduler invokes the function asynchronously, and an alert the function fails on every try goes to the same queue through its on-failure destination. See [Undelivered SLA Alerts](../../deployment/terraform/#undelivered-sla-alerts).
 
