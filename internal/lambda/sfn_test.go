@@ -99,17 +99,24 @@ func TestBuildSFNInput_AlwaysEmitsDereferencedKeys(t *testing.T) {
 				}
 			}
 
+			// The cancel tasks read config.sla for every execution, so it is
+			// there without an SLA too, with every field empty.
 			slaMap, hasSLA := cfgMap["sla"].(map[string]interface{})
-			if hasSLA != tt.wantSLA {
-				t.Fatalf("config.sla present = %v, want %v (CheckCancelSLA uses IsPresent): %s", hasSLA, tt.wantSLA, data)
-			}
-			if !tt.wantSLA {
-				return
+			if !hasSLA {
+				t.Fatalf("config.sla is missing: %s", data)
 			}
 			for _, key := range aslDereferencedSLAKeys {
 				if _, ok := slaMap[key]; !ok {
 					t.Errorf("SFN config.sla is missing %q: %s", key, data)
 				}
+			}
+			if !tt.wantSLA {
+				for key, v := range slaMap {
+					if v != "" {
+						t.Errorf("config.sla.%s = %v, want empty without an SLA", key, v)
+					}
+				}
+				return
 			}
 			if slaMap["timezone"] != "UTC" {
 				t.Errorf("config.sla.timezone = %v, want UTC default", slaMap["timezone"])
@@ -203,7 +210,10 @@ func TestBuildSFNConfig(t *testing.T) {
 		{"WithSLA", func(c *types.PipelineConfig) {
 			c.SLA = &types.SLAConfig{Deadline: "08:00", ExpectedDuration: "30m"}
 		}, func(t *testing.T, sc lambda.SFNConfig) {
-			assert.Equal(t, &lambda.SFNSLA{Deadline: "08:00", ExpectedDuration: "30m", MaxDuration: "", Timezone: "UTC"}, sc.SLA)
+			assert.Equal(t, lambda.SFNSLA{Deadline: "08:00", ExpectedDuration: "30m", MaxDuration: "", Timezone: "UTC"}, sc.SLA)
+		}},
+		{"WithoutSLA", func(c *types.PipelineConfig) { c.SLA = nil }, func(t *testing.T, sc lambda.SFNConfig) {
+			assert.Equal(t, lambda.SFNSLA{}, sc.SLA)
 		}},
 		{"BadInterval", func(c *types.PipelineConfig) { c.Schedule.Evaluation.Interval = "bogus" }, func(t *testing.T, sc lambda.SFNConfig) {
 			assert.Equal(t, 300, sc.EvaluationIntervalSeconds)

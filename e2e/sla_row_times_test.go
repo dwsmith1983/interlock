@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	ddbtypes "github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 	"github.com/aws/aws-sdk-go-v2/service/sfn"
 
 	"github.com/dwsmith1983/interlock/pkg/types"
@@ -117,4 +118,60 @@ func TestScenarioSLAVerdictFromRunRow(t *testing.T) {
 	waitEvents(t, id, date, map[string]int{jt: 2, vp: 1, jc: 1, breach: 1})
 	assertDetails(t, id, date, breach, map[string]any{"source": "cancel", "status": types.TriggerStatusCompleted,
 		"breachAt": breachAt.Format(time.RFC3339), "deadline": "16:00"})
+}
+
+// A run keeps its SLA after sla is removed from the config. A pipeline with a
+// 16:00 deadline gets its row at 06:00 (warning 15:00, breach 16:00), and run
+// 1 fails at 06:00, before the breach, with no verdict. Then sla is removed
+// and a manual RERUN_REQUEST starts run 2, whose execution input has no sla.
+// The 09:00 watchdog pass creates both schedules at the row's times, run 2
+// completes, and its cancel step, with empty sla fields, deletes them and
+// publishes SLA_MET with the row's breachAt and no deadline text.
+func TestScenarioSLAVerdictAfterSLARemoved(t *testing.T) {
+	const id = "sla-row-removed-rerun"
+	start, date := startDay(t)
+	at := func(hour int) time.Time {
+		return time.Date(start.Year(), start.Month(), start.Day(), hour, 0, 0, 0, time.UTC)
+	}
+	cfg := scenarioConfig(id)
+	cfg.SLA = &types.SLAConfig{Deadline: "16:00", ExpectedDuration: slaExpected}
+	putConfig(t, cfg)
+	invokeWatchdog(t)
+	writeReady(t, id, date)
+	run1 := waitLaunch(t, id, 1)
+	reportJob(t, id, date, run1, types.JobEventFail)
+	waitExecutionDone(t, run1)
+	assertTriggerStatus(t, id, date, types.TriggerStatusFailedFinal)
+	jt, vp, jf, ex := string(types.EventJobTriggered), string(types.EventValidationPassed), string(types.EventJobFailed), string(types.EventRetryExhausted)
+	accepted, jc, met := string(types.EventRerunAccepted), string(types.EventJobCompleted), string(types.EventSLAMet)
+	waitEvents(t, id, date, map[string]int{jt: 2, vp: 1, jf: 1, ex: 1})
+
+	putConfig(t, scenarioConfig(id))
+	advanceTo(t, at(9)) // past the config caches, and 6 hours before the row's warning
+	putItem(t, map[string]ddbtypes.AttributeValue{
+		"PK":          &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK(id)},
+		"SK":          &ddbtypes.AttributeValueMemberS{Value: types.RerunRequestSK(cronScheduleID, date)},
+		"reason":      &ddbtypes.AttributeValueMemberS{Value: "manual"},
+		"requestedAt": &ddbtypes.AttributeValueMemberS{Value: mockNow(t).UTC().Format(time.RFC3339)},
+	})
+	run2 := waitLaunch(t, id, 2)
+	invokeWatchdog(t)
+	if due, _ := dueSchedules(t, id, at(23)); len(due) != 2 || !due[0].at.Equal(at(15)) || !due[1].at.Equal(at(16)) {
+		t.Fatalf("%s schedules = %+v, want the warning at 15:00 and the breach at 16:00", id, due)
+	}
+	reportJob(t, id, date, run2, types.JobEventSuccess)
+	waitCompleted(t, id, date)
+	waitExecutionDone(t, run2)
+	if !stateExited(executionHistory(t, run2), "CancelSLASchedules") {
+		t.Fatalf("execution %s did not run CancelSLASchedules", run2)
+	}
+	waitEvents(t, id, date, map[string]int{jt: 3, vp: 2, jf: 1, ex: 1, accepted: 1, jc: 1, met: 1})
+	assertDetails(t, id, date, met, map[string]any{"source": "cancel", "status": types.TriggerStatusCompleted,
+		"breachAt": at(16).Format(time.RFC3339), "deadline": nil})
+	if _, scanned := dueSchedules(t, id, at(23)); scanned != 0 {
+		t.Fatalf("%s schedules after run 2 = %d, want 0", id, scanned)
+	}
+	if got := triggerVerdict(t, id, date); got != met {
+		t.Fatalf("%s slaVerdict for %s = %q, want %s", id, date, got, met)
+	}
 }

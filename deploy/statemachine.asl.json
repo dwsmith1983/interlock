@@ -236,7 +236,7 @@
       "Comment": "The run spent its trigger attempts: CancelSLASchedules judges it by $.runStatus, as the trigger row may already belong to a rerun",
       "Result": "FAILED_FINAL",
       "ResultPath": "$.runStatus",
-      "Next": "CheckCancelSLA"
+      "Next": "CancelSLASchedules"
     },
     "HasTriggerResult": {
       "Type": "Choice",
@@ -496,7 +496,7 @@
         {
           "ErrorEquals": ["States.ALL"],
           "ResultPath": "$.errorInfo",
-          "Next": "CheckSLAForCompleteTriggerFailure"
+          "Next": "CancelSLAOnCompleteTriggerFailure"
         }
       ]
     },
@@ -517,23 +517,11 @@
       "Comment": "Copy how the run ended (COMPLETED or FAILED_FINAL) to $.runStatus: CancelSLASchedules judges it by that, as the trigger row may already belong to a rerun",
       "InputPath": "$.completeTriggerResult.status",
       "ResultPath": "$.runStatus",
-      "Next": "CheckCancelSLA"
-    },
-    "CheckSLAForCompleteTriggerFailure": {
-      "Type": "Choice",
-      "Comment": "Cancel SLA before failing if SLA was configured; otherwise fail immediately",
-      "Choices": [
-        {
-          "Variable": "$.config.sla",
-          "IsPresent": true,
-          "Next": "CancelSLAOnCompleteTriggerFailure"
-        }
-      ],
-      "Default": "CompleteTriggerFailed"
+      "Next": "CancelSLASchedules"
     },
     "CancelSLAOnCompleteTriggerFailure": {
       "Type": "Task",
-      "Comment": "Best-effort SLA cancellation before marking CompleteTrigger as failed",
+      "Comment": "Best-effort SLA cancellation before marking CompleteTrigger as failed. Every execution comes here: an input without an SLA (empty config.sla fields) is judged by the run's RUN# row",
       "Resource": "${sla_monitor_arn}",
       "Parameters": {
         "mode": "cancel",
@@ -580,21 +568,9 @@
       "Error": "CompleteTriggerFailed",
       "Cause": "CompleteTrigger failed after retries; the trigger row may still be RUNNING"
     },
-    "CheckCancelSLA": {
-      "Type": "Choice",
-      "Comment": "Cancel SLA schedules if SLA was configured, otherwise finish",
-      "Choices": [
-        {
-          "Variable": "$.config.sla",
-          "IsPresent": true,
-          "Next": "CancelSLASchedules"
-        }
-      ],
-      "Default": "Done"
-    },
     "CancelSLASchedules": {
       "Type": "Task",
-      "Comment": "Delete unfired SLA schedules and record final SLA outcome",
+      "Comment": "Delete unfired SLA schedules and record final SLA outcome. Every execution comes here: an input without an SLA (empty config.sla fields) is judged by the run's RUN# row",
       "Resource": "${sla_monitor_arn}",
       "Parameters": {
         "mode": "cancel",

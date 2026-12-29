@@ -288,9 +288,17 @@ code path first and assert the exact values it produces.
   the verdict is `SLA_BREACH` with the row's 16:00 `breachAt`. Not run: a
   rerun after a deadline change, a row with no SLA times, a row written by
   hand or that does not read, a relative SLA beside a row, and a failed
-  `RUN#` read. Unit tests in `TestSLACancel_RunRow` cover these. An execution
-  started after `sla` is removed skips the cancel step, so neither suite runs
-  it.
+  `RUN#` read. Unit tests in `TestSLACancel_RunRow` cover these.
+  `TestScenarioSLAVerdictAfterSLARemoved` fails a run with a 16:00 breach on
+  its row, removes `sla` and reruns the date. The 09:00 watchdog pass creates
+  both entries at the row's times, and the rerun's cancel step, with empty
+  `sla` fields in its input, deletes them and publishes `SLA_MET` with the row's
+  `breachAt`. `TestScenarioRerunIgnoresPreviousFailure`, with no `sla`, runs
+  `CancelSLASchedules` and gets no SLA event. Not run: the CompleteTrigger
+  failure path, a row with no SLA times or one that does not read, a relative
+  SLA removed before a rerun, and the absence of the sla-monitor's WARN, which
+  the harness cannot read. Unit tests in `TestSLACancel_InputWithoutSLA` cover
+  the rows.
 - Part of the switch to dry run while a run goes on.
   `TestScenarioStartedRunStaysReal` switches a pipeline whose job is running,
   then fails the job: `JOB_FAILED` alerts, and the retry launches and

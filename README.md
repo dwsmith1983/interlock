@@ -86,7 +86,7 @@ Supported checks: `exists`, `equals`, `gt`, `gte`, `lt`, `lte`, `age_lt`.
 └───────────────────┘                                 │
                                           ┌───────────▼──────────────┐
                                           │     Step Functions       │
-                                          │  37 states:              │
+                                          │  35 states:              │
                                           │  Evaluate → Trigger →    │
                                           │  Poll → SLA → Done       │
                                           └──────────┬───────────────┘

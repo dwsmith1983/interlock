@@ -321,13 +321,6 @@ func toDoc(t *testing.T, v interface{}) map[string]interface{} {
 
 // --- the contract -----------------------------------------------------------
 
-// slaOnlyStates are reachable only when the CheckCancelSLA /
-// CheckSLAForCompleteTriggerFailure IsPresent guard on $.config.sla passes.
-var slaOnlyStates = map[string]bool{
-	"CancelSLASchedules":                true,
-	"CancelSLAOnCompleteTriggerFailure": true,
-}
-
 func contractPipelineConfig(sla *types.SLAConfig) *types.PipelineConfig {
 	return &types.PipelineConfig{
 		Pipeline: types.PipelineIdentity{ID: "gold-orders"},
@@ -376,15 +369,14 @@ func TestASL_EveryDereferencedPathResolves(t *testing.T) {
 				contractPipelineConfig(sc.sla), "gold-orders", "daily", "2026-03-01", sc.sensorArrivalAt)
 			doc := stateDocument(t, input)
 
-			// The SLA branch is selected by IsPresent on $.config.sla.
-			slaPresent := resolvePath(doc, "$.config.sla")
-			require.Equal(t, sc.sla != nil, slaPresent,
-				"$.config.sla presence must match whether the pipeline has an SLA")
+			// Every execution reaches the cancel tasks, which read config.sla,
+			// so an input without an SLA carries it with empty fields.
+			if sc.sla == nil {
+				require.Equal(t, map[string]interface{}{"deadline": "", "expectedDuration": "", "maxDuration": "", "timezone": ""},
+					doc["config"].(map[string]interface{})["sla"], "config.sla without an SLA")
+			}
 
 			for name, raw := range asl.States {
-				if sc.sla == nil && slaOnlyStates[name] {
-					continue // unreachable without an SLA
-				}
 				var st aslState
 				require.NoError(t, json.Unmarshal(raw, &st), "parsing state %q", name)
 
@@ -449,7 +441,7 @@ func TestASL_InfraFailureIsRecorded(t *testing.T) {
 	for _, name := range []string{"Evaluate", "ValidationExhausted", "CheckJob"} {
 		require.Equalf(t, []caught{{Next: "RecordInfraFailure", ResultPath: "$.errorInfo"}}, load(name).Catch, "state %q", name)
 	}
-	require.Equal(t, []caught{{Next: "CheckSLAForCompleteTriggerFailure", ResultPath: "$.errorInfo"}}, load("CompleteTrigger").Catch)
+	require.Equal(t, []caught{{Next: "CancelSLAOnCompleteTriggerFailure", ResultPath: "$.errorInfo"}}, load("CompleteTrigger").Catch)
 
 	record := load("RecordInfraFailure")
 	require.Equal(t, map[string]string{
@@ -508,8 +500,8 @@ func TestASL_RetryBacksOffBeforeEvaluating(t *testing.T) {
 // accepted before the step may already hold the trigger row. Every route into
 // CancelSLASchedules sets the field: from CompleteTrigger's result, or
 // FAILED_FINAL after TriggerRetryExhausted, whether that Task returns or is
-// caught. A missing path is States.Runtime, which the Task's Catch sends to
-// Done, losing the verdict and the schedule cleanup.
+// caught. A missing path is States.Runtime, which no Catch intercepts: the
+// execution fails with no verdict and no schedule cleanup.
 // CancelSLAOnCompleteTriggerFailure passes no status; the row decides there.
 func TestASL_EveryRouteToCancelSLAPassesRunStatus(t *testing.T) {
 	asl := loadASL(t)
@@ -524,7 +516,6 @@ func TestASL_EveryRouteToCancelSLAPassesRunStatus(t *testing.T) {
 	}
 	require.Equal(t, "$.runStatus", load("CancelSLASchedules").Parameters["status.$"])
 	require.NotContains(t, load("CancelSLAOnCompleteTriggerFailure").Parameters, "status.$")
-	require.Empty(t, load("CheckCancelSLA").OutputPath, "CheckCancelSLA must pass $.runStatus on")
 
 	sources := map[string][]string{}
 	for name, raw := range asl.States {

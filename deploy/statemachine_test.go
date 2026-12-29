@@ -174,14 +174,12 @@ func TestASL_TopLevelStatesExist(t *testing.T) {
 		"IsRetrying",
 		"SetRunStatus",
 		"SetRunStatusFailedFinal",
-		"CheckCancelSLA",
 		"TriggerRetryExhausted",
 		"FailValidationExhausted",
 		"CancelSLASchedules",
 		"RecordInfraFailure",
 		"InfraFailure",
 		"Done",
-		"CheckSLAForCompleteTriggerFailure",
 		"CancelSLAOnCompleteTriggerFailure",
 		"CompleteTriggerFailed",
 	}
@@ -355,21 +353,19 @@ func TestASL_JobPollingFlow(t *testing.T) {
 	require.NoError(t, json.Unmarshal(asl.States["CompleteTrigger"], &complete))
 	assert.Equal(t, "IsRetrying", complete.Next)
 
-	// CompleteTrigger Catch routes to CheckSLAForCompleteTriggerFailure (not Done)
+	// CompleteTrigger Catch routes to CancelSLAOnCompleteTriggerFailure (not Done)
 	require.NotEmpty(t, complete.Catch)
-	assert.Equal(t, "CheckSLAForCompleteTriggerFailure", complete.Catch[0].Next,
-		"CompleteTrigger catch must route to CheckSLAForCompleteTriggerFailure, not Done")
+	assert.Equal(t, "CancelSLAOnCompleteTriggerFailure", complete.Catch[0].Next,
+		"CompleteTrigger catch must route to CancelSLAOnCompleteTriggerFailure, not Done")
 }
 
 func TestASL_CancelSLAFlow(t *testing.T) {
 	asl := loadASL(t)
 
-	// CheckCancelSLA: SLA → CancelSLASchedules, default → Done
-	var cancelCheck choiceState
-	require.NoError(t, json.Unmarshal(asl.States["CheckCancelSLA"], &cancelCheck))
-	assert.Equal(t, "Done", cancelCheck.Default)
-	require.NotEmpty(t, cancelCheck.Choices)
-	assert.Equal(t, "CancelSLASchedules", cancelCheck.Choices[0].Next)
+	// SetRunStatus → CancelSLASchedules, whether or not the input has an SLA
+	var set stateBase
+	require.NoError(t, json.Unmarshal(asl.States["SetRunStatus"], &set))
+	assert.Equal(t, "CancelSLASchedules", set.Next)
 
 	// CancelSLASchedules → Done
 	var cancel taskState
@@ -427,27 +423,27 @@ func TestASL_TerminalStates(t *testing.T) {
 func TestASL_TriggerRetryExhaustedFlow(t *testing.T) {
 	asl := loadASL(t)
 
-	// Trigger Catch routes to TriggerRetryExhausted (not CheckCancelSLA directly).
+	// Trigger Catch routes to TriggerRetryExhausted (not CancelSLASchedules directly).
 	var trigger taskState
 	require.NoError(t, json.Unmarshal(asl.States["Trigger"], &trigger))
 	require.NotEmpty(t, trigger.Catch)
 	assert.Equal(t, "TriggerRetryExhausted", trigger.Catch[0].Next,
 		"Trigger catch should route to TriggerRetryExhausted")
 
-	// TriggerRetryExhausted → SetRunStatusFailedFinal → CheckCancelSLA.
+	// TriggerRetryExhausted → SetRunStatusFailedFinal → CancelSLASchedules.
 	var exhausted taskState
 	require.NoError(t, json.Unmarshal(asl.States["TriggerRetryExhausted"], &exhausted))
 	assert.Equal(t, "SetRunStatusFailedFinal", exhausted.Next,
-		"TriggerRetryExhausted should set the run status before CheckCancelSLA")
+		"TriggerRetryExhausted should set the run status before CancelSLASchedules")
 
 	// TriggerRetryExhausted Catch takes the same route (best-effort).
 	require.NotEmpty(t, exhausted.Catch)
 	assert.Equal(t, "SetRunStatusFailedFinal", exhausted.Catch[0].Next,
-		"TriggerRetryExhausted catch should set the run status before CheckCancelSLA")
+		"TriggerRetryExhausted catch should set the run status before CancelSLASchedules")
 
 	var set stateBase
 	require.NoError(t, json.Unmarshal(asl.States["SetRunStatusFailedFinal"], &set))
-	assert.Equal(t, "CheckCancelSLA", set.Next)
+	assert.Equal(t, "CancelSLASchedules", set.Next)
 }
 
 func TestASL_CancelSLACatchDoesNotBlock(t *testing.T) {
@@ -464,27 +460,16 @@ func TestASL_CancelSLACatchDoesNotBlock(t *testing.T) {
 func TestASL_CompleteTriggerFailurePath(t *testing.T) {
 	asl := loadASL(t)
 
-	// CompleteTrigger Catch routes to CheckSLAForCompleteTriggerFailure
+	// CompleteTrigger Catch routes to CancelSLAOnCompleteTriggerFailure, with
+	// or without an SLA in the input
 	var complete taskState
 	require.NoError(t, json.Unmarshal(asl.States["CompleteTrigger"], &complete))
 	require.NotEmpty(t, complete.Catch)
-	assert.Equal(t, "CheckSLAForCompleteTriggerFailure", complete.Catch[0].Next,
-		"CompleteTrigger catch must route to CheckSLAForCompleteTriggerFailure")
-
-	// CheckSLAForCompleteTriggerFailure is a Choice state
-	raw, ok := asl.States["CheckSLAForCompleteTriggerFailure"]
-	require.True(t, ok, "CheckSLAForCompleteTriggerFailure state must exist")
-	var slaCheck choiceState
-	require.NoError(t, json.Unmarshal(raw, &slaCheck))
-	assert.Equal(t, "Choice", slaCheck.Type)
-	// SLA present → CancelSLAOnCompleteTriggerFailure
-	require.NotEmpty(t, slaCheck.Choices)
-	assert.Equal(t, "CancelSLAOnCompleteTriggerFailure", slaCheck.Choices[0].Next)
-	// No SLA → CompleteTriggerFailed directly
-	assert.Equal(t, "CompleteTriggerFailed", slaCheck.Default)
+	assert.Equal(t, "CancelSLAOnCompleteTriggerFailure", complete.Catch[0].Next,
+		"CompleteTrigger catch must route to CancelSLAOnCompleteTriggerFailure")
 
 	// CancelSLAOnCompleteTriggerFailure is a Task state that routes to CompleteTriggerFailed
-	raw, ok = asl.States["CancelSLAOnCompleteTriggerFailure"]
+	raw, ok := asl.States["CancelSLAOnCompleteTriggerFailure"]
 	require.True(t, ok, "CancelSLAOnCompleteTriggerFailure state must exist")
 	var cancelTask taskState
 	require.NoError(t, json.Unmarshal(raw, &cancelTask))
@@ -533,5 +518,29 @@ func TestASL_IsRetrying(t *testing.T) {
 
 	var set stateBase
 	require.NoError(t, json.Unmarshal(asl.States["SetRunStatus"], &set))
-	assert.Equal(t, "CheckCancelSLA", set.Next)
+	assert.Equal(t, "CancelSLASchedules", set.Next)
+}
+
+// TestASL_EveryRunEndReachesCancel: a run that had an SLA is judged by its
+// RUN# row after sla is removed, so no state between a run's end and the cancel
+// step may decide from the input's SLA. Only the two cancel tasks read
+// $.config.sla, and every route into them is a Pass or a Task.
+func TestASL_EveryRunEndReachesCancel(t *testing.T) {
+	asl := loadASL(t)
+	for name, raw := range asl.States {
+		if name == "CancelSLASchedules" || name == "CancelSLAOnCompleteTriggerFailure" {
+			continue
+		}
+		assert.NotContainsf(t, string(raw), "$.config.sla", "state %q reads the input's SLA", name)
+	}
+	for _, cancel := range []string{"CancelSLASchedules", "CancelSLAOnCompleteTriggerFailure"} {
+		for name, raw := range asl.States {
+			if !allTransitionTargets(t, map[string]json.RawMessage{name: raw})[cancel] {
+				continue
+			}
+			var st stateBase
+			require.NoError(t, json.Unmarshal(raw, &st))
+			assert.NotEqualf(t, "Choice", st.Type, "Choice %q stands before %s", name, cancel)
+		}
+	}
 }

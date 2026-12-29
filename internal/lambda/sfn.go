@@ -30,10 +30,10 @@ const RetryDelayMaxEnv = "RETRY_DELAY_MAX_SECONDS"
 // The state machine runs in JSONPath mode: a Parameters reference to a missing
 // path raises States.Runtime, which is neither retriable nor catchable by
 // Catch: ["States.ALL"]. Every field the ASL dereferences is therefore emitted
-// unconditionally (no omitempty), even when empty. Only Config.SLA keeps
-// omitempty, because the CheckCancelSLA and CheckSLAForCompleteTriggerFailure
-// Choice states use IsPresent on $.config.sla to decide whether to run the
-// SLA branch at all.
+// unconditionally (no omitempty), even when empty. That includes Config.SLA:
+// every execution reaches the cancel step, whose tasks read $.config.sla, and
+// a config without sla gives empty fields there, which the sla-monitor reads
+// as no SLA.
 type SFNInput struct {
 	PipelineID        string    `json:"pipelineId"`
 	ScheduleID        string    `json:"scheduleId"`
@@ -45,11 +45,11 @@ type SFNInput struct {
 
 // SFNConfig holds timing parameters for the SFN evaluation loop and SLA branch.
 type SFNConfig struct {
-	EvaluationIntervalSeconds int     `json:"evaluationIntervalSeconds"`
-	EvaluationWindowSeconds   int     `json:"evaluationWindowSeconds"`
-	JobCheckIntervalSeconds   int     `json:"jobCheckIntervalSeconds"`
-	JobPollWindowSeconds      int     `json:"jobPollWindowSeconds"`
-	SLA                       *SFNSLA `json:"sla,omitempty"`
+	EvaluationIntervalSeconds int    `json:"evaluationIntervalSeconds"`
+	EvaluationWindowSeconds   int    `json:"evaluationWindowSeconds"`
+	JobCheckIntervalSeconds   int    `json:"jobCheckIntervalSeconds"`
+	JobPollWindowSeconds      int    `json:"jobPollWindowSeconds"`
+	SLA                       SFNSLA `json:"sla"`
 }
 
 // SFNSLA mirrors types.SLAConfig without omitempty. types.SLAConfig omits every
@@ -85,7 +85,7 @@ func BuildSFNConfig(cfg *types.PipelineConfig) SFNConfig {
 		if tz == "" {
 			tz = "UTC"
 		}
-		sc.SLA = &SFNSLA{
+		sc.SLA = SFNSLA{
 			Deadline:         cfg.SLA.Deadline,
 			ExpectedDuration: cfg.SLA.ExpectedDuration,
 			MaxDuration:      cfg.SLA.MaxDuration,
@@ -194,7 +194,7 @@ func StartSFNWithName(ctx context.Context, d *Deps, cfg *types.PipelineConfig, p
 	input.RetryDelaySeconds = ExecRetryDelaySeconds(name)
 
 	// Populate sensorArrivalAt for relative SLA passthrough.
-	if input.Config.SLA != nil && input.Config.SLA.MaxDuration != "" && d.Store != nil {
+	if input.Config.SLA.MaxDuration != "" && d.Store != nil {
 		arrivalKey := "first-sensor-arrival#" + date
 		arrivalData, readErr := d.Store.GetSensorData(ctx, pipelineID, arrivalKey)
 		if readErr != nil {
