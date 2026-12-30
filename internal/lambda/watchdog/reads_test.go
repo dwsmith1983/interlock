@@ -56,6 +56,7 @@ func TestHandleWatchdog_Reads(t *testing.T) {
 		calls, items int
 	}{
 		{query, 1, running},      // ListRunningTriggers: live index Query
+		{query, 1, running},      // overdue runs: ListRunningTriggers, live index Query
 		{query, 1, configs},      // ListConfigs, first config load: live index Query
 		{get, 1, 1},              // mapping row, first config load
 		{query, 3, 202 + 9},      // run reconciliation: ListRunsConsistent, 2026-11-22 to 12-07, hourly and daily, none for relative

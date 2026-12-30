@@ -241,6 +241,18 @@ code path first and assert the exact values it produces.
   rerun's window alerts it again. Not run: late data over the budget, the
   request-side check, and a spent budget on a date whose last run failed.
   Unit tests cover these.
+- Part of `RUN_OVERDUE`. `TestScenarioRunOverdue` gives two pipelines the
+  08:00 deadline. One meets it at 06:00 (`SLA_MET`), and late data at 07:00
+  starts a rerun of the date, which keeps that verdict. The other starts at
+  06:00 and has no verdict yet. At 08:35 a watchdog pass publishes one
+  `RUN_OVERDUE` for the rerun, with its `startedAt`, `overdueAfter`
+  (`1h30m0s`) and `overdueAt`, and none for the other run, which is past its
+  overdue time but under its SLA. A second pass adds none, and once both runs
+  complete the events still hold one `RUN_OVERDUE`, for the rerun. Not run:
+  Slack and SNS delivery (no route sends `RUN_OVERDUE` yet), its reminders,
+  the problem clearing when the run finishes, a run whose `sla` was removed,
+  a relative SLA, a calendar-excluded date and a failed publish being
+  retried. Unit tests cover all of these but delivery.
 - Part of one SLA verdict per date. In `TestScenarioSLAVerdictFirstRun` the
   06:00 watchdog pass writes the date's `RUN#` row and creates the warning and
   breach entries. A first run meets its 08:00 deadline (`SLA_MET`) and its
