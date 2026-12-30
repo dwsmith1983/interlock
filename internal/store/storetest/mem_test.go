@@ -160,6 +160,38 @@ func TestMem_ScanAndDelete(t *testing.T) {
 	}
 }
 
+// TestMem_UpdateIfNotExists: "a = if_not_exists(a, :v)" sets a when the
+// item lacks it and keeps the stored value when it has it, beside a plain
+// assignment in the same SET.
+func TestMem_UpdateIfNotExists(t *testing.T) {
+	fake, mem := storetest.NewMem()
+	ctx := context.Background()
+	key := map[string]ddbtypes.AttributeValue{"PK": s("PIPELINE#p"), "SK": s("X")}
+	update := func(v string) {
+		t.Helper()
+		_, err := fake.UpdateItem(ctx, &dynamodb.UpdateItemInput{TableName: aws.String("control"), Key: key,
+			UpdateExpression:          aws.String("SET last = :v, #first = if_not_exists(#first, :v)"),
+			ExpressionAttributeNames:  map[string]string{"#first": "first"},
+			ExpressionAttributeValues: map[string]ddbtypes.AttributeValue{":v": s(v)}})
+		if err != nil {
+			t.Fatalf("UpdateItem %s: %v", v, err)
+		}
+	}
+	got := func() (string, string) {
+		item := mem.Get("control", "PIPELINE#p", "X")
+		return item["last"].(*ddbtypes.AttributeValueMemberS).Value, item["first"].(*ddbtypes.AttributeValueMemberS).Value
+	}
+
+	update("one")
+	if last, first := got(); last != "one" || first != "one" {
+		t.Errorf("after the first update last/first = %q %q, want one one", last, first)
+	}
+	update("two")
+	if last, first := got(); last != "two" || first != "one" {
+		t.Errorf("after the second update last/first = %q %q, want two one", last, first)
+	}
+}
+
 // TestMem_UnsupportedExpressionsFail: an expression the fake cannot evaluate
 // must fail the call and name the expression, never match silently.
 func TestMem_UnsupportedExpressionsFail(t *testing.T) {

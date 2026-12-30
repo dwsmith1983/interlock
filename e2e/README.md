@@ -261,7 +261,8 @@ code path first and assert the exact values it produces.
   nothing is due to fire. The rerun completes after the breach, and a manual
   `RERUN_REQUEST` runs the date a third time: no `SLA_WARNING` or
   `SLA_BREACH` in the events or alerts, and the trigger row ends with
-  `slaVerdict` `SLA_MET`. Not run: a drift rerun, a relative SLA rerun, a
+  `slaVerdict` `SLA_MET` and with `firstCompletedAt` still the first run's
+  completion time while `completedAt` holds the third run's. Not run: a drift rerun, a relative SLA rerun, a
   first run that failed before the breach (its rerun is judged), a failed
   verdict write and the sla-monitor's `UpdateItem` permission. Unit tests
   cover these but the permission, which `make tf-test` checks. With no entry

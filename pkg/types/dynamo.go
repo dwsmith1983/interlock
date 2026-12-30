@@ -120,9 +120,13 @@ type ControlRecord struct {
 	StaleAt int64 `dynamodbav:"staleAt,omitempty"`
 	// StartedAt is when the job last started (RFC3339 UTC), on TRIGGER# rows.
 	StartedAt string `dynamodbav:"startedAt,omitempty"`
-	// CompletedAt is when the run last completed (RFC3339 UTC), on TRIGGER# rows;
-	// meaningful only while status is COMPLETED.
+	// CompletedAt is when the run last completed (RFC3339 UTC), on TRIGGER# rows.
+	// Only a success writes it, and each later success overwrites it. A rerun
+	// that starts or fails leaves it in place.
 	CompletedAt string `dynamodbav:"completedAt,omitempty"`
+	// FirstCompletedAt is the time of the date's first successful run (RFC3339
+	// UTC), on TRIGGER# rows, kept across reruns.
+	FirstCompletedAt string `dynamodbav:"firstCompletedAt,omitempty"`
 	// OverdueAfter is, on a TRIGGER# row, the seconds after startedAt by which
 	// the run is expected to finish, stamped at each start from the config's sla.
 	OverdueAfter int64 `dynamodbav:"overdueAfter,omitempty"`
