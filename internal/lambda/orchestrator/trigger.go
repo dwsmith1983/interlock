@@ -83,7 +83,7 @@ func handleTrigger(ctx context.Context, d *lambda.Deps, input lambda.Orchestrato
 	if cfg.Job.Type == types.TriggerGlue || cfg.Job.Type == types.TriggerEMR {
 		launching = runID
 	}
-	if markErr := d.Store.MarkTriggerStarted(ctx, input.PipelineID, input.ScheduleID, input.Date, d.Now(), launching); markErr != nil {
+	if markErr := d.Store.MarkTriggerStarted(ctx, input.PipelineID, input.ScheduleID, input.Date, d.Now(), launching, lambda.OverdueAfter(cfg)); markErr != nil {
 		if errors.Is(markErr, store.ErrLaunchInterrupted) {
 			return launchInterrupted(ctx, d, input, cfg.Job.Type, runID)
 		}

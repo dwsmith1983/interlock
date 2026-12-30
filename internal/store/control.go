@@ -1007,11 +1007,12 @@ var ErrTriggerNotFound = errors.New("trigger row not found")
 var ErrLaunchInterrupted = errors.New("an earlier attempt of this run did not finish its launch")
 
 // MarkTriggerStarted sets the trigger row's startedAt to at (RFC3339 UTC; a later start
-// overwrites it). A non-empty launching (the run ID) is also set as the row's
+// overwrites it). A positive overdueAfter is set too, in seconds. 0 keeps the
+// value an earlier start set. A non-empty launching (the run ID) is also set as the row's
 // launching mark, unless the row already holds that value, which wraps
 // ErrLaunchInterrupted and changes nothing. It never creates the row: without
 // one it wraps ErrTriggerNotFound.
-func (s *Store) MarkTriggerStarted(ctx context.Context, pipelineID, schedule, date string, at time.Time, launching string) error {
+func (s *Store) MarkTriggerStarted(ctx context.Context, pipelineID, schedule, date string, at time.Time, launching string, overdueAfter time.Duration) error {
 	in := &dynamodb.UpdateItemInput{
 		TableName: &s.ControlTable,
 		Key: map[string]ddbtypes.AttributeValue{
@@ -1029,6 +1030,10 @@ func (s *Store) MarkTriggerStarted(ctx context.Context, pipelineID, schedule, da
 		in.UpdateExpression = aws.String("SET startedAt = :t, launching = :run")
 		in.ExpressionAttributeValues[":run"] = &ddbtypes.AttributeValueMemberS{Value: launching}
 		in.ReturnValuesOnConditionCheckFailure = ddbtypes.ReturnValuesOnConditionCheckFailureAllOld
+	}
+	if secs := int64(overdueAfter / time.Second); secs > 0 {
+		in.UpdateExpression = aws.String(*in.UpdateExpression + ", overdueAfter = :overdue")
+		in.ExpressionAttributeValues[":overdue"] = &ddbtypes.AttributeValueMemberN{Value: strconv.FormatInt(secs, 10)}
 	}
 	_, err := s.Client.UpdateItem(ctx, in)
 	if err != nil {

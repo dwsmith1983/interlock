@@ -76,7 +76,7 @@ Controls when and how often the pipeline is evaluated. Every pipeline sets `sche
 
 ### `sla`
 
-Time-based constraints for pipeline completion. See [Schedules](../schedules/) for full details.
+Time-based constraints for pipeline completion. `sla.overdueGrace` (default `30m`, `0s` to `24h`) is added to the expected run time, and each job start stamps the result on the trigger row as `overdueAfter`. See [Schedules](../schedules/#sla-fields) for full details.
 
 ### `validation`
 

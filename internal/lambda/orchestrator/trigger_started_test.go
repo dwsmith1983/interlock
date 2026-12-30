@@ -14,7 +14,7 @@ import (
 
 // TestHandleTrigger_MarksStarted: the trigger row is marked started at the
 // clock's time before Execute runs (a lambda job runs inside it), whatever
-// Execute returns.
+// Execute returns, with the config's overdue time when it has an SLA.
 func TestHandleTrigger_MarksStarted(t *testing.T) {
 	httpJob := types.JobConfig{Type: types.TriggerHTTP, Config: map[string]interface{}{"url": "https://example.com/run"}}
 	lambdaJob := types.JobConfig{Type: types.TriggerLambda, Config: map[string]interface{}{"functionName": "f"}}
@@ -24,8 +24,11 @@ func TestHandleTrigger_MarksStarted(t *testing.T) {
 		job     types.JobConfig
 		execErr error
 		wantErr bool
+		sla     *types.SLAConfig
+		overdue int64
 	}{
 		{name: "http success", job: httpJob},
+		{name: "http with sla", job: httpJob, sla: &types.SLAConfig{Deadline: "10:00", ExpectedDuration: "30m", OverdueGrace: "15m"}, overdue: 2700},
 		{name: "lambda success", job: lambdaJob},
 		{name: "lambda job failure", job: lambdaJob, execErr: &trigger.JobFailedError{Message: "boom"}},
 		{name: "infra error still marks the launch", job: httpJob, execErr: errors.New("connection refused"), wantErr: true},
@@ -33,7 +36,7 @@ func TestHandleTrigger_MarksStarted(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := context.Background()
-			d, _, _ := memDeps(t, types.PipelineConfig{Pipeline: types.PipelineIdentity{ID: "p"}, Job: tt.job,
+			d, _, _ := memDeps(t, types.PipelineConfig{Pipeline: types.PipelineIdentity{ID: "p"}, Job: tt.job, SLA: tt.sla,
 				Schedule: types.ScheduleConfig{Cron: "0 6 * * *", Trigger: &types.TriggerCondition{Key: "upstream", Check: types.CheckExists, Cutoff: "23:59", CutoffDayOffset: 7}}})
 			var seen string // startedAt as Execute sees it
 			d.TriggerRunner = &fakeExecutor{err: tt.execErr, hook: func() {
@@ -56,8 +59,8 @@ func TestHandleTrigger_MarksStarted(t *testing.T) {
 			if err != nil {
 				t.Fatalf("GetTrigger: %v", err)
 			}
-			if seen != started || rec == nil || rec.StartedAt != started {
-				t.Errorf("startedAt at Execute %q, trigger row %+v; want startedAt %q", seen, rec, started)
+			if seen != started || rec == nil || rec.StartedAt != started || rec.OverdueAfter != tt.overdue {
+				t.Errorf("startedAt at Execute %q, trigger row %+v; want startedAt %q, overdueAfter %d", seen, rec, started, tt.overdue)
 			}
 		})
 	}

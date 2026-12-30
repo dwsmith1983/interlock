@@ -30,7 +30,7 @@ func launchMark(t *testing.T, mem *storetest.Mem) string {
 // attempt that stopped after marking leaves it.
 func setLaunchMark(t *testing.T, d *lambda.Deps, run string) {
 	t.Helper()
-	if err := d.Store.MarkTriggerStarted(context.Background(), "p", "s", ctDate, d.Now(), run); err != nil {
+	if err := d.Store.MarkTriggerStarted(context.Background(), "p", "s", ctDate, d.Now(), run, 0); err != nil {
 		t.Fatalf("MarkTriggerStarted: %v", err)
 	}
 }
