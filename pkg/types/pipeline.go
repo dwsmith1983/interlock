@@ -100,6 +100,7 @@ type SLAConfig struct {
 	ExpectedDuration  string `yaml:"expectedDuration,omitempty" json:"expectedDuration,omitempty"`   // e.g. "30m"
 	MaxDuration       string `yaml:"maxDuration,omitempty" json:"maxDuration,omitempty"`             // e.g. "2h"; relative SLA from first sensor arrival
 	Timezone          string `yaml:"timezone,omitempty" json:"timezone,omitempty"`
+	OverdueGrace      string `yaml:"overdueGrace,omitempty" json:"overdueGrace,omitempty"` // e.g. "30m"; added to the expected run time for the overdue time
 }
 
 // ValidationConfig defines the rules that must pass before triggering.
@@ -160,6 +161,10 @@ const DefaultEvaluationInterval = 5 * time.Minute
 // DefaultJobPollWindowSeconds is how long a run polls its job for completion
 // when job.jobPollWindowSeconds is unset or 0.
 const DefaultJobPollWindowSeconds = 3600
+
+// DefaultOverdueGrace is the time added to a run's expected duration for its
+// overdue time when sla.overdueGrace is unset.
+const DefaultOverdueGrace = 30 * time.Minute
 
 // DefaultPostRunWatchWindow is how long a completed date is watched when
 // postRun.watchWindow is unset.

@@ -1331,3 +1331,30 @@ func TestValidate_EveryTriggerTypeHasARequiredFieldCheck(t *testing.T) {
 	}
 	assert.Len(t, triggerConfigChecks, len(triggerTypes))
 }
+
+func TestValidateOverdueGrace(t *testing.T) {
+	outOfRange := func(v string) []string {
+		return []string{fmt.Sprintf("sla.overdueGrace %q must be between 0s and 24h", v)}
+	}
+	tests := []struct {
+		grace    string
+		wantErrs []string
+	}{
+		{"", nil},
+		{"30m", nil},
+		{"0s", nil},
+		{"24h", nil},
+		{"25h", outOfRange("25h")},
+		{"-1m", outOfRange("-1m")},
+		{"abc", []string{`sla.overdueGrace invalid Go duration "abc"`}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.grace, func(t *testing.T) {
+			cfg := types.PipelineConfig{
+				Pipeline: types.PipelineIdentity{ID: "orders"},
+				SLA:      &types.SLAConfig{Deadline: "08:00", ExpectedDuration: "30m", OverdueGrace: tt.grace},
+			}
+			assert.Equal(t, tt.wantErrs, validate(&cfg))
+		})
+	}
+}

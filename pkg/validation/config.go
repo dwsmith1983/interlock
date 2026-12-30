@@ -197,6 +197,16 @@ func ValidatePipelineConfig(cfg *types.PipelineConfig) []string {
 		errs = append(errs, validateSLADeadline(s)...)
 	}
 
+	if cfg.SLA != nil && cfg.SLA.OverdueGrace != "" {
+		g, err := time.ParseDuration(cfg.SLA.OverdueGrace)
+		switch {
+		case err != nil:
+			errs = append(errs, fmt.Sprintf("sla.overdueGrace invalid Go duration %q", cfg.SLA.OverdueGrace))
+		case g < 0 || g > 24*time.Hour:
+			errs = append(errs, fmt.Sprintf("sla.overdueGrace %q must be between 0s and 24h", cfg.SLA.OverdueGrace))
+		}
+	}
+
 	if cfg.SLA != nil && cfg.SLA.DeadlineDayOffset != 0 {
 		switch off := cfg.SLA.DeadlineDayOffset; {
 		case off < 0 || off > 7:
