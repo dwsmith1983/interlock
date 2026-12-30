@@ -139,9 +139,9 @@ func stopReminders(ctx context.Context, d *lambda.Deps, p store.Problem) error {
 // config, for a dry run (lambda.IsDryRun), a type that does not repeat, a
 // calendar-excluded date or a level whose reminder is none; otherwise by type,
 // from the date's trigger row. A missed schedule clears once the run started
-// (runStarted), an SLA breach once the run finished, a manual rerun once the
-// row is not the COMPLETED one it was raised for, and the rest once a run
-// COMPLETED. A bad RUN# row clears once it reads or is gone (RunRowBad). It
+// (runStarted), an SLA breach or an overdue run once the run finished, a
+// manual rerun once the row is not the COMPLETED one it was raised for, and
+// the rest once a run COMPLETED. A bad RUN# row clears once it reads or is gone (RunRowBad). It
 // returns the trigger row it read, if any. A failed read is returned.
 func problemCleared(ctx context.Context, d *lambda.Deps, cfg *types.PipelineConfig, m *types.Mapping, p store.Problem) (bool, *types.ControlRecord, error) {
 	if cfg != nil && p.RunKey != "" {
@@ -166,7 +166,7 @@ func problemCleared(ctx context.Context, d *lambda.Deps, cfg *types.PipelineConf
 	switch types.EventDetailType(p.Type) {
 	case types.EventScheduleMissed:
 		return tr != nil && runStarted(*tr), tr, nil
-	case types.EventSLABreach, types.EventRelativeSLABreach:
+	case types.EventSLABreach, types.EventRelativeSLABreach, types.EventRunOverdue:
 		finished, _ := lambda.RunFinished(ctx, d, tr, p.PipelineID, p.Schedule, p.Date)
 		return finished, tr, nil
 	case types.EventManualRerunRequired:

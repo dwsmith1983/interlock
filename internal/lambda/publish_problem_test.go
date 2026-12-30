@@ -41,6 +41,7 @@ func TestPublishEvent_OpensProblem(t *testing.T) {
 		{name: "stale run timed out", eventType: "SFN_TIMEOUT", pipeline: "orders-daily", date: "2026-11-30", wantRow: true},
 		{name: "infrastructure failure", eventType: "INFRA_FAILURE", pipeline: "orders-daily", date: "2026-11-30", wantRow: true},
 		{name: "job outcome unknown", eventType: "JOB_OUTCOME_UNKNOWN", pipeline: "orders-daily", date: "2026-11-30", wantRow: true},
+		{name: "run overdue", eventType: "RUN_OVERDUE", pipeline: "orders-daily", date: "2026-11-30", wantRow: true},
 		{name: "level reminder none", eventType: "SCHEDULE_MISSED", pipeline: "orders-weekly", date: "2026-11-30"},
 		{name: "not a repeating type", eventType: "JOB_FAILED", pipeline: "orders-daily", date: "2026-11-30"},
 		{name: "no pipeline", eventType: "SLA_BREACH", date: "2026-11-30"},

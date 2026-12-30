@@ -88,8 +88,9 @@ func TestHandleWatchdog_RunReads(t *testing.T) {
 // RUN# read through 7 days ahead fails) fails the pass with one
 // WATCHDOG_DEGRADED naming the check. q is still reconciled, and the later
 // checks still run: p's start-by check alerts its stored 08:00 run. The
-// stale trigger Query fails too, and the failed checks keep the order they
-// ran in, so reconciliation running first is pinned.
+// running trigger Query fails too, failing the stale and overdue checks, and
+// the failed checks keep the order they ran in, so reconciliation running
+// first is pinned.
 func TestHandleWatchdog_ReconcileFails(t *testing.T) {
 	d, mem, rec := slaDeps(t, "", "", func(c *types.PipelineConfig) { c.Schedule.Cron, c.SLA = "0 8 * * *", nil })
 	addPipelineCopy(t, mem, "q")
@@ -109,8 +110,8 @@ func TestHandleWatchdog_ReconcileFails(t *testing.T) {
 		t.Fatalf("err = %v, want run-reconciliation failed for p alone", err)
 	}
 	failed := published(rec, types.EventWatchdogDegraded, "")
-	if len(failed) != 1 || fmt.Sprint(failed[0].Detail["checks"]) != "[run-reconciliation stale-triggers]" {
-		t.Errorf("WATCHDOG_DEGRADED = %+v, want one naming run-reconciliation, then stale-triggers", failed)
+	if len(failed) != 1 || fmt.Sprint(failed[0].Detail["checks"]) != "[run-reconciliation stale-triggers overdue-runs]" {
+		t.Errorf("WATCHDOG_DEGRADED = %+v, want one naming run-reconciliation, stale-triggers, overdue-runs", failed)
 	}
 	if missed := published(rec, types.EventScheduleMissed, "p"); len(missed) != 1 || missed[0].Date != slaTestDate {
 		t.Errorf("SCHEDULE_MISSED for p = %+v, want one for %s", missed, slaTestDate)

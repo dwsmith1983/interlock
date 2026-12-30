@@ -13,9 +13,9 @@ import (
 	"github.com/dwsmith1983/interlock/pkg/types"
 )
 
-// triggerVerdict is the slaVerdict on the pipeline's trigger row for date, ""
-// when the row or the attribute is missing.
-func triggerVerdict(t *testing.T, pipeline, date string) string {
+// triggerAttr is the string attribute attr on the pipeline's trigger row for
+// date, "" when the row or the attribute is missing.
+func triggerAttr(t *testing.T, pipeline, date, attr string) string {
 	t.Helper()
 	ctx, cancel := callCtx()
 	defer cancel()
@@ -31,7 +31,7 @@ func triggerVerdict(t *testing.T, pipeline, date string) string {
 	if err != nil {
 		t.Fatalf("get %s for %s: %v", sk, pipeline, err)
 	}
-	v, _ := out.Item["slaVerdict"].(*ddbtypes.AttributeValueMemberS)
+	v, _ := out.Item[attr].(*ddbtypes.AttributeValueMemberS)
 	if v == nil {
 		return ""
 	}
@@ -106,7 +106,7 @@ func TestScenarioSLAVerdictFirstRun(t *testing.T) {
 	waitEvents(t, id, date, map[string]int{jt: 4, vp: 3, jc: 3, met: 1, late: 1, accepted: 2})
 	assertLaunches(t, id, 3)
 	assertTriggerStatus(t, id, date, types.TriggerStatusCompleted)
-	if got := triggerVerdict(t, id, date); got != met {
+	if got := triggerAttr(t, id, date, "slaVerdict"); got != met {
 		t.Fatalf("%s slaVerdict for %s = %q, want %s", id, date, got, met)
 	}
 }

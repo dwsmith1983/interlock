@@ -25,6 +25,7 @@ var repeatingTypes = map[string]bool{
 	string(types.EventValidationExhausted):     true,
 	string(types.EventSLABreach):               true,
 	string(types.EventRelativeSLABreach):       true,
+	string(types.EventRunOverdue):              true,
 	string(types.EventSFNTimeout):              true,
 	string(types.EventInfraFailure):            true,
 	string(types.EventJobOutcomeUnknown):       true,

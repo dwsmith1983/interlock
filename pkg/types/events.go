@@ -60,6 +60,9 @@ const (
 	EventAlertReminder EventDetailType = "ALERT_REMINDER"
 	// EventRemindersStopped is a breaker row stopping one problem's reminders.
 	EventRemindersStopped EventDetailType = "REMINDERS_STOPPED"
+	// EventRunOverdue is a started run that no SLA is watching, still
+	// running past its startedAt plus overdueAfter.
+	EventRunOverdue EventDetailType = "RUN_OVERDUE"
 )
 
 // EventSource is the EventBridge source for all interlock events.

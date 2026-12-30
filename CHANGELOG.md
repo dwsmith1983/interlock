@@ -24,6 +24,7 @@ Update the Lambda functions before the state machine: apply with `-target` on th
 ### Added
 
 - **New `sla.overdueGrace` field and the run's overdue time on its trigger row.** The job start of a pipeline with `sla` writes `overdueAfter` on the date's `TRIGGER#` row: `sla.expectedDuration`, or `sla.maxDuration` without it, plus `overdueGrace`, in seconds after `startedAt`. `overdueGrace` is a Go duration from `0s` to `24h` and defaults to `30m`, and any other value rejects the config as `CONFIG_INVALID`. A rerun stamps the value from the config it starts with, and a start whose config has no `sla` leaves the earlier value on the row.
+- **New `RUN_OVERDUE` event for a run no SLA is watching.** A watchdog pass publishes it once per start for a `RUNNING` trigger row past its `startedAt` plus `overdueAfter`, when the date already has its SLA verdict (a rerun of a judged date) or has neither a breach time nor `sla.maxDuration`. A run under a live SLA never gets it. The `run-overdue#<date>` marker holds the `startedAt` it was sent for, so a later rerun that runs long is reported again, and a failed publish is retried on the next pass. It opens a problem that reminds by criticality, as `SLA_BREACH` does, and clears once the run finishes. A rule `key` of `run-overdue` is rejected as `CONFIG_INVALID`, since it would match the marker rows.
 
 ### Changed
 

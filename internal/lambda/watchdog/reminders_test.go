@@ -75,6 +75,8 @@ func clearCases() []clearCase {
 		{name: "sla breach, running", date: "2026-11-13", eventType: "SLA_BREACH", status: running},
 		{name: "sla breach, rerun running on a date with a verdict", date: "2026-12-03", eventType: "SLA_BREACH", status: running, verdict: "SLA_BREACH"},
 		{name: "relative sla breach, failed final", date: "2026-11-14", eventType: "RELATIVE_SLA_BREACH", status: failed, wantDeleted: true},
+		{name: "run overdue, running", date: "2026-12-07", eventType: "RUN_OVERDUE", status: running},
+		{name: "run overdue, failed final", date: "2026-12-08", eventType: "RUN_OVERDUE", status: failed, wantDeleted: true},
 		{name: "manual rerun, new completion", date: "2026-11-15", eventType: rerun, status: completed, completedAt: "2026-11-30T09:00:00Z", raisedFor: done, wantDeleted: true},
 		{name: "manual rerun, rerun running", date: "2026-11-16", eventType: rerun, status: running, completedAt: done, raisedFor: done, wantDeleted: true},
 		{name: "manual rerun, same completion", date: "2026-11-17", eventType: rerun, status: completed, completedAt: done, raisedFor: done},

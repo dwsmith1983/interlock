@@ -75,7 +75,7 @@ func TestRuleErrors(t *testing.T) {
 	}
 	for _, name := range []string{"postrun-baseline", "postrun-check", "irregular-missed-check", "schedule-missed-check",
 		"first-sensor-arrival", "dry-run-first-sensor-arrival", "relative-sla-warning-check", "relative-sla-breach-check",
-		"manual-rerun-alert-late-data", "manual-rerun-alert-data-drift"} {
+		"manual-rerun-alert-late-data", "manual-rerun-alert-data-drift", "run-overdue"} {
 		tests = append(tests, ruleCase{"reserved " + name, rule{Key: name, Check: types.CheckExists},
 			[]string{`<p>.key "` + name + `" is a name Interlock uses for its own rows`}})
 	}

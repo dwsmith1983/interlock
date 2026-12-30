@@ -171,7 +171,7 @@ func TestScenarioSLAVerdictAfterSLARemoved(t *testing.T) {
 	if _, scanned := dueSchedules(t, id, at(23)); scanned != 0 {
 		t.Fatalf("%s schedules after run 2 = %d, want 0", id, scanned)
 	}
-	if got := triggerVerdict(t, id, date); got != met {
+	if got := triggerAttr(t, id, date, "slaVerdict"); got != met {
 		t.Fatalf("%s slaVerdict for %s = %q, want %s", id, date, got, met)
 	}
 }
