@@ -22,9 +22,11 @@ import (
 
 // TestRelativeSLA: with the first sensor at 10:00, maxDuration 2h and
 // expectedDuration 30m, the watchdog publishes RELATIVE_SLA_WARNING once from
-// 11:30 while the run is unfinished and RELATIVE_SLA_BREACH once from 12:00.
+// 11:30 and RELATIVE_SLA_BREACH once from 12:00, while no run of the date
+// succeeded by then.
 // An arrival late on slaTestDate is still checked on the next day. A
-// calendar-excluded run date gets neither alert.
+// calendar-excluded run date gets neither alert. Each case makes two passes,
+// so an alert sent twice fails it and a failed publish is sent on the second.
 func TestRelativeSLA(t *testing.T) {
 	const (
 		warnKey   = "relative-sla-warning-check#" + slaTestDate
@@ -37,14 +39,17 @@ func TestRelativeSLA(t *testing.T) {
 		name        string
 		expected    string // sla.expectedDuration
 		trigger     string
-		verdict     string // the trigger row's slaVerdict
+		done        string // the trigger row's firstCompletedAt
 		jobRow      string // event of a job row for slaTestDate
 		noArrival   bool
+		badArrival  bool   // the arrival row has no string arrivedAt
 		dryRunRow   bool   // a dry-run-first-sensor-arrival row at 10:00, as a dry run before the switch to live leaves
 		arrivedAt   string // "" means 2026-03-10T10:00:00Z
 		dryRun      bool
 		excluded    bool // slaTestDate is calendar-excluded
 		failPublish bool
+		failGet     string // SK whose GetItem fails
+		wantLog     string
 		markers     []string // present before the pass
 		now         time.Time
 		warningAt   string // of a RELATIVE_SLA_WARNING; "" means 11:30:00Z
@@ -64,16 +69,22 @@ func TestRelativeSLA(t *testing.T) {
 			wantEvents: []string{string(types.EventRelativeSLAWarning)}, wantMarkers: []string{warnKey}},
 		{name: "expectedDuration 1h", expected: "1h", now: at(11, 0, 0), warningAt: "2026-03-10T11:00:00Z",
 			wantEvents: []string{string(types.EventRelativeSLAWarning)}, wantMarkers: []string{warnKey}},
-		{name: "finished run", expected: "30m", trigger: types.TriggerStatusCompleted, now: at(11, 30, 0)},
+		{name: "succeeded before the warning", expected: "30m", trigger: types.TriggerStatusCompleted, done: "2026-03-10T11:00:00Z", now: at(11, 30, 0)},
+		{name: "failed date", expected: "30m", trigger: types.TriggerStatusFailedFinal, markers: []string{warnKey}, now: at(12, 0, 0),
+			wantEvents: []string{string(types.EventRelativeSLABreach)}, wantMarkers: []string{warnKey, breachKey}},
 		{name: "rerun of an exhausted date", expected: "30m", trigger: types.TriggerStatusRunning, jobRow: types.JobEventInfraTriggerExhausted,
 			now: at(12, 0, 0), wantEvents: []string{string(types.EventRelativeSLABreach)}, wantMarkers: []string{breachKey}},
-		{name: "rerun of a date with a verdict, past the warning", expected: "30m", trigger: types.TriggerStatusRunning,
-			verdict: string(types.EventSLAMet), now: at(11, 30, 0)},
-		{name: "rerun of a date with a verdict, past the breach", expected: "30m", trigger: types.TriggerStatusRunning,
-			verdict: string(types.EventSLAMet), now: at(12, 0, 0)},
-		{name: "warning publish fails", expected: "30m", failPublish: true, now: at(11, 30, 0)},
+		{name: "rerun after an on-time success, past the warning", expected: "30m", trigger: types.TriggerStatusRunning,
+			done: "2026-03-10T11:00:00Z", now: at(11, 30, 0)},
+		{name: "rerun after an on-time success, past the breach", expected: "30m", trigger: types.TriggerStatusRunning,
+			done: "2026-03-10T11:00:00Z", now: at(12, 0, 0)},
+		{name: "warning publish fails", expected: "30m", failPublish: true, now: at(11, 30, 0),
+			wantEvents: []string{string(types.EventRelativeSLAWarning)}, wantMarkers: []string{warnKey}},
 		{name: "breach publish fails", expected: "30m", markers: []string{warnKey}, failPublish: true, now: at(12, 0, 0),
-			wantMarkers: []string{warnKey}},
+			wantEvents: []string{string(types.EventRelativeSLABreach)}, wantMarkers: []string{warnKey, breachKey}},
+		{name: "succeeded at the breach time", expected: "30m", trigger: types.TriggerStatusCompleted, done: "2026-03-10T12:00:00Z", now: at(12, 10, 0)},
+		{name: "succeeded after the breach", expected: "30m", trigger: types.TriggerStatusCompleted, done: "2026-03-10T12:05:00Z", now: at(12, 10, 0),
+			wantEvents: []string{string(types.EventRelativeSLABreach)}, wantMarkers: []string{breachKey}},
 		{name: "no first-sensor-arrival", expected: "30m", noArrival: true, now: at(11, 30, 0)},
 		{name: "arrival the day before, breached", expected: "30m", arrivedAt: "2026-03-10T23:00:00Z",
 			now: time.Date(2026, 3, 11, 3, 0, 0, 0, time.UTC), wantEvents: []string{string(types.EventRelativeSLABreach)}, wantMarkers: []string{breachKey}},
@@ -87,6 +98,19 @@ func TestRelativeSLA(t *testing.T) {
 		{name: "excluded date, past the warning", expected: "30m", excluded: true, now: at(11, 30, 0)},
 		{name: "excluded date, past the breach", expected: "30m", excluded: true, now: at(12, 10, 0)},
 		{name: "dry-run arrival only, after the switch to live", expected: "30m", noArrival: true, dryRunRow: true, now: at(12, 10, 0)},
+		{name: "marker read fails", expected: "30m", failGet: types.SensorSK(breachKey), now: at(12, 0, 0),
+			wantLog: `level=ERROR msg="SLA alert marker lookup failed"`},
+		{name: "trigger read fails", expected: "30m", failGet: types.TriggerSK("cron", slaTestDate), now: at(12, 0, 0),
+			wantLog: `level=WARN msg="trigger lookup failed in SLA check"`},
+		{name: "firstCompletedAt does not parse", expected: "30m", trigger: types.TriggerStatusCompleted, done: "soon", now: at(12, 0, 0),
+			wantEvents: []string{string(types.EventRelativeSLABreach)}, wantMarkers: []string{breachKey},
+			wantLog: `level=WARN msg="trigger row firstCompletedAt does not parse, counted as no success" pk=PIPELINE#p sk=TRIGGER#cron#2026-03-10 firstCompletedAt=soon`},
+		{name: "succeeded after the warning time, before the breach", expected: "30m", trigger: types.TriggerStatusCompleted,
+			done: "2026-03-10T11:32:00Z", now: at(11, 35, 0)},
+		{name: "failed date at the warning", expected: "30m", trigger: types.TriggerStatusFailedFinal, now: at(11, 30, 0),
+			wantEvents: []string{string(types.EventRelativeSLAWarning)}, wantMarkers: []string{warnKey}},
+		{name: "arrival without arrivedAt", expected: "30m", noArrival: true, badArrival: true, now: at(12, 0, 0),
+			wantLog: `level=WARN msg="first-sensor-arrival row has no arrivedAt, date skipped" pipelineId=p date=2026-03-10`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -99,8 +123,8 @@ func TestRelativeSLA(t *testing.T) {
 					c.Schedule.Exclude = &types.ExclusionConfig{Dates: []string{slaTestDate}}
 				}
 			})
-			if tt.verdict != "" {
-				putTriggerRow(mem, tt.trigger, tt.verdict)
+			if tt.done != "" {
+				mem.Put("control", sItem("PK", types.PipelinePK("p"), "SK", types.TriggerSK("cron", slaTestDate), "status", tt.trigger, "firstCompletedAt", tt.done))
 			}
 			now := tt.now
 			d.NowFunc = func() time.Time { return now }
@@ -110,6 +134,9 @@ func TestRelativeSLA(t *testing.T) {
 					map[string]interface{}{"arrivedAt": cmp.Or(tt.arrivedAt, "2026-03-10T10:00:00Z")}); err != nil {
 					t.Fatalf("write arrival: %v", err)
 				}
+			}
+			if tt.badArrival {
+				must(t, d.Store.WriteSensor(ctx, "p", "first-sensor-arrival#"+slaTestDate, map[string]interface{}{"arrivedAt": 7}))
 			}
 			if tt.dryRunRow {
 				if err := d.Store.WriteSensor(ctx, "p", "dry-run-first-sensor-arrival#"+slaTestDate,
@@ -125,9 +152,22 @@ func TestRelativeSLA(t *testing.T) {
 			if tt.failPublish {
 				rec.failEvents = 1
 			}
+			if tt.failGet != "" {
+				fake, get := d.Store.Client.(*storetest.FakeDynamo), d.Store.Client.(*storetest.FakeDynamo).GetItemFn
+				fake.GetItemFn = func(ctx context.Context, in *dynamodb.GetItemInput) (*dynamodb.GetItemOutput, error) {
+					if skOf(in.Key) == tt.failGet {
+						return nil, errors.New("throttled")
+					}
+					return get(ctx, in)
+				}
+			}
+			var logs bytes.Buffer
+			d.Logger = slog.New(slog.NewTextHandler(&logs, nil))
 
-			if err := detectRelativeSLABreaches(ctx, d); err != nil {
-				t.Fatalf("detectRelativeSLABreaches: %v", err)
+			for pass := 1; pass <= 2; pass++ {
+				if err := checkSLAs(ctx, d); err != nil {
+					t.Fatalf("checkSLAs, pass %d: %v", pass, err)
+				}
 			}
 
 			if !slices.Equal(rec.events, tt.wantEvents) {
@@ -137,17 +177,29 @@ func TestRelativeSLA(t *testing.T) {
 				if evt.Date != slaTestDate {
 					t.Errorf("%s on %q, want %q", rec.events[i], evt.Date, slaTestDate)
 				}
+				if rec.events[i] == string(types.EventRelativeSLABreach) && tt.arrivedAt == "" {
+					want := map[string]interface{}{"status": cmp.Or(tt.trigger, "not started"), "source": "watchdog", "maxDuration": "2h",
+						"sensorArrivalAt": "2026-03-10T10:00:00Z", "breachAt": "2026-03-10T12:00:00Z",
+						"actionHint": "no run of this date succeeded by the relative breach time"}
+					if !maps.Equal(evt.Detail, want) {
+						t.Errorf("breach detail = %v, want %v", evt.Detail, want)
+					}
+					if wantMsg := "relative SLA breach for p on " + slaTestDate; evt.Message != wantMsg {
+						t.Errorf("breach message %q, want %q", evt.Message, wantMsg)
+					}
+				}
 				if rec.events[i] != string(types.EventRelativeSLAWarning) {
 					continue
 				}
 				want := map[string]interface{}{
+					"status":           cmp.Or(tt.trigger, "not started"),
 					"source":           "watchdog",
 					"maxDuration":      "2h",
 					"expectedDuration": tt.expected,
 					"sensorArrivalAt":  "2026-03-10T10:00:00Z",
 					"warningAt":        cmp.Or(tt.warningAt, "2026-03-10T11:30:00Z"),
 					"breachAt":         "2026-03-10T12:00:00Z",
-					"actionHint":       "relative SLA at risk; the run has not finished and the breach is at 2026-03-10T12:00:00Z",
+					"actionHint":       "no run of this date has succeeded yet, check it before the relative breach time",
 				}
 				if !maps.Equal(evt.Detail, want) {
 					t.Errorf("warning detail = %v, want %v", evt.Detail, want)
@@ -161,6 +213,9 @@ func TestRelativeSLA(t *testing.T) {
 				if want := slices.Contains(tt.wantMarkers, key); present != want {
 					t.Errorf("marker %s present = %v, want %v", key, present, want)
 				}
+			}
+			if !strings.Contains(logs.String(), tt.wantLog) {
+				t.Errorf("logs = %s, want %q", logs.String(), tt.wantLog)
 			}
 		})
 	}
@@ -197,8 +252,8 @@ func TestRelativeSLARunDates(t *testing.T) {
 			now: at(10, 9, 5, 0), wantEvent: breach, wantDates: []string{"2026-03-10T07"}},
 		{name: "hourly date, completed", dates: []string{"2026-03-10T07"}, arrivedAt: at(10, 7, 5, 0),
 			trigger: types.TriggerStatusCompleted, now: at(10, 9, 5, 0)},
-		{name: "hourly date, finished job row only", dates: []string{"2026-03-10T07"}, arrivedAt: at(10, 7, 5, 0),
-			jobRow: types.JobEventSuccess, now: at(10, 9, 5, 0)},
+		{name: "hourly date, job row only", dates: []string{"2026-03-10T07"}, arrivedAt: at(10, 7, 5, 0),
+			jobRow: types.JobEventSuccess, now: at(10, 9, 5, 0), wantEvent: breach, wantDates: []string{"2026-03-10T07"}},
 		{name: "dates up to three days old, oldest first", dates: []string{"2026-03-10T07", "2026-03-09", "2026-03-08", "2026-03-07"}, arrivedAt: at(10, 10, 0, 0),
 			trigger: running, now: noon, wantEvent: breach, wantDates: []string{"2026-03-07", "2026-03-08", "2026-03-09", "2026-03-10T07"}},
 		{name: "breach exactly 24h ago", dates: []string{"2026-03-09"}, arrivedAt: at(9, 10, 0, 0), trigger: running,
@@ -233,7 +288,9 @@ func TestRelativeSLARunDates(t *testing.T) {
 					map[string]interface{}{"arrivedAt": tt.arrivedAt.Format(time.RFC3339)}); err != nil {
 					t.Fatalf("write arrival: %v", err)
 				}
-				if tt.trigger != "" {
+				if tt.trigger == types.TriggerStatusCompleted {
+					mem.Put("control", sItem("PK", pk, "SK", types.TriggerSK("cron", date), "status", tt.trigger, "firstCompletedAt", tt.arrivedAt.Format(time.RFC3339)))
+				} else if tt.trigger != "" {
 					mem.Put("control", sItem("PK", pk, "SK", types.TriggerSK("cron", date), "status", tt.trigger))
 				}
 				if tt.jobRow != "" {
@@ -248,8 +305,8 @@ func TestRelativeSLARunDates(t *testing.T) {
 			}
 
 			for pass := 1; pass <= 2; pass++ {
-				if err := detectRelativeSLABreaches(ctx, d); err != nil {
-					t.Fatalf("detectRelativeSLABreaches, pass %d: %v", pass, err)
+				if err := checkSLAs(ctx, d); err != nil {
+					t.Fatalf("checkSLAs, pass %d: %v", pass, err)
 				}
 			}
 
@@ -285,7 +342,7 @@ func TestRelativeSLARunDates(t *testing.T) {
 
 // TestRelativeSLAQueryError: a pipeline whose arrival query fails is logged,
 // and the other pipeline is still checked. The first query of the pass fails,
-// whichever pipeline it is for.
+// whichever pipeline it is for, and the pass returns its error.
 func TestRelativeSLAQueryError(t *testing.T) {
 	d, mem, rec := slaDeps(t, types.TriggerStatusRunning, "")
 	var logs bytes.Buffer
@@ -310,10 +367,11 @@ func TestRelativeSLAQueryError(t *testing.T) {
 		return query(ctx, in)
 	}
 
-	if err := detectRelativeSLABreaches(ctx, d); err != nil {
-		t.Fatalf("detectRelativeSLABreaches: %v", err)
-	}
+	err := checkSLAs(ctx, d)
 
+	if err == nil || !strings.Contains(err.Error(), `for "`+failed+`": throttled`) {
+		t.Errorf("checkSLAs = %v, want %s's failed lookup", err, failed)
+	}
 	want := map[string]string{"p": "q", "q": "p"}[failed]
 	if len(rec.details) != 1 || rec.events[0] != string(types.EventRelativeSLABreach) || rec.details[0].PipelineID != want {
 		t.Errorf("events = %v for %+v, want one breach for %q (%q failed)", rec.events, rec.details, want, failed)

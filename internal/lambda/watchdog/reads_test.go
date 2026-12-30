@@ -74,7 +74,7 @@ func TestHandleWatchdog_Reads(t *testing.T) {
 		{query, 1, 8},            // post-run: ListTriggers, daily, 2026-11-22 to 29
 		{get, 1, 1},              // post-run: postrun-check marker, 2026-11-29 (sensor deadline 23h ago)
 		{query, 1, 9},            // relative SLA: GetSensorsBetween, first arrivals 2026-11-22 to today
-		{get, 2, 2},              // relative SLA: GetTrigger and breach marker, today
+		{get, 1, 1},              // relative SLA: breach marker, today (every other breach is over 24h ago)
 		{query, 1, problems},     // reminders: ListOpenProblems, live index Query
 		{query, 2, 0},            // reminders: STOP_REMINDERS# Query per pipeline with a problem, none written
 		{query, 1, configs},      // reminders: ListConfigs after Invalidate, live index Query

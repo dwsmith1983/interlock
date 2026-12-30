@@ -138,7 +138,7 @@ func slaDeps(t *testing.T, trigger, jobRow string, tweak ...func(*types.Pipeline
 	}, mem, rec
 }
 
-// slaSiteCases are the trigger and job rows both SLA checks must agree on:
+// slaSiteCases are the trigger and job rows SLA scheduling tells apart:
 // RUNNING is not finished, whatever the newest job row is (a retry's is the
 // previous attempt's, a rerun's can be the exhausted run's); COMPLETED and
 // FAILED_FINAL are; without a trigger row a terminal job row is.
@@ -545,34 +545,6 @@ func TestScheduleSLAAlerts_NilScheduler(t *testing.T) {
 	}
 }
 
-func TestDetectRelativeSLABreaches_RetryKeepsBreach(t *testing.T) {
-	for _, tt := range slaSiteCases {
-		t.Run(tt.name, func(t *testing.T) {
-			d, mem, rec := slaDeps(t, tt.trigger, tt.jobRow)
-			if err := d.Store.WriteSensor(context.Background(), "p", "first-sensor-arrival#"+slaTestDate,
-				map[string]interface{}{"arrivedAt": "2026-03-10T07:00:00Z"}); err != nil {
-				t.Fatalf("write arrival: %v", err)
-			}
-
-			if err := detectRelativeSLABreaches(context.Background(), d); err != nil {
-				t.Fatalf("detectRelativeSLABreaches: %v", err)
-			}
-
-			var want []string
-			if tt.wantWork {
-				want = []string{string(types.EventRelativeSLABreach)}
-			}
-			if !slices.Equal(rec.events, want) {
-				t.Fatalf("events published = %v, want %v", rec.events, want)
-			}
-			marker := mem.Get("control", types.PipelinePK("p"), types.SensorSK("relative-sla-breach-check#"+slaTestDate))
-			if (marker != nil) != tt.wantWork {
-				t.Fatalf("dedup marker written = %v, want %v", marker != nil, tt.wantWork)
-			}
-		})
-	}
-}
-
 // putTriggerRow writes slaTestDate's trigger row with status and, when not
 // empty, an SLA verdict.
 func putTriggerRow(mem *storetest.Mem, status, verdict string) {
@@ -681,8 +653,8 @@ func TestRelativeSLA_DryRunReads(t *testing.T) {
 			failTriggerRead(d, "stream")
 			reads := countRunReads(d)
 
-			if err := detectRelativeSLABreaches(context.Background(), d); err != nil || len(rec.events) != 0 || *reads != tt.wantReads {
-				t.Errorf("detectRelativeSLABreaches = %v, events %v, reads %d, want neither and %d reads", err, rec.events, *reads, tt.wantReads)
+			if err := checkSLAs(context.Background(), d); err != nil || len(rec.events) != 0 || *reads != tt.wantReads {
+				t.Errorf("checkSLAs = %v, events %v, reads %d, want neither and %d reads", err, rec.events, *reads, tt.wantReads)
 			}
 		})
 	}

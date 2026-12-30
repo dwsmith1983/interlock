@@ -597,8 +597,8 @@ func TestReconcile_RecoveredRunBreachesRelativeSLA(t *testing.T) {
 		t.Fatalf("reconcileSensorTriggers: %v", err)
 	}
 	now = now.Add(61 * time.Minute)
-	if err := detectRelativeSLABreaches(ctx, d); err != nil {
-		t.Fatalf("detectRelativeSLABreaches: %v", err)
+	if err := checkSLAs(ctx, d); err != nil {
+		t.Fatalf("checkSLAs: %v", err)
 	}
 
 	var breaches []string
