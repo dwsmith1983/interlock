@@ -258,18 +258,20 @@ func (m *Mem) deleteItem(_ context.Context, in *dynamodb.DeleteItemInput) (*dyna
 }
 
 var (
-	updateRE = regexp.MustCompile(`^(?:SET ([^=]+ = :\w+(?:, [^=]+ = :\w+)*))?(?: ?REMOVE ([#\w]+(?:, [#\w]+)*))?$`)
+	assignRE = regexp.MustCompile(`([^=,\s]+) = (?:(:\w+)|if_not_exists\(([#\w]+), (:\w+)\))`)
+	updateRE = regexp.MustCompile(`^(?:SET (` + assignRE.String() + `(?:, ` + assignRE.String() + `)*))?(?: ?REMOVE ([#\w]+(?:, [#\w]+)*))?$`)
 	prefixRE = regexp.MustCompile(`^begins_with\(SK, (:\w+)\)$`)
 	queryRE  = regexp.MustCompile(`^PK = (:\w+)(?: AND begins_with\(SK, (:\w+)\)| AND SK BETWEEN (:\w+) AND (:\w+))?$`)
 	liveRE   = regexp.MustCompile(`^` + types.LiveAttr + ` = (:\w+)$`)
 	nameRE   = regexp.MustCompile(`[#:]?\w+`) // names, placeholders and keywords in an expression
 )
 
-// updateItem supports "[SET a = :x[, b = :y]] [REMOVE c[, d]]", creating the
-// item when it is absent, as DynamoDB does. A SET target may be one field of
-// an existing map attribute ("m.f"); deeper paths are unsupported. A failed
-// condition returns the item when ReturnValuesOnConditionCheckFailure is
-// ALL_OLD.
+// updateItem supports "[SET a = :x[, b = if_not_exists(c, :y)]] [REMOVE
+// d[, e]]", creating the item when it is absent, as DynamoDB does.
+// if_not_exists reads the item as it was before the update. A SET target may
+// be one field of an existing map attribute ("m.f"); deeper paths are
+// unsupported. A failed condition returns the item when
+// ReturnValuesOnConditionCheckFailure is ALL_OLD.
 func (m *Mem) updateItem(_ context.Context, in *dynamodb.UpdateItemInput) (*dynamodb.UpdateItemOutput, error) {
 	match := updateRE.FindStringSubmatch(deref(in.UpdateExpression))
 	if len(match) == 0 || match[0] == "" {
@@ -296,14 +298,17 @@ func (m *Mem) updateItem(_ context.Context, in *dynamodb.UpdateItemInput) (*dyna
 	for k, v := range item {
 		next[k] = v
 	}
-	for _, assign := range strings.Split(match[1], ", ") {
-		if assign == "" {
-			break
+	for _, assign := range assignRE.FindAllStringSubmatch(match[1], -1) {
+		attr, val, ifAbsent := assign[1], assign[2], assign[3]
+		if ifAbsent != "" {
+			val = assign[4]
 		}
-		attr, val, _ := strings.Cut(assign, " = ")
 		v, ok := in.ExpressionAttributeValues[val]
 		if !ok {
 			return nil, fmt.Errorf("storetest.Mem UpdateItem: no value for %s", val)
+		}
+		if stored, has := item[name(ifAbsent)]; ifAbsent != "" && has {
+			v = stored
 		}
 		parent, field, nested := strings.Cut(attr, ".")
 		if !nested {
@@ -321,8 +326,8 @@ func (m *Mem) updateItem(_ context.Context, in *dynamodb.UpdateItemInput) (*dyna
 		fields[name(field)] = v
 		next[name(parent)] = &ddbtypes.AttributeValueMemberM{Value: fields}
 	}
-	if match[2] != "" {
-		for _, attr := range strings.Split(match[2], ", ") {
+	if remove := match[len(match)-1]; remove != "" {
+		for _, attr := range strings.Split(remove, ", ") {
 			delete(next, name(attr))
 		}
 	}

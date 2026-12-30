@@ -1076,9 +1076,10 @@ func (s *Store) ClearLaunching(ctx context.Context, pipelineID, schedule, date, 
 }
 
 // MarkTriggerCompleted sets the trigger row to COMPLETED with completedAt = at
-// (RFC3339 UTC; a later completion overwrites it) and removes its staleAt and
-// any ttl, taking the row off the live index. Like SetTriggerStatus it
-// creates the row when absent.
+// (RFC3339 UTC; a later completion overwrites it) and firstCompletedAt = at
+// unless the row already has one, and removes its staleAt and any ttl, taking
+// the row off the live index. Like SetTriggerStatus it creates the row when
+// absent.
 func (s *Store) MarkTriggerCompleted(ctx context.Context, pipelineID, schedule, date string, at time.Time) error {
 	values := map[string]ddbtypes.AttributeValue{":t": &ddbtypes.AttributeValueMemberS{Value: at.UTC().Format(time.RFC3339)}}
 	_, err := s.Client.UpdateItem(ctx, &dynamodb.UpdateItemInput{
@@ -1087,7 +1088,7 @@ func (s *Store) MarkTriggerCompleted(ctx context.Context, pipelineID, schedule, 
 			"PK": &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK(pipelineID)},
 			"SK": &ddbtypes.AttributeValueMemberS{Value: types.TriggerSK(schedule, date)},
 		},
-		UpdateExpression:          aws.String(statusUpdate(types.TriggerStatusCompleted, []string{"completedAt = :t"}, []string{"#ttl", "staleAt"}, values)),
+		UpdateExpression:          aws.String(statusUpdate(types.TriggerStatusCompleted, []string{"completedAt = :t", "firstCompletedAt = if_not_exists(firstCompletedAt, :t)"}, []string{"#ttl", "staleAt"}, values)),
 		ExpressionAttributeNames:  map[string]string{"#status": "status", "#ttl": "ttl"},
 		ExpressionAttributeValues: values,
 	})

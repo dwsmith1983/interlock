@@ -45,8 +45,9 @@ func triggerAttr(t *testing.T, pipeline, date, attr string) string {
 // a watchdog pass creates no schedule for the date, and at 08:30 nothing is
 // due to fire. Run 2 completes after the breach, and a manual RERUN_REQUEST
 // then runs 3. Neither rerun publishes an SLA alert: SLA_MET stays the only
-// one and is recorded on the trigger row. Each execution is waited for, so
-// its cancel step has run before the counts are checked.
+// one and is recorded on the trigger row, whose firstCompletedAt keeps run
+// 1's completion time while completedAt moves to run 3's. Each execution is
+// waited for, so its cancel step has run before the counts are checked.
 func TestScenarioSLAVerdictFirstRun(t *testing.T) {
 	const id = "sla-first-run"
 	start, date := startDay(t)
@@ -68,6 +69,10 @@ func TestScenarioSLAVerdictFirstRun(t *testing.T) {
 	run1 := waitLaunch(t, id, 1)
 	reportJob(t, id, date, run1, types.JobEventSuccess)
 	waitCompleted(t, id, date)
+	firstDone := triggerAttr(t, id, date, "completedAt")
+	if firstDone == "" || triggerAttr(t, id, date, "firstCompletedAt") != firstDone {
+		t.Fatalf("%s firstCompletedAt after run 1 = %q, want completedAt %q", id, triggerAttr(t, id, date, "firstCompletedAt"), firstDone)
+	}
 	waitExecutionDone(t, run1)
 	waitEvents(t, id, date, map[string]int{jt: 2, vp: 1, jc: 1, met: 1})
 	assertDetails(t, id, date, met, slaDetail("cancel", types.TriggerStatusCompleted, at(8, 0)))
@@ -108,5 +113,8 @@ func TestScenarioSLAVerdictFirstRun(t *testing.T) {
 	assertTriggerStatus(t, id, date, types.TriggerStatusCompleted)
 	if got := triggerAttr(t, id, date, "slaVerdict"); got != met {
 		t.Fatalf("%s slaVerdict for %s = %q, want %s", id, date, got, met)
+	}
+	if first, last := triggerAttr(t, id, date, "firstCompletedAt"), triggerAttr(t, id, date, "completedAt"); first != firstDone || last == firstDone {
+		t.Fatalf("%s firstCompletedAt/completedAt after run 3 = %q %q, want %q and a later completedAt", id, first, last, firstDone)
 	}
 }
