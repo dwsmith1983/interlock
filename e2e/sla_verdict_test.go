@@ -39,12 +39,11 @@ func triggerAttr(t *testing.T, pipeline, date, attr string) string {
 }
 
 // A date is judged by its first run only. With the deadline at 08:00 and a
-// 4h watch window, the 06:00 watchdog pass writes its RUN# row, warning and
-// breach schedules, run 1 completes near 06:00 and the cancel step deletes
-// them and publishes SLA_MET. Late data at 07:30 starts run 2; while it runs,
-// a watchdog pass creates no schedule for the date, and at 08:30 nothing is
-// due to fire. Run 2 completes after the breach, and a manual RERUN_REQUEST
-// then runs 3. Neither rerun publishes an SLA alert: SLA_MET stays the only
+// 4h watch window, the 06:00 watchdog pass writes its RUN# row, run 1
+// completes near 06:00 and the cancel step publishes SLA_MET. Late data at
+// 07:30 starts run 2, and while it runs the 08:30 watchdog pass sends no
+// breach, since run 1 succeeded in time. Run 2 completes after the breach,
+// and a manual RERUN_REQUEST then runs 3. Neither rerun publishes an SLA alert: SLA_MET stays the only
 // one and is recorded on the trigger row, whose firstCompletedAt keeps run
 // 1's completion time while completedAt moves to run 3's. Each execution is
 // waited for, so its cancel step has run before the counts are checked.
@@ -62,9 +61,6 @@ func TestScenarioSLAVerdictFirstRun(t *testing.T) {
 	late, accepted, met := string(types.EventLateDataArrival), string(types.EventRerunAccepted), string(types.EventSLAMet)
 
 	invokeWatchdog(t)
-	if _, n := dueSchedules(t, id, at(8, 0)); n != 2 {
-		t.Fatalf("%s schedules after the 06:00 watchdog = %d, want 2", id, n)
-	}
 	writeReady(t, id, date)
 	run1 := waitLaunch(t, id, 1)
 	reportJob(t, id, date, run1, types.JobEventSuccess)
@@ -76,19 +72,12 @@ func TestScenarioSLAVerdictFirstRun(t *testing.T) {
 	waitExecutionDone(t, run1)
 	waitEvents(t, id, date, map[string]int{jt: 2, vp: 1, jc: 1, met: 1})
 	assertDetails(t, id, date, met, slaDetail("cancel", types.TriggerStatusCompleted, at(8, 0)))
-	if _, n := dueSchedules(t, id, at(8, 0)); n != 0 {
-		t.Fatalf("%s schedules after run 1 = %d, want 0", id, n)
-	}
 
 	advanceTo(t, at(7, 30))
 	writeSensor(t, id, scenarioSensor, map[string]interface{}{"status": "ready", "date": date, "attempt": 2})
 	run2 := waitLaunch(t, id, 2)
 	waitEvents(t, id, date, map[string]int{jt: 3, vp: 2, jc: 1, met: 1, late: 1, accepted: 1})
-	invokeWatchdog(t)
-	if _, n := dueSchedules(t, id, at(8, 0)); n != 0 {
-		t.Fatalf("%s schedules after the 07:30 watchdog, run 2 RUNNING = %d, want 0", id, n)
-	}
-	assertNothingFires(t, id, at(8, 30))
+	watchdogAt(t, at(8, 30))
 	reportJob(t, id, date, run2, types.JobEventSuccess)
 	waitCompleted(t, id, date)
 	waitExecutionDone(t, run2)

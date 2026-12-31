@@ -161,9 +161,8 @@ func TestBadRunRow_TwoRows(t *testing.T) {
 			t.Errorf("event %+v: want date run- and 16 hex digits, no raw key and no stored time", e)
 		}
 	}
-	if len(published(rec, types.EventScheduleMissed, "q")) != 1 || len(published(rec, types.EventScheduleMissed, "p")) != 0 ||
-		!slices.Contains(rec.schedules, lambda.SLAScheduleName("q", "cron", slaTestDate, "breach")) {
-		t.Errorf("events = %v, schedules = %v, want q checked and p skipped", rec.events, rec.schedules)
+	if len(published(rec, types.EventScheduleMissed, "q")) != 1 || len(published(rec, types.EventScheduleMissed, "p")) != 0 {
+		t.Errorf("events = %v, want q checked and p skipped", rec.events)
 	}
 
 	putRunRow(mem, slaTestDate)

@@ -5,7 +5,6 @@ import (
 	"cmp"
 	"context"
 	"log/slog"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -286,129 +285,47 @@ func withSeconds(clock string) string {
 	return clock
 }
 
-// TestScheduleSLAAlerts_RowTimes: a started run's schedules are at its RUN#
-// row's SLA times and carry the row's breachAt, after the config moved its
-// deadline to 10:00 or dropped sla. The alert text shows the config's
-// deadline, none without one. A row the schedule wrote with no SLA times gets
-// no schedules, and a row written by hand takes the config's 09:30 and 10:00
-// (and logs so at DEBUG while its breach is ahead). The lead counts from the
-// earlier of the warning and the breach, a warning after its breach is left
-// out, and a warning with no breach logs a WARN and gets nothing. The clock is
-// 09:00.
-func TestScheduleSLAAlerts_RowTimes(t *testing.T) {
-	noSLA := func(c *types.PipelineConfig) { c.SLA = nil }
-	excluded := func(c *types.PipelineConfig) {
-		c.Schedule.Exclude = &types.ExclusionConfig{Dates: []string{slaTestDate}}
-	}
-	at := func(clock string) string { return "at(" + slaTestDate + "T" + withSeconds(clock) + ")" }
-	tests := []struct {
-		name                string
-		row                 map[string]ddbtypes.AttributeValue
-		tweak               func(*types.PipelineConfig)
-		wantExprs           []string // the warning's, then the breach's; one means the breach alone
-		wantText            string   // the payload after alertType
-		wantDebug, wantWarn bool     // the hand row DEBUG line, and a WARN
-	}{
-		{name: "deadline moved", row: slaRow("11:30", "12:00"), wantExprs: []string{at("11:30"), at("12:00")},
-			wantText: `"deadline":"10:00","breachAt":"2026-03-10T12:00:00Z"}`},
-		{name: "sla removed", row: slaRow("11:30", "12:00"), tweak: noSLA, wantExprs: []string{at("11:30"), at("12:00")},
-			wantText: `"breachAt":"2026-03-10T12:00:00Z"}`},
-		{name: "row without SLA times", row: slaRow("", "")},
-		{name: "hand row", row: runRow(slaTestDate, false), wantExprs: []string{at("09:30"), at("10:00")},
-			wantText: `"deadline":"10:00","breachAt":"2026-03-10T10:00:00Z"}`, wantDebug: true},
-		{name: "hand row, breach passed", row: runRow(slaTestDate, false), tweak: func(c *types.PipelineConfig) { c.SLA.Deadline = "08:30" }},
-		{name: "hand row, sla removed", row: runRow(slaTestDate, false), tweak: noSLA},
-		{name: "warning passed", row: slaRow("08:30", "12:00"), wantExprs: []string{at("12:00")},
-			wantText: `"deadline":"10:00","breachAt":"2026-03-10T12:00:00Z"}`},
-		{name: "breach without a warning", row: slaRow("", "12:00"), wantExprs: []string{at("12:00")},
-			wantText: `"deadline":"10:00","breachAt":"2026-03-10T12:00:00Z"}`},
-		{name: "breach passed", row: slaRow("08:00", "08:30")},
-		{name: "warning at the lead", row: slaRow("15:00", "16:00"), wantExprs: []string{at("15:00"), at("16:00")},
-			wantText: `"deadline":"10:00","breachAt":"2026-03-10T16:00:00Z"}`},
-		{name: "warning a second past the lead", row: slaRow("15:00:01", "16:00")},
-		{name: "warning after its breach", row: slaRow("19:00", "10:00"), wantExprs: []string{at("10:00")},
-			wantText: `"deadline":"10:00","breachAt":"2026-03-10T10:00:00Z"}`},
-		{name: "warning without a breach", row: slaRow("11:30", ""), wantWarn: true},
-		{name: "excluded date", row: slaRow("11:30", "12:00"), tweak: excluded},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			var tweaks []func(*types.PipelineConfig)
-			if tt.tweak != nil {
-				tweaks = append(tweaks, tt.tweak)
-			}
-			d, mem, rec := slaDeps(t, types.TriggerStatusRunning, "", tweaks...)
-			mem.Put("control", tt.row)
-			var logs bytes.Buffer
-			d.Logger = slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
-
-			if err := scheduleSLAAlerts(context.Background(), d); err != nil {
-				t.Fatalf("scheduleSLAAlerts: %v", err)
-			}
-
-			alertTypes := []string{"SLA_WARNING", "SLA_BREACH"}[2-len(tt.wantExprs):]
-			var wantPayloads []string
-			for _, alertType := range alertTypes {
-				wantPayloads = append(wantPayloads, `{"mode":"fire-alert","pipelineId":"p","scheduleId":"cron","date":"2026-03-10","alertType":"`+alertType+`",`+tt.wantText)
-			}
-			if !slices.Equal(rec.exprs, tt.wantExprs) || !slices.Equal(rec.payloads, wantPayloads) {
-				t.Errorf("schedules %v with %v, want %v with %v", rec.exprs, rec.payloads, tt.wantExprs, wantPayloads)
-			}
-			debug := strings.Contains(logs.String(), `level=DEBUG msg="RUN# row written by hand, SLA times from the config" pipelineId=p date=2026-03-10`)
-			warn := strings.Contains(logs.String(), `level=WARN msg="RUN# row has an SLA warning and no breach, no SLA schedules" pipelineId=p date=2026-03-10 warningAt=2026-03-10T11:30:00Z`)
-			if debug != tt.wantDebug || warn != tt.wantWarn || strings.Count(logs.String(), "level=WARN") != strings.Count(logs.String(), "no SLA schedules") {
-				t.Errorf("logs = %s, want the hand row DEBUG %v and the WARN %v, and no other WARN", logs.String(), tt.wantDebug, tt.wantWarn)
-			}
-		})
-	}
-}
-
-// TestScheduleSLAForDate_CalculateErrorNextRow: a row written by hand whose
+// TestDeadlineAlerts_CalculateErrorNextRow: a row written by hand whose
 // config does not calculate (a time zone the config cache would reject) logs
 // the error at ERROR and gets nothing, and the pipeline's next row, which the
-// schedule wrote, is still scheduled at its own times with the same config.
-func TestScheduleSLAForDate_CalculateErrorNextRow(t *testing.T) {
-	d, _, rec := slaDeps(t, "", "")
+// schedule wrote, still gets its breach at its own time with the same config.
+func TestDeadlineAlerts_CalculateErrorNextRow(t *testing.T) {
+	d, mem, rec := slaDeps(t, "", "")
+	mem.Put("control", runRow("2026-03-09", true, "slaBreachAt", "2026-03-10T08:00:00Z"))
 	var logs bytes.Buffer
 	d.Logger = slog.New(slog.NewTextHandler(&logs, nil))
 	configs, err := d.ConfigCache.GetAll(context.Background())
 	must(t, err)
 	cfg := configs["p"]
 	cfg.SLA.Timezone = "Nowhere/City"
-	breach, warning := time.Date(2026, 3, 10, 12, 0, 0, 0, time.UTC), time.Date(2026, 3, 10, 11, 30, 0, 0, time.UTC)
 
-	for _, run := range []types.RunRecord{
-		{RunKey: slaTestDate},
-		{RunKey: "2026-03-11", ScheduledFrom: "0123456789abcdef", SLAWarningAt: &warning, SLABreachAt: &breach},
-	} {
-		scheduleSLAForDate(context.Background(), d, "p", cfg, &run, d.Now())
-	}
+	must(t, deadlineAlerts(context.Background(), d, "p", cfg, d.Now()))
 
-	if want := []string{lambda.SLAScheduleName("p", "cron", "2026-03-11", "warning"), lambda.SLAScheduleName("p", "cron", "2026-03-11", "breach")}; !slices.Equal(rec.schedules, want) {
-		t.Errorf("schedules = %v, want %v", rec.schedules, want)
+	if len(rec.details) != 1 || rec.events[0] != string(types.EventSLABreach) || rec.details[0].Date != "2026-03-09" {
+		t.Errorf("events %v for %+v, want one SLA_BREACH for 2026-03-09", rec.events, rec.details)
 	}
 	if !strings.Contains(logs.String(), `level=ERROR msg="SLA calculate failed" pipelineId=p date=2026-03-10`) {
 		t.Errorf("logs = %s, want the calculate error for %s", logs.String(), slaTestDate)
 	}
 }
 
-// TestScheduleSLAAlerts_ReadFailSkipsPipeline: p's RUN# read failing skips p
-// and returns its error, and q, with no sla in its config, still gets the
-// schedules its row holds.
-func TestScheduleSLAAlerts_ReadFailSkipsPipeline(t *testing.T) {
+// TestCheckSLAs_RunReadFails: p's RUN# read failing returns its error, and p
+// still gets its relative breach while q, with no sla in its config, gets the
+// breach its row holds.
+func TestCheckSLAs_RunReadFails(t *testing.T) {
 	d, mem, rec := slaDeps(t, "", "")
 	addPipelineCopy(t, mem, "q", func(c *types.PipelineConfig) { c.SLA = nil })
 	mem.Put("control", sItem("PK", types.PipelinePK("q"), "SK", types.RunSK(slaTestDate), "scheduledFrom", "0123456789abcdef",
-		"slaWarningAt", "2026-03-10T11:30:00Z", "slaBreachAt", "2026-03-10T12:00:00Z"))
+		"slaWarningAt", "2026-03-10T08:30:00Z", "slaBreachAt", "2026-03-10T09:00:00Z"))
+	must(t, d.Store.WriteSensor(context.Background(), "p", "first-sensor-arrival#"+slaTestDate, map[string]interface{}{"arrivedAt": "2026-03-10T08:00:00Z"}))
 	recordRunReads(d.Store.Client.(*storetest.FakeDynamo), types.PipelinePK("p"), types.RunSK("2026-03-12"))
 
-	err := scheduleSLAAlerts(context.Background(), d)
+	err := checkSLAs(context.Background(), d)
 
 	if err == nil || !strings.Contains(err.Error(), "query failed") {
 		t.Errorf("err = %v, want p's failed read", err)
 	}
-	want := []string{lambda.SLAScheduleName("q", "cron", slaTestDate, "warning"), lambda.SLAScheduleName("q", "cron", slaTestDate, "breach")}
-	if !slices.Equal(rec.schedules, want) || !slices.Equal(rec.exprs, []string{"at(2026-03-10T11:30:00)", "at(2026-03-10T12:00:00)"}) {
-		t.Errorf("schedules = %v at %v, want %v at 11:30 and 12:00", rec.schedules, rec.exprs, want)
+	if p, q := published(rec, types.EventRelativeSLABreach, "p"), published(rec, types.EventSLABreach, "q"); len(rec.events) != 2 || len(p) != 1 || len(q) != 1 {
+		t.Errorf("events = %v, want p's RELATIVE_SLA_BREACH and q's SLA_BREACH", rec.events)
 	}
 }

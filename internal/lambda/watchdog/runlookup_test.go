@@ -22,7 +22,7 @@ import (
 // for pipelines p and r (a row whose key is not a run date, or a failed
 // Query) is logged as an ERROR for each and returned as an error naming both,
 // and they get nothing, while q still gets its start-by alert, cutoff close
-// or SLA schedules. Every pipeline has a RUN# row for slaTestDate, due at
+// or SLA breach. Every pipeline has a RUN# row for slaTestDate, due at
 // slaDeps' 09:00 clock. Two failing pipelines make a check that stops at the
 // first failure miss one of them whatever the map order.
 func TestRunLookupFails(t *testing.T) {
@@ -59,17 +59,9 @@ func TestRunLookupFails(t *testing.T) {
 				c.SLA, c.Schedule.Trigger.Cutoff, c.Schedule.Trigger.CutoffDayOffset = nil, "08:00", 0
 			},
 			got: events, want: onePerPipeline(types.EventSensorDeadlineExpired)},
-		{name: "SLA", check: scheduleSLAAlerts, logMsg: "run key lookup failed in SLA scheduling",
-			tweak: func(*types.PipelineConfig) {},
-			got:   func(rec *slaRecorder) []string { return rec.schedules },
-			want: func(ids ...string) []string {
-				var names []string
-				for _, id := range ids {
-					names = append(names, lambda.SLAScheduleName(id, "cron", slaTestDate, "warning"),
-						lambda.SLAScheduleName(id, "cron", slaTestDate, "breach"))
-				}
-				return names
-			}},
+		{name: "SLA", check: checkSLAs, logMsg: "run key lookup failed in SLA check",
+			tweak: func(c *types.PipelineConfig) { c.SLA.Deadline = "09:00" },
+			got:   events, want: onePerPipeline(types.EventSLABreach)},
 	}
 	failures := []struct {
 		name    string

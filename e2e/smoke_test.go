@@ -112,11 +112,6 @@ func TestHarnessSmoke(t *testing.T) {
 	// alerts drain below gives a second publish time to arrive.
 	invokeWatchdog(t)
 
-	// No SLA is configured, so nothing may have been scheduled.
-	if scanned, fired := fireDueSchedules(t, smokePipeline); scanned != 0 || fired != 0 {
-		t.Fatalf("schedules scanned=%d fired=%d, want 0 and 0 for a pipeline without an SLA", scanned, fired)
-	}
-
 	waitAlerts(t, smokePipeline, date, alert{smokePipeline, date, jc})
 	waitAlerts(t, smokePipeline, nextDate, alert{smokePipeline, nextDate, missed}, alert{smokePipeline, nextDate, deadline})
 	if evs = ofDate(events(t, smokePipeline), date, eventDate); !exactRunEvents(evs, vp, jc) {

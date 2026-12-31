@@ -81,12 +81,8 @@ func TestHandleWatchdog_ReportsInvalidConfig(t *testing.T) {
 	}
 
 	pass(0, 1)
-	want := []string{
-		lambda.SLAScheduleName("p", "cron", slaTestDate, "warning"),
-		lambda.SLAScheduleName("p", "cron", slaTestDate, "breach"),
-	}
-	if !slices.Equal(rec.schedules, want) || rec.order[len(rec.order)-1] != string(types.EventConfigInvalid) {
-		t.Fatalf("schedules = %v, call order %v: want p's %v, then the report last", rec.schedules, rec.order, want)
+	if want := []string{string(types.EventScheduleMissed), string(types.EventConfigInvalid)}; !slices.Equal(rec.order, want) {
+		t.Fatalf("call order %v, want p's %v, then the report last", rec.order, want)
 	}
 	pass(time.Hour, 0)
 	pass(23*time.Hour+time.Second, 1) // the first marker has expired

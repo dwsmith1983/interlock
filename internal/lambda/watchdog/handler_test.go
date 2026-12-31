@@ -49,14 +49,14 @@ func recordRunReads(fake *storetest.FakeDynamo, failPK, failTo string) map[strin
 // slaTestDate, per pipeline in call order. Each read is strongly consistent,
 // so the checks see the rows reconciliation just wrote or deleted. Run
 // reconciliation reads first, through 7 days ahead, then the start-by check,
-// SLA scheduling and the cutoff check read through 2 days ahead. Sensor
+// the SLA alerts and the cutoff check read through 2 days ahead. Sensor
 // reconciliation reads over its sensor dates (p's 2026-03-01, past its
 // cutoff with no trigger row) and the include start-by check over the listed
 // dates of its lookback (incl's 2026-03-09). "p" is read by all six but the
-// include check, "dry" (a dry run) by reconciliation and SLA scheduling,
+// include check, "dry" (a dry run) by reconciliation and the SLA alerts,
 // "nosla" (no SLA) by all but the sensor and include reads, since a started
 // run keeps the SLA its row holds, "incl" (include dates, no SLA) by
-// reconciliation, the include check, SLA scheduling and the cutoff check.
+// reconciliation, the include check, the SLA alerts and the cutoff check.
 func TestHandleWatchdog_RunReads(t *testing.T) {
 	d, mem, _ := slaDeps(t, "", "", func(c *types.PipelineConfig) { c.Schedule.Cron = "0 8 * * *" })
 	addPipelineCopy(t, mem, "dry", dryRunHTTP)

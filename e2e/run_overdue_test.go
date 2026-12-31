@@ -70,5 +70,5 @@ func TestScenarioRunOverdue(t *testing.T) {
 	waitExecutionDone(t, live)
 	rerunning[jc] = 2
 	waitEvents(t, rerunID, date, rerunning)
-	waitEvents(t, liveID, date, map[string]int{jt: 2, vp: 1, jc: 1, string(types.EventSLABreach): 1})
+	waitEvents(t, liveID, date, map[string]int{jt: 2, vp: 1, jc: 1, string(types.EventSLABreach): 2})
 }
