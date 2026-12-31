@@ -54,8 +54,40 @@ func TestScenarioRelativeSLAWarning(t *testing.T) {
 	invokeWatchdog(t)
 	waitEvents(t, id, date, map[string]int{jt: 4, released: 4, warning: 1, breach: 1})
 
+	// The 12:01 pass restarts the evaluation before its SLA check, so the row is RUNNING.
+	assertDetails(t, id, date, breach, map[string]any{"status": types.TriggerStatusRunning, "source": "watchdog",
+		"actionHint": "no run of this date succeeded by the relative breach time"})
 	waitAlerts(t, id, date, alert{id, date, warning}, alert{id, date, breach})
 	assertLaunches(t, id, 0)
+}
+
+// A relative SLA (maxDuration 2h, expectedDuration 30m) counts from the first
+// sensor arrival at 10:00. The job fails with no retry left, so the date is
+// FAILED_FINAL long before the 12:00 breach. The watchdog passes at 11:31,
+// 12:01 and 12:10 publish RELATIVE_SLA_WARNING and RELATIVE_SLA_BREACH once
+// each, carrying the row's status.
+func TestScenarioRelativeSLAFailedDate(t *testing.T) {
+	const id = "relative-sla-failed"
+	start, date := startDay(t)
+	cfg := scenarioConfig(id)
+	cfg.SLA = &types.SLAConfig{MaxDuration: "2h", ExpectedDuration: "30m"}
+	putConfig(t, cfg)
+
+	advanceTo(t, time.Date(start.Year(), start.Month(), start.Day(), 10, 0, 0, 0, time.UTC))
+	writeReady(t, id, date)
+	reportJob(t, id, date, waitLaunch(t, id, 1), types.JobEventFail)
+	waitFor(t, settleTimeout, id+" trigger row FAILED_FINAL", func() bool {
+		return triggerStatus(t, id, date) == types.TriggerStatusFailedFinal
+	})
+	for _, minute := range []int{91, 121, 130} {
+		advanceTo(t, time.Date(start.Year(), start.Month(), start.Day(), 10, minute, 0, 0, time.UTC))
+		invokeWatchdog(t)
+	}
+
+	warning, breach := string(types.EventRelativeSLAWarning), string(types.EventRelativeSLABreach)
+	waitEvents(t, id, date, map[string]int{string(types.EventJobTriggered): 2, string(types.EventValidationPassed): 1,
+		string(types.EventJobFailed): 1, string(types.EventRetryExhausted): 1, warning: 1, breach: 1}, []string{warning, breach})
+	assertDetails(t, id, date, breach, map[string]any{"status": types.TriggerStatusFailedFinal, "source": "watchdog"})
 }
 
 // A dry-run pipeline with a relative SLA (maxDuration 2h, expectedDuration

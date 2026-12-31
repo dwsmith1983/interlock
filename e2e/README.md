@@ -323,6 +323,15 @@ code path first and assert the exact values it produces.
   alerts, and the drift rerun launches and completes. Not run: late data, a
   missing post-run sensor and a trigger sensor for a date started under the
   other schedule ID. Unit tests cover these.
+- Part of relative SLA alerts by success time. `TestScenarioRelativeSLAWarning`
+  checks the `RELATIVE_SLA_BREACH` of a date whose evaluation keeps
+  restarting (`status` `RUNNING`, `source` `watchdog` and its action hint), and
+  `TestScenarioRelativeSLAFailedDate` fails a run before its 12:00 breach: the
+  11:31, 12:01 and 12:10 passes publish one `RELATIVE_SLA_WARNING` and one
+  `RELATIVE_SLA_BREACH` with `status` `FAILED_FINAL`. Not run: a success
+  exactly at the breach, a rerun after a success in time, a publish that
+  fails and is retried, and failed marker or trigger reads. Unit tests cover
+  these.
 - Part of the dry-run SLA projection. `TestScenarioDryRunRelativeSLA`
   projects a relative SLA (`maxDuration` 2h) for a dry run whose rules pass
   on the first trigger write (`met`, the recorded first sensor arrival equal
