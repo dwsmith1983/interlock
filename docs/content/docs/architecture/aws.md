@@ -145,7 +145,7 @@ Supported trigger types: `http`, `airflow`, `glue`, `emr`, `emr-serverless`, `st
 
 ### sla-monitor
 
-Publishes and records each date's SLA verdict when its run ends without starting a retry (state machine, every execution). The watchdog sends `SLA_WARNING` and `SLA_BREACH` at their times. The step reads the run's `RUN#` row (GetItem, strongly consistent) for the breach time of an absolute SLA. For an input with no SLA (empty `sla` fields), a row with no SLA times gets no verdict. The verdict is `SLA_MET` if the run completed before the breach time (by the `status` the state machine passes for its own run, or the trigger row's when it passes none), and `SLA_BREACH` once the breach time has passed. It is published and recorded as `slaVerdict` on the trigger row (UpdateItem, only when the row exists and has none). A date whose row already has a verdict gets none.
+Records each date's SLA verdict when its run ends without starting a retry (state machine, every execution). The watchdog sends `SLA_WARNING` and `SLA_BREACH` at their times. The step reads the run's `RUN#` row (GetItem, strongly consistent) for the breach time of an absolute SLA. For an input with no SLA (empty `sla` fields), a row with no SLA times gets no verdict. The verdict is `SLA_MET` if the run completed before the breach time (by the `status` the state machine passes for its own run, or the trigger row's when it passes none), and `SLA_BREACH` once the breach time has passed. It is recorded as `slaVerdict` on the trigger row (UpdateItem, only when the row exists and has none), and only `SLA_MET` is published. A date whose row already has a verdict gets none.
 
 ### watchdog
 
@@ -256,7 +256,7 @@ Every execution that ends without starting a retry runs the cleanup. The input a
 
 1. **SetRunStatus**: copy CompleteTrigger's status (`COMPLETED` or `FAILED_FINAL`) to `runStatus`, then CancelSLASchedules
 2. **SetRunStatusFailedFinal**: set `runStatus` to `FAILED_FINAL` after TriggerRetryExhausted, then CancelSLASchedules
-3. **CancelSLASchedules**: invoke sla-monitor to publish and record the final SLA outcome. It passes `runStatus` as `status`, and `SLA_MET` needs `COMPLETED` there, whatever the trigger row says: a rerun accepted between the run's completion and this step has already set the row `RUNNING`
+3. **CancelSLASchedules**: invoke sla-monitor to record the final SLA outcome, publishing only `SLA_MET`. It passes `runStatus` as `status`, and `SLA_MET` needs `COMPLETED` there, whatever the trigger row says: a rerun accepted between the run's completion and this step has already set the row `RUNNING`
 4. **CancelSLAOnCompleteTriggerFailure**: best-effort SLA verdict, then CompleteTriggerFailed. It passes no `status`, so the trigger row decides
 
 ### Infrastructure Failures (1 state)

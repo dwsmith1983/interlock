@@ -245,8 +245,10 @@ code path first and assert the exact values it produces.
   06:00 and has no verdict yet. At 08:35 a watchdog pass publishes one
   `RUN_OVERDUE` for the rerun, with its `startedAt`, `overdueAfter`
   (`1h30m0s`) and `overdueAt`, and none for the other run, which is past its
-  overdue time but under its SLA. A second pass adds none, and once both runs
-  complete the events still hold one `RUN_OVERDUE`, for the rerun. Not run:
+  overdue time but under its SLA. The same pass sends the other run
+  `SLA_BREACH`. A second pass adds none, and once both runs complete the
+  events still hold one `RUN_OVERDUE`, for the rerun, and one `SLA_BREACH`,
+  while the other run's trigger row holds the `SLA_BREACH` verdict. Not run:
   Slack and SNS delivery (no route sends `RUN_OVERDUE` yet), its reminders,
   the problem clearing when the run finishes, a run whose `sla` was removed,
   a relative SLA, a calendar-excluded date and a failed publish being
@@ -296,7 +298,8 @@ code path first and assert the exact values it produces.
   breach, then sets the config's `sla.deadlineDayOffset` to 1, with the
   cutoff a day later so the config stays valid. The job completes at 17:00,
   which the cancel input's deadline with the new offset would judge met, and
-  the verdict is `SLA_BREACH` with the row's 16:00 `breachAt`. Not run: a
+  the row's 16:00 breach makes the recorded verdict `SLA_BREACH`. The only
+  `SLA_BREACH` event is the one the 16:30 watchdog pass sends. Not run: a
   rerun after a deadline change, a row with no SLA times, a row written by
   hand or that does not read, a relative SLA beside a row, and a failed
   `RUN#` read. Unit tests in `TestSLACancel_RunRow` cover these.

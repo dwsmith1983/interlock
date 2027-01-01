@@ -68,8 +68,8 @@ func TestScenarioSLAFromRunRow(t *testing.T) {
 // config stays valid). The 16:30 watchdog pass sends SLA_BREACH at the row's
 // breach. The run completes at 17:00: by the input's deadline and the new
 // offset the breach is 16:00 the next day and the run met it, while the row's
-// breach has passed, so the cancel step's verdict is SLA_BREACH with the
-// row's breachAt.
+// breach has passed, so the cancel step records the SLA_BREACH verdict and
+// publishes no second SLA_BREACH.
 func TestScenarioSLAVerdictFromRunRow(t *testing.T) {
 	const id = "sla-row-verdict"
 	start, date := startDay(t)
@@ -90,11 +90,12 @@ func TestScenarioSLAVerdictFromRunRow(t *testing.T) {
 	waitCompleted(t, id, date)
 	waitExecutionDone(t, runID)
 	jt, vp, jc, breach := string(types.EventJobTriggered), string(types.EventValidationPassed), string(types.EventJobCompleted), string(types.EventSLABreach)
-	waitEvents(t, id, date, map[string]int{jt: 2, vp: 1, jc: 1, breach: 2})
+	waitEvents(t, id, date, map[string]int{jt: 2, vp: 1, jc: 1, breach: 1})
 	assertDetails(t, id, date, breach, map[string]any{"source": "watchdog", "status": types.TriggerStatusRunning,
-		"breachAt": breachAt.Format(time.RFC3339), "deadline": "16:00"},
-		map[string]any{"source": "cancel", "status": types.TriggerStatusCompleted,
-			"breachAt": breachAt.Format(time.RFC3339), "deadline": "16:00"})
+		"breachAt": breachAt.Format(time.RFC3339), "deadline": "16:00"})
+	if got := triggerAttr(t, id, date, "slaVerdict"); got != breach {
+		t.Fatalf("%s slaVerdict for %s = %q, want %s", id, date, got, breach)
+	}
 }
 
 // A run keeps its SLA after sla is removed from the config. A pipeline with a

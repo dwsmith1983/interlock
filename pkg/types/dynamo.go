@@ -131,8 +131,8 @@ type ControlRecord struct {
 	// the run is expected to finish, stamped at each start from the config's sla.
 	OverdueAfter int64 `dynamodbav:"overdueAfter,omitempty"`
 	// SLAVerdict is, on a TRIGGER# row, the verdict the SLA cancel step
-	// published for the date (SLA_MET or SLA_BREACH). The first one is kept,
-	// and a rerun of the date publishes none.
+	// recorded for the date, SLA_MET or SLA_BREACH. The step publishes only
+	// SLA_MET. The first one is kept, and a rerun of the date records none.
 	SLAVerdict string `dynamodbav:"slaVerdict,omitempty"`
 }
 

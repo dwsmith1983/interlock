@@ -15,8 +15,10 @@ import (
 // (SLA_MET), and late data at 07:00 starts a rerun of the date, which keeps
 // that verdict. "overdue-live" starts at 06:00 and has no verdict yet. At
 // 08:35 a watchdog pass publishes one RUN_OVERDUE for the rerun and none for
-// the live run, past its overdue time but still under its SLA. A second pass
-// adds none.
+// the live run, past its overdue time but still under its SLA. The same pass
+// sends the live run SLA_BREACH. A second pass adds none. The live run then
+// completes, and its cancel step records the SLA_BREACH verdict and publishes
+// no second SLA_BREACH.
 func TestScenarioRunOverdue(t *testing.T) {
 	const rerunID, liveID = "overdue-rerun", "overdue-live"
 	start, date := startDay(t)
@@ -70,5 +72,8 @@ func TestScenarioRunOverdue(t *testing.T) {
 	waitExecutionDone(t, live)
 	rerunning[jc] = 2
 	waitEvents(t, rerunID, date, rerunning)
-	waitEvents(t, liveID, date, map[string]int{jt: 2, vp: 1, jc: 1, string(types.EventSLABreach): 2})
+	waitEvents(t, liveID, date, map[string]int{jt: 2, vp: 1, jc: 1, string(types.EventSLABreach): 1})
+	if got := triggerAttr(t, liveID, date, "slaVerdict"); got != string(types.EventSLABreach) {
+		t.Fatalf("%s slaVerdict for %s = %q, want %s", liveID, date, got, types.EventSLABreach)
+	}
 }

@@ -43,10 +43,11 @@ func storedVerdict(mem *storetest.Mem, date string) string {
 }
 
 // TestSLACancel_OneVerdictPerDate: a date gets one SLA verdict, from the first
-// run that yields one, and cancel records it on the date's trigger row. A
-// rerun of a date with a verdict publishes nothing but still deletes its
-// schedules. A failed verdict write is logged at error level and does not
-// fail the step, which would publish the verdict again on retry.
+// run that yields one, and cancel records it on the date's trigger row. Only
+// SLA_MET is published. A rerun of a date with a verdict publishes nothing but
+// still deletes its schedules. A failed SLA_MET write is logged at error level
+// and does not fail the step, which would publish SLA_MET again on retry. A
+// failed SLA_BREACH write, with nothing published, is returned.
 func TestSLACancel_OneVerdictPerDate(t *testing.T) {
 	t.Setenv("SKIP_SCHEDULER", "")
 	const day = "2026-03-10"
@@ -77,7 +78,7 @@ func TestSLACancel_OneVerdictPerDate(t *testing.T) {
 		{name: "verdict, relative SLA", in: relative, status: completed, verdict: met, wantVerdict: met},
 		{name: "verdict, hourly date", in: hourly, status: completed, verdict: met, wantVerdict: met},
 		{name: "no verdict, met", in: before, status: completed, wantTypes: []string{met}, wantVerdict: met},
-		{name: "no verdict, breach", in: past, status: completed, wantTypes: []string{breach}, wantVerdict: breach},
+		{name: "no verdict, breach", in: past, status: completed, wantVerdict: breach},
 		{name: "no verdict, failed before the breach", in: before, status: failed},
 		{
 			name: "publish error records nothing", in: before, status: completed, ebErr: errors.New("EventBridge unavailable"),
@@ -85,7 +86,11 @@ func TestSLACancel_OneVerdictPerDate(t *testing.T) {
 		},
 		{
 			name: "verdict write error still publishes", in: before, status: completed, writeErr: errors.New("throttled"),
-			wantTypes: []string{met}, wantLog: `level=ERROR msg="recording the SLA verdict failed, a rerun may publish another"`,
+			wantTypes: []string{met}, wantLog: `level=ERROR msg="recording the SLA_MET verdict failed, a rerun may publish another"`,
+		},
+		{
+			name: "verdict write error, breach", in: past, status: completed, writeErr: errors.New("throttled"),
+			wantErr: "record SLA_BREACH verdict: ",
 		},
 	}
 	for _, tt := range tests {
@@ -134,8 +139,9 @@ func TestSLACancel_OneVerdictPerDate(t *testing.T) {
 // TestSLACancel_JudgedByRunStatus: the state machine passes how its own run
 // ended, and cancel judges SLA_MET by that, since a rerun accepted between the
 // run's completion and its cancel step has already set the row RUNNING. A date
-// with no row or with a verdict is still skipped, and a failed row read still
-// withholds SLA_MET. Without a status the row's decides.
+// with no row or with a verdict is still skipped, and a failed row read is
+// returned with nothing published or recorded. SLA_BREACH is recorded and not published. Without a status the
+// row's decides.
 func TestSLACancel_JudgedByRunStatus(t *testing.T) {
 	t.Setenv("SKIP_SCHEDULER", "")
 	const day = "2026-03-10"
@@ -158,13 +164,11 @@ func TestSLACancel_JudgedByRunStatus(t *testing.T) {
 			wantTypes: []string{met}, wantStatus: completed, wantVerdict: met},
 		{name: "running row, run failed before the breach", breachAt: beforeBreach, row: running, status: failed},
 		{name: "completed row, run failed before the breach", breachAt: beforeBreach, row: completed, status: failed},
-		{name: "running row, run failed past the breach", breachAt: pastBreach, row: running, status: failed,
-			wantTypes: []string{breach}, wantStatus: failed, wantVerdict: breach},
+		{name: "running row, run failed past the breach", breachAt: pastBreach, row: running, status: failed, wantVerdict: breach},
 		{name: "date with a verdict, run completed", breachAt: beforeBreach, row: running, verdict: breach, status: completed, wantVerdict: breach},
 		{name: "no row, run completed", breachAt: beforeBreach, status: completed},
 		{name: "read error, run completed before the breach", breachAt: beforeBreach, row: running, status: completed, readErr: true},
-		{name: "read error, run failed past the breach", breachAt: pastBreach, row: running, status: failed, readErr: true,
-			wantTypes: []string{breach}, wantStatus: failed},
+		{name: "read error, run failed past the breach", breachAt: pastBreach, row: running, status: failed, readErr: true},
 		{name: "no status, running row before the breach", breachAt: beforeBreach, row: running},
 		{name: "no status, completed row before the breach", breachAt: beforeBreach, row: completed,
 			wantTypes: []string{met}, wantStatus: completed, wantVerdict: met},
@@ -185,10 +189,15 @@ func TestSLACancel_JudgedByRunStatus(t *testing.T) {
 			d.Scheduler, d.EventBridge, d.EventBusName = &deletingScheduler{}, eb, "test-bus"
 			input := lambda.SLAMonitorInput{Mode: "cancel", PipelineID: "p", ScheduleID: "stream", Date: day, BreachAt: tt.breachAt, Status: tt.status}
 
-			if _, err := sla.HandleSLAMonitor(context.Background(), d, input); err != nil {
+			_, err := sla.HandleSLAMonitor(context.Background(), d, input)
+
+			if tt.readErr {
+				if err == nil || !strings.Contains(err.Error(), "cancel trigger lookup: ") {
+					t.Fatalf("error = %v, want a trigger lookup error", err)
+				}
+			} else if err != nil {
 				t.Fatalf("HandleSLAMonitor returned error: %v", err)
 			}
-
 			if !slices.Equal(eb.detailTypes, tt.wantTypes) {
 				t.Errorf("published %v, want %v", eb.detailTypes, tt.wantTypes)
 			}

@@ -293,11 +293,11 @@ sla:
   expectedDuration: 30m
 ```
 
-With this block in `gold-revenue.yaml`, `SLA_WARNING` fires at 21:30 UTC on the day after the run date (`deadline` minus `expectedDuration`) and `SLA_BREACH` at 22:00 if the run has not finished. The cutoff must not be earlier than the deadline, or the config is rejected. Both fall on the day after the run date, and 23:00 is later than 22:00.
+With this block in `gold-revenue.yaml`, `SLA_WARNING` fires at 21:30 UTC on the day after the run date (`deadline` minus `expectedDuration`) and `SLA_BREACH` at 22:00 if no run of the date has succeeded by 22:00. The cutoff must not be earlier than the deadline, or the config is rejected. Both fall on the day after the run date, and 23:00 is later than 22:00.
 
 Run `terraform apply` to load the change. The Lambdas cache configs for up to 5 minutes, so wait that long before the next step.
 
-The SLA applies to a run that starts after the change, and its alerts are for a date whose run has not finished. Today's date already ran in step 3, so use a date that has not, such as tomorrow's. The watchdog writes a `RUN#` row for each date the schedule expects, up to 7 days ahead, and sets up that date's alerts from it (see [Expected Run Dates](../../configuration/schedules/#expected-run-dates)).
+The SLA applies to a run that starts after the change, and its alerts are for a date with no successful run by the breach time. Today's date already ran in step 3, so use a date that has not, such as tomorrow's. The watchdog writes a `RUN#` row for each date the schedule expects, up to 7 days ahead, and sets up that date's alerts from it (see [Expected Run Dates](../../configuration/schedules/#expected-run-dates)).
 
 Push the sensors as in step 3, with `"date"` set to that date (in the Python, `run_date = (now + timedelta(days=1)).strftime("%Y-%m-%d")`, importing `timedelta`). When the run finishes before its deadline, 22:00 UTC on the day after that date, the events table shows `SLA_MET` for the date. A run still going at 21:30 or 22:00 that day gets `SLA_WARNING` or `SLA_BREACH` instead.
 

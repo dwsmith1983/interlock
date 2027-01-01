@@ -11,20 +11,23 @@ import (
 	"github.com/dwsmith1983/interlock/pkg/types"
 )
 
-// handleSLACancel deletes unfired SLA schedules and determines the final SLA
-// outcome. SLA_MET is published only for a run that completed: the status the
-// state machine passes for its own run, or the trigger row's when it passes
-// none. A rerun accepted before this step has already set the row RUNNING.
-// SLA_BREACH is published once the breach time has passed, for a run in any
-// status or a row that could not be read. Without a relative SLA, a run whose
-// RUN# row the schedule wrote is judged against the row's SLA times, and gets
-// no verdict when the row has none. Any other run is judged against the
-// input's deadline, and a date that deadline does not fit gets no verdict. A
-// date gets one verdict: the first published is recorded on its trigger row,
-// and a rerun of the date publishes none. An input with no SLA (the config has
-// no sla now) is judged by the row alone, and returns with no verdict when the
-// row is not one the schedule wrote with SLA times: with nothing deleted, or
-// with both schedules deleted when the row does not read.
+// handleSLACancel deletes unfired SLA schedules and records the run's SLA
+// verdict. SLA_MET is the verdict for a run that completed before the breach
+// time: the status the state machine passes for its own run, or the trigger
+// row's when it passes none. A rerun accepted before this step has already set
+// the row RUNNING. SLA_BREACH is the verdict once the breach time has passed,
+// for a run in any status. Only SLA_MET is published: the watchdog sends
+// SLA_BREACH at the breach time. Without a relative SLA, a run whose RUN# row
+// the schedule wrote is judged against the row's SLA times, and gets no verdict
+// when the row has none. Any other run is judged against the input's deadline,
+// and a date that deadline does not fit gets no verdict. A date gets one
+// verdict: the first is recorded on its trigger row, and a rerun of the date
+// gets none. A trigger row read that fails is returned, before anything is
+// published, as is a failed SLA_BREACH write. An input with
+// no SLA (the config has no sla now) is judged by the row alone, and returns
+// with no verdict when the row is not one the schedule wrote with SLA times:
+// with nothing deleted, or with both schedules deleted when the row does not
+// read.
 func handleSLACancel(ctx context.Context, d *lambda.Deps, input lambda.SLAMonitorInput) (lambda.SLAMonitorOutput, error) {
 	// The watchdog makes schedules only from a row's SLA times here, so the
 	// row is read first and a run without them costs no Scheduler calls.
@@ -101,16 +104,20 @@ func handleSLACancel(ctx context.Context, d *lambda.Deps, input lambda.SLAMonito
 		}
 	}
 
-	publish := true
+	record := true
 	if input.WarningAt == "" && input.BreachAt == "" {
 		d.Logger.WarnContext(ctx, "no SLA deadline could be determined, skipping verdict",
 			"pipeline", input.PipelineID, "date", input.Date)
-		publish = false
+		record = false
 	}
 	var tr *types.ControlRecord
-	if publish && d.Store != nil {
+	if record && d.Store != nil {
 		var err error
 		tr, err = d.Store.GetTrigger(ctx, input.PipelineID, input.ScheduleID, input.Date)
+		if err != nil {
+			// Nothing is published yet, so a retry of the step repeats nothing.
+			return lambda.SLAMonitorOutput{}, fmt.Errorf("cancel trigger lookup: %w", err)
+		}
 		runStatus := input.Status
 		if runStatus == "" && tr != nil {
 			runStatus = tr.Status
@@ -119,41 +126,42 @@ func handleSLACancel(ctx context.Context, d *lambda.Deps, input lambda.SLAMonito
 			detail["status"] = runStatus
 		}
 		switch {
-		case err != nil:
-			// An unknown status is not COMPLETED: withhold SLA_MET, keep SLA_BREACH.
-			d.Logger.WarnContext(ctx, "trigger lookup failed in cancel, publishing SLA_BREACH only",
-				"pipeline", input.PipelineID, "schedule", input.ScheduleID, "date", input.Date, "error", err)
-			publish = alertType == string(types.EventSLABreach)
 		case tr == nil:
 			d.Logger.InfoContext(ctx, "skipping SLA verdict, pipeline was never triggered",
 				"pipeline", input.PipelineID, "date", input.Date, "alertType", alertType)
-			publish = false
+			record = false
 		case tr.SLAVerdict != "":
 			// A date is judged by the first run that yields a verdict.
 			d.Logger.InfoContext(ctx, "skipping SLA verdict, the date already has one",
 				"pipeline", input.PipelineID, "date", input.Date, "slaVerdict", tr.SLAVerdict)
-			publish = false
+			record = false
 		case alertType == string(types.EventSLAMet) && runStatus != types.TriggerStatusCompleted:
 			// A run that failed or never finished has not met its SLA.
 			d.Logger.InfoContext(ctx, "skipping SLA_MET, the run did not complete",
 				"pipeline", input.PipelineID, "date", input.Date, "status", runStatus)
-			publish = false
+			record = false
 		}
 	}
 
 	d.Logger.InfoContext(ctx, "cancelled SLA schedules",
-		"pipeline", input.PipelineID, "alertType", alertType, "published", publish)
-	if publish {
-		if err := lambda.PublishEvent(ctx, d, alertType, input.PipelineID, input.ScheduleID, input.Date,
-			fmt.Sprintf("pipeline %s: %s", input.PipelineID, alertType), detail); err != nil {
-			return lambda.SLAMonitorOutput{}, fmt.Errorf("publish SLA cancel verdict: %w", err)
+		"pipeline", input.PipelineID, "alertType", alertType)
+	if record {
+		if alertType == string(types.EventSLAMet) {
+			if err := lambda.PublishEvent(ctx, d, alertType, input.PipelineID, input.ScheduleID, input.Date,
+				fmt.Sprintf("pipeline %s: %s", input.PipelineID, alertType), detail); err != nil {
+				return lambda.SLAMonitorOutput{}, fmt.Errorf("publish SLA cancel verdict: %w", err)
+			}
 		}
-		// Not returned: a retry of the step would publish the verdict again,
-		// while a lost record costs a repeat only if a rerun follows.
 		if tr != nil {
-			if err := d.Store.RecordSLAVerdict(ctx, input.PipelineID, input.ScheduleID, input.Date, alertType); err != nil {
-				d.Logger.ErrorContext(ctx, "recording the SLA verdict failed, a rerun may publish another",
-					"pipeline", input.PipelineID, "date", input.Date, "alertType", alertType, "error", err)
+			err := d.Store.RecordSLAVerdict(ctx, input.PipelineID, input.ScheduleID, input.Date, alertType)
+			switch {
+			case err != nil && alertType == string(types.EventSLAMet):
+				// Not returned: a retry of the step would publish SLA_MET again,
+				// while a lost record costs a repeat only if a rerun follows.
+				d.Logger.ErrorContext(ctx, "recording the SLA_MET verdict failed, a rerun may publish another",
+					"pipeline", input.PipelineID, "date", input.Date, "error", err)
+			case err != nil:
+				return lambda.SLAMonitorOutput{}, fmt.Errorf("record SLA_BREACH verdict: %w", err)
 			}
 		}
 	}
