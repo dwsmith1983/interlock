@@ -152,7 +152,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    # Keep this above the go test -timeout in e2e/docker-compose.yml plus image build and deploy time.
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
 
