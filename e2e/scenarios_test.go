@@ -255,8 +255,8 @@ func watchdogAt(t *testing.T, at time.Time) {
 // Two pipelines share the 08:00 deadline, and the 06:00 watchdog pass writes
 // their RUN# rows. With deadlineDayOffset 0 ("sla-same-day") the 07:00 pass
 // sends the warning and the 08:00 pass the breach while the pipeline has not
-// started, and the 09:00 run's cancel step publishes its own SLA_BREACH
-// verdict. With offset 1 ("sla-met") the deadline is 08:00 the
+// started, and the 09:00 run's cancel step records the SLA_BREACH verdict
+// and publishes nothing. With offset 1 ("sla-met") the deadline is 08:00 the
 // next day. Its cron puts the start-by at 23:00 on the run date, so the next
 // day's 02:00 pass publishes SCHEDULE_MISSED. The 03:00 run finishes before
 // the warning and its cancel step publishes SLA_MET, so the 07:00 and 08:00
@@ -296,11 +296,12 @@ func TestScenarioSLAMet(t *testing.T) {
 	vp, jc, met := string(types.EventValidationPassed), string(types.EventJobCompleted), string(types.EventSLAMet)
 	jt := string(types.EventJobTriggered)
 	waitExecutionDone(t, launches(t, sameDayID)[0])
-	waitEvents(t, sameDayID, date, map[string]int{jt: 2, vp: 1, jc: 1, warn: 1, breach: 2},
-		[]string{warn, breach, vp, jc}, []string{vp, breach})
+	waitEvents(t, sameDayID, date, map[string]int{jt: 2, vp: 1, jc: 1, warn: 1, breach: 1}, []string{warn, breach, vp, jc})
 	assertDetails(t, sameDayID, date, warn, slaDetail("watchdog", "not started", at(0, 8)))
-	assertDetails(t, sameDayID, date, breach, slaDetail("watchdog", "not started", at(0, 8)),
-		slaDetail("cancel", types.TriggerStatusCompleted, at(0, 8)))
+	assertDetails(t, sameDayID, date, breach, slaDetail("watchdog", "not started", at(0, 8)))
+	if got := triggerAttr(t, sameDayID, date, "slaVerdict"); got != breach {
+		t.Fatalf("%s slaVerdict for %s = %q, want %s", sameDayID, date, got, breach)
+	}
 
 	watchdogAt(t, at(1, 2))
 	advanceTo(t, at(1, 3))
@@ -315,7 +316,7 @@ func TestScenarioSLAMet(t *testing.T) {
 	watchdogAt(t, at(1, 8))
 	waitAlerts(t, metID, date, alert{metID, date, missed}, alert{metID, date, jc}, alert{metID, date, met})
 	waitAlerts(t, sameDayID, date, alert{sameDayID, date, warn}, alert{sameDayID, date, breach},
-		alert{sameDayID, date, jc}, alert{sameDayID, date, breach})
+		alert{sameDayID, date, jc})
 	for _, id := range []string{metID, sameDayID} {
 		assertLaunches(t, id, 1)
 		assertTriggerStatus(t, id, date, types.TriggerStatusCompleted)

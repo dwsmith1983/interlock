@@ -27,7 +27,8 @@ import (
 // deadline is logged only for a deadline that fits the date. No row, a row
 // written by hand or a row that does not read is judged from the input and the
 // config, as is a relative SLA. A failed row read is returned after both
-// schedules are deleted.
+// schedules are deleted. The verdict is recorded on the trigger row, and only
+// SLA_MET is published.
 func TestSLACancel_RunRow(t *testing.T) {
 	const (
 		day      = "2026-03-10"
@@ -59,7 +60,7 @@ func TestSLACancel_RunRow(t *testing.T) {
 		offset     int      // the config's deadlineDayOffset
 		run        []string // the RUN# row's attributes; nil means no row
 		failRun    bool     // the RUN# read fails
-		wantType   string   // "" means nothing is published
+		wantType   string   // the verdict recorded, "" for none
 		wantWarn   string
 		wantBreach string
 		wantLog    []string
@@ -145,17 +146,20 @@ func TestSLACancel_RunRow(t *testing.T) {
 			if err != nil {
 				t.Fatalf("HandleSLAMonitor returned error: %v", err)
 			}
-			if out.WarningAt != tt.wantWarn || out.BreachAt != tt.wantBreach {
-				t.Errorf("output times = %s, %s, want %s, %s", out.WarningAt, out.BreachAt, tt.wantWarn, tt.wantBreach)
+			if out.WarningAt != tt.wantWarn || out.BreachAt != tt.wantBreach || (tt.wantType != "" && out.AlertType != tt.wantType) {
+				t.Errorf("output = %+v, want %s at %s, %s", out, tt.wantType, tt.wantWarn, tt.wantBreach)
 			}
-			if tt.wantType == "" {
+			if got := storedVerdict(mem, day); got != tt.wantType {
+				t.Errorf("recorded verdict = %q, want %q", got, tt.wantType)
+			}
+			if tt.wantType != met {
 				if eb.calls != 0 {
 					t.Errorf("published %v, want nothing", eb.detailTypes)
 				}
 				return
 			}
-			if !slices.Equal(eb.detailTypes, []string{tt.wantType}) {
-				t.Fatalf("published %v, want %s", eb.detailTypes, tt.wantType)
+			if !slices.Equal(eb.detailTypes, []string{met}) {
+				t.Fatalf("published %v, want %s", eb.detailTypes, met)
 			}
 			if detail := eb.details[0].Detail; detail["breachAt"] != tt.wantBreach || detail["deadline"] != cmpOrNil(tt.in.Deadline) {
 				t.Errorf("detail = %v, want breachAt %s and deadline %q", detail, tt.wantBreach, tt.in.Deadline)
@@ -168,9 +172,10 @@ func TestSLACancel_RunRow(t *testing.T) {
 // cancel, and one whose input has an empty sla block (sla removed from the
 // config, or never set) is judged by the run's RUN# row before any schedule is
 // deleted. A row the schedule wrote with SLA times gets both schedules deleted
-// and its verdict. No row, a row written by hand or one with no SLA times
-// returns quietly: no Scheduler call, no publish, no WARN, only a DEBUG line,
-// as the watchdog made no schedules for it. A row that does not read gets both
+// and its verdict recorded, published only for SLA_MET. No row, a row written
+// by hand or one with no SLA times returns quietly: no Scheduler call, no
+// publish, no WARN, only a DEBUG line, as the watchdog made no schedules for
+// it. A row that does not read gets both
 // schedules deleted and a WARN, and a row with a warning and no breach a WARN,
 // neither a verdict. A failed read is returned with no schedule deleted. None
 // logs the WARN that no SLA deadline was found.
@@ -188,7 +193,7 @@ func TestSLACancel_InputWithoutSLA(t *testing.T) {
 		name       string
 		run        []string // the RUN# row's attributes; nil means no row
 		failRun    bool
-		wantType   string // "" means nothing is published
+		wantType   string // the verdict recorded, "" for none
 		wantDelete bool   // both schedules are deleted
 		wantBreach string
 		wantWarn   string // "" means no WARN
@@ -258,14 +263,26 @@ func TestSLACancel_InputWithoutSLA(t *testing.T) {
 			} else if err != nil {
 				t.Fatalf("HandleSLAMonitor returned error: %v", err)
 			}
+			if got := storedVerdict(mem, day); got != tt.wantType {
+				t.Errorf("recorded verdict = %q, want %q", got, tt.wantType)
+			}
 			if tt.wantType == "" {
 				if eb.calls != 0 || out != (lambda.SLAMonitorOutput{}) {
 					t.Errorf("published %v with output %+v, want nothing", eb.detailTypes, out)
 				}
 				return
 			}
-			if !slices.Equal(eb.detailTypes, []string{tt.wantType}) || out.BreachAt != tt.wantBreach {
-				t.Fatalf("published %v with breachAt %s, want %s with %s", eb.detailTypes, out.BreachAt, tt.wantType, tt.wantBreach)
+			if out.AlertType != tt.wantType || out.BreachAt != tt.wantBreach {
+				t.Fatalf("output %+v, want %s with %s", out, tt.wantType, tt.wantBreach)
+			}
+			if tt.wantType != met {
+				if eb.calls != 0 {
+					t.Errorf("published %v, want nothing", eb.detailTypes)
+				}
+				return
+			}
+			if !slices.Equal(eb.detailTypes, []string{met}) {
+				t.Fatalf("published %v, want %s", eb.detailTypes, met)
 			}
 			if detail := eb.details[0].Detail; detail["breachAt"] != tt.wantBreach || detail["deadline"] != nil || detail["status"] != types.TriggerStatusCompleted {
 				t.Errorf("detail = %v, want breachAt %s, status COMPLETED and no deadline", detail, tt.wantBreach)

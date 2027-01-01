@@ -109,7 +109,7 @@ EventBridge rate rule ──► watchdog
 |----------|---------|
 | `stream-router` | Routes DynamoDB Stream events, starts Step Function executions, evaluates post-run drift |
 | `orchestrator` | Multi-mode handler: evaluate rules, trigger jobs, check status, complete triggers |
-| `sla-monitor` | Publishes and records `SLA_MET` or `SLA_BREACH` when a run ends |
+| `sla-monitor` | Records `SLA_MET` or `SLA_BREACH` when a run ends, and publishes `SLA_MET` |
 | `watchdog` | Runs on an EventBridge rate rule (every 5 minutes by default), outside Step Functions. Detects stale triggers, missed start-by times, passed cutoffs and missing post-run sensors; sends SLA alerts for `RUN#` dates; reminds about open problems at their level's interval and clears them once resolved |
 | `event-sink` | Writes all EventBridge events to the events table for centralized logging |
 | `alert-dispatcher` | Delivers Slack notifications from SQS alert queue with message threading |
@@ -431,7 +431,7 @@ make audit           # lint, test, e2e-check and guards in one run
 
 ### Local Development with LocalStack
 
-Run the full Interlock stack locally against [LocalStack](https://localstack.cloud/) Community (real Lambdas, DynamoDB streams, Step Functions and EventBridge) without an AWS account. The watchdog sends `SLA_WARNING` and `SLA_BREACH` on its passes, so they fire locally too, and the cancel step publishes `SLA_MET` or `SLA_BREACH` when a run ends. LocalStack starts each Lambda in its own container, so it needs the Docker socket, which `localstack-up` mounts (`/var/run/docker.sock`). Prerequisites: Docker, Go 1.26+, `zip`, `curl`, Python 3.11+ on the `PATH` as `python`, and `boto3` (`pip install -r deploy/localstack/requirements.txt`).
+Run the full Interlock stack locally against [LocalStack](https://localstack.cloud/) Community (real Lambdas, DynamoDB streams, Step Functions and EventBridge) without an AWS account. The watchdog sends `SLA_WARNING` and `SLA_BREACH` on its passes, so they fire locally too, and the cancel step records the verdict when a run ends and publishes `SLA_MET`. LocalStack starts each Lambda in its own container, so it needs the Docker socket, which `localstack-up` mounts (`/var/run/docker.sock`). Prerequisites: Docker, Go 1.26+, `zip`, `curl`, Python 3.11+ on the `PATH` as `python`, and `boto3` (`pip install -r deploy/localstack/requirements.txt`).
 
 ```bash
 make -f deploy/localstack/Makefile localstack-all

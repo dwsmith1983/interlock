@@ -127,8 +127,9 @@ func testDeps(fake *storetest.FakeDynamo, now time.Time) *lambda.Deps {
 
 // TestSLACancel_AppliesDeadlineDayOffset pins the SLA date on the cancel
 // path: the deadline falls sla.deadlineDayOffset days after the execution
-// date, for sensor and cron pipelines alike. Every case deletes both
-// schedules, even when the config read fails.
+// date, for sensor and cron pipelines alike. SLA_MET is published and
+// SLA_BREACH is not. Every case deletes both schedules, even when the config
+// read fails.
 func TestSLACancel_AppliesDeadlineDayOffset(t *testing.T) {
 	t.Setenv("SKIP_SCHEDULER", "")
 	sensorCfg := func(offset int) types.PipelineConfig {
@@ -161,7 +162,6 @@ func TestSLACancel_AppliesDeadlineDayOffset(t *testing.T) {
 			now:           time.Date(2026, 3, 10, 11, 0, 0, 0, time.UTC),
 			wantAlertType: string(types.EventSLABreach),
 			wantBreachAt:  "2026-03-10T10:00:00Z",
-			wantPublished: true,
 		},
 		{
 			name:          "sensor offset 1 met before next-day deadline",
@@ -179,7 +179,6 @@ func TestSLACancel_AppliesDeadlineDayOffset(t *testing.T) {
 			now:           time.Date(2026, 3, 10, 11, 0, 0, 0, time.UTC),
 			wantAlertType: string(types.EventSLABreach),
 			wantBreachAt:  "2026-03-10T10:00:00Z",
-			wantPublished: true,
 		},
 		{
 			name:          "cron pipeline met, no roll-forward",
@@ -196,7 +195,6 @@ func TestSLACancel_AppliesDeadlineDayOffset(t *testing.T) {
 			now:           time.Date(2026, 3, 10, 11, 0, 0, 0, time.UTC),
 			wantAlertType: string(types.EventSLABreach),
 			wantBreachAt:  "2026-03-10T10:00:00Z",
-			wantPublished: true,
 		},
 		{
 			name:       "config lookup failure returns an error so the step retries",
@@ -291,14 +289,14 @@ func TestSLACancel_NoDeadlineSkipsVerdict(t *testing.T) {
 	}
 }
 
-// TestSLACancel_Verdict pins the verdict cancel publishes when a run ends:
+// TestSLACancel_Verdict pins the verdict cancel gives when a run ends:
 // SLA_MET before the breach time, SLA_BREACH at or after it, from the times
 // given or recalculated from the deadline, and none for a run that never
 // triggered or whose date is of the other cadence than its deadline (a relative
-// SLA still gives one). SLA_MET needs a COMPLETED trigger row; a FAILED_FINAL or
-// RUNNING row, or a trigger read that fails, still gets SLA_BREACH. Both schedules
-// are deleted first, whatever the deletes return, and the output is the same
-// whether or not a verdict is published.
+// SLA still gives one). SLA_MET needs a COMPLETED trigger row, and a
+// FAILED_FINAL or RUNNING row past the breach gets SLA_BREACH. A trigger read
+// that fails is returned. Only SLA_MET is published. Both schedules are deleted first, whatever the deletes return, and
+// the output is the same whether or not a verdict is published.
 func TestSLACancel_Verdict(t *testing.T) {
 	t.Setenv("SKIP_SCHEDULER", "")
 	now := time.Date(2026, 3, 10, 11, 0, 0, 0, time.UTC)
@@ -335,8 +333,8 @@ func TestSLACancel_Verdict(t *testing.T) {
 		offset      int       // the stored config's deadlineDayOffset
 	}{
 		{name: "met", in: metIn, want: metOut, wantTypes: []string{met}},
-		{name: "past breach", in: in{BreachAt: "2026-03-10T10:00:00Z"}, want: verdict(breach, "", "2026-03-10T10:00:00Z"), wantTypes: []string{breach}},
-		{name: "at breach", in: in{BreachAt: "2026-03-10T11:00:00Z"}, want: verdict(breach, "", "2026-03-10T11:00:00Z"), wantTypes: []string{breach}},
+		{name: "past breach", in: in{BreachAt: "2026-03-10T10:00:00Z"}, want: verdict(breach, "", "2026-03-10T10:00:00Z")},
+		{name: "at breach", in: in{BreachAt: "2026-03-10T11:00:00Z"}, want: verdict(breach, "", "2026-03-10T11:00:00Z")},
 		{
 			name: "past warning, future breach", in: in{WarningAt: "2020-01-01T00:50:00Z", BreachAt: "2099-12-31T23:59:00Z"},
 			want: verdict(met, "2020-01-01T00:50:00Z", "2099-12-31T23:59:00Z"), wantTypes: []string{met},
@@ -354,7 +352,7 @@ func TestSLACancel_Verdict(t *testing.T) {
 		{name: "recalculate error", in: in{Deadline: "not-a-time", ExpectedDuration: "30m"}, wantErr: "cancel recalculate: parse deadline"},
 		{
 			name: "relative recalculate", in: in{MaxDuration: "2h", SensorArrivalAt: "2026-03-10T08:00:00Z"},
-			want: verdict(breach, "2026-03-10T09:30:00Z", "2026-03-10T10:00:00Z"), wantTypes: []string{breach},
+			want: verdict(breach, "2026-03-10T09:30:00Z", "2026-03-10T10:00:00Z"),
 		},
 		{name: "relative recalculate error", in: in{MaxDuration: "bogus", SensorArrivalAt: "2026-03-10T08:00:00Z"}, wantErr: "cancel recalculate (relative)"},
 		{
@@ -371,17 +369,17 @@ func TestSLACancel_Verdict(t *testing.T) {
 		{name: "FAILED_FINAL before the breach", status: types.TriggerStatusFailedFinal, in: metIn, want: metOut},
 		{
 			name: "FAILED_FINAL at or after the breach", status: types.TriggerStatusFailedFinal, in: in{BreachAt: "2026-03-10T11:00:00Z"},
-			want: verdict(breach, "", "2026-03-10T11:00:00Z"), wantTypes: []string{breach},
+			want: verdict(breach, "", "2026-03-10T11:00:00Z"),
 		},
 		{name: "RUNNING at cancel", status: types.TriggerStatusRunning, in: metIn, want: metOut},
 		{
 			name: "RUNNING past the breach", status: types.TriggerStatusRunning, in: in{BreachAt: "2026-03-10T10:00:00Z"},
-			want: verdict(breach, "", "2026-03-10T10:00:00Z"), wantTypes: []string{breach},
+			want: verdict(breach, "", "2026-03-10T10:00:00Z"),
 		},
-		{name: "trigger read fails before the breach", triggerErr: errors.New("throttled"), in: metIn, want: metOut},
+		{name: "trigger read fails before the breach", triggerErr: errors.New("throttled"), in: metIn, wantErr: "cancel trigger lookup: "},
 		{
 			name: "trigger read fails past the breach", triggerErr: errors.New("throttled"), in: in{BreachAt: "2026-03-10T10:00:00Z"},
-			want: verdict(breach, "", "2026-03-10T10:00:00Z"), wantTypes: []string{breach},
+			wantErr: "cancel trigger lookup: ",
 		},
 		{name: "hourly deadline, daily date", in: deadlineRun(":30", "2026-03-10"), want: verdict(met, "", "")},
 		{name: "daily deadline, hourly date", in: deadlineRun("10:00", "2026-03-10T07"), want: verdict(met, "", "")},
@@ -397,7 +395,7 @@ func TestSLACancel_Verdict(t *testing.T) {
 		},
 		{
 			name: "hourly deadline, daily date, relative SLA", in: relativeRun,
-			want: verdict(breach, "2026-03-10T09:30:00Z", "2026-03-10T10:00:00Z"), wantTypes: []string{breach},
+			want: verdict(breach, "2026-03-10T09:30:00Z", "2026-03-10T10:00:00Z"),
 		},
 	}
 
@@ -450,8 +448,8 @@ func TestSLACancel_Verdict(t *testing.T) {
 				t.Errorf("deleted schedules = %v, want %v", sched.deleted, wantDeleted)
 			}
 			if tt.wantErr != "" {
-				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
-					t.Fatalf("error = %v, want it to contain %q", err, tt.wantErr)
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) || out != (lambda.SLAMonitorOutput{}) {
+					t.Fatalf("cancel = %+v, %v, want an empty output and an error containing %q", out, err, tt.wantErr)
 				}
 				return
 			}
@@ -472,12 +470,12 @@ func TestSLACancel_Verdict(t *testing.T) {
 // the trigger row's status when it was read, the breach time, and what that
 // time was measured from. That is the deadline and its time zone, or the
 // maxDuration and first sensor arrival of a relative SLA, which decides when a
-// pipeline has both. A skipped verdict publishes nothing.
+// pipeline has both. SLA_BREACH and a skipped verdict publish nothing.
 func TestSLACancel_EventDetail(t *testing.T) {
 	const day = "2026-03-10"
 	type in = lambda.SLAMonitorInput
 	type m = map[string]interface{}
-	met, breach := string(types.EventSLAMet), string(types.EventSLABreach)
+	met := string(types.EventSLAMet)
 	completed, failed := types.TriggerStatusCompleted, types.TriggerStatusFailedFinal
 	// Breach times: absolute and relative 12:00, both 10:00 in New York (14:00
 	// UTC) by its deadline and 12:00 by its relative SLA.
@@ -495,25 +493,24 @@ func TestSLACancel_EventDetail(t *testing.T) {
 		name       string
 		in         in
 		hour       int    // the hour the run ends, UTC
-		status     string // "" means the trigger read fails
+		status     string // the trigger row's status
 		wantType   string // "" means nothing is published
 		wantDetail m
 	}{
 		{"absolute met", absolute, 11, completed, met, absoluteDetail},
-		{"absolute breach", absolute, 12, completed, breach, absoluteDetail},
+		{"absolute breach", absolute, 12, completed, "", nil},
 		{"absolute, no timezone", in{Date: day, Deadline: "12:00", ExpectedDuration: "30m"}, 11, completed, met, absoluteDetail},
 		{"absolute, maxDuration without an arrival", in{Date: day, Deadline: "12:00", ExpectedDuration: "30m", MaxDuration: "4h", Timezone: "UTC"}, 11, completed, met, absoluteDetail},
-		{"absolute, failed run", absolute, 12, failed, breach, m{"source": "cancel", "status": failed, "deadline": "12:00", "timezone": "UTC", "breachAt": day + "T12:00:00Z"}},
-		{"absolute, configured zone", in{Date: day, Deadline: "06:00", ExpectedDuration: "30m", Timezone: "America/New_York"}, 11, types.TriggerStatusRunning, breach,
-			m{"source": "cancel", "status": types.TriggerStatusRunning, "deadline": "06:00", "timezone": "America/New_York", "breachAt": day + "T10:00:00Z"}},
+		{"absolute, failed run past the breach", absolute, 12, failed, "", nil},
+		{"absolute, configured zone", in{Date: day, Deadline: "06:00", ExpectedDuration: "30m", Timezone: "America/New_York"}, 9, completed, met,
+			m{"source": "cancel", "status": completed, "deadline": "06:00", "timezone": "America/New_York", "breachAt": day + "T10:00:00Z"}},
 		{"absolute, hourly", in{Date: day + "T10", Deadline: ":30", ExpectedDuration: "30m", Timezone: "UTC"}, 11, completed, met,
 			m{"source": "cancel", "status": completed, "deadline": ":30", "timezone": "UTC", "breachAt": day + "T11:30:00Z"}},
-		{"absolute, trigger read fails", absolute, 12, "", breach, m{"source": "cancel", "deadline": "12:00", "timezone": "UTC", "breachAt": day + "T12:00:00Z"}},
 		{"relative met", relative, 11, completed, met, relativeDetail},
-		{"relative breach", relative, 12, completed, breach, relativeDetail},
+		{"relative breach", relative, 12, completed, "", nil},
 		{"both, relative decides", both, 11, completed, met, relativeDetail},
 		{"given times with a deadline", given, 11, completed, met, m{"source": "cancel", "status": completed, "deadline": "10:00", "timezone": "America/New_York", "breachAt": day + "T12:00:00Z"}},
-		{"given breach time only", in{Date: day, BreachAt: day + "T10:00:00Z", Timezone: "UTC"}, 11, completed, breach, m{"source": "cancel", "status": completed, "breachAt": day + "T10:00:00Z"}},
+		{"given breach time only", in{Date: day, BreachAt: day + "T12:00:00Z", Timezone: "UTC"}, 11, completed, met, m{"source": "cancel", "status": completed, "breachAt": day + "T12:00:00Z"}},
 		{"given warning time only", in{Date: day, WarningAt: day + "T10:00:00Z"}, 11, completed, met, m{"source": "cancel", "status": completed}},
 		{"skipped, no deadline", in{Date: day}, 11, completed, "", nil},
 		{"skipped, other cadence", in{Date: day, Deadline: ":30", ExpectedDuration: "30m"}, 11, completed, "", nil},
@@ -524,9 +521,6 @@ func TestSLACancel_EventDetail(t *testing.T) {
 			fake := &storetest.FakeDynamo{GetItemFn: func(_ context.Context, get *dynamodb.GetItemInput) (*dynamodb.GetItemOutput, error) {
 				if sk, ok := get.Key["SK"].(*ddbtypes.AttributeValueMemberS); ok && !strings.HasPrefix(sk.Value, "TRIGGER#") {
 					return &dynamodb.GetItemOutput{}, nil
-				}
-				if tt.status == "" {
-					return nil, errors.New("throttled")
 				}
 				return &dynamodb.GetItemOutput{Item: triggerItem(tt.status)}, nil
 			}}
