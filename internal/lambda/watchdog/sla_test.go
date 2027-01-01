@@ -18,7 +18,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	ddbtypes "github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 	"github.com/aws/aws-sdk-go-v2/service/eventbridge"
-	"github.com/aws/aws-sdk-go-v2/service/scheduler"
 
 	lambda "github.com/dwsmith1983/interlock/internal/lambda"
 	"github.com/dwsmith1983/interlock/internal/store"
@@ -28,24 +27,13 @@ import (
 
 const slaTestDate = "2026-03-10"
 
-// slaRecorder records the names of the schedules created and the event types
-// published, and the events in call order. While failEvents > 0, PutEvents
-// fails and counts it down.
+// slaRecorder records the event types published, and the events in call
+// order. While failEvents > 0, PutEvents fails and counts it down.
 type slaRecorder struct {
-	schedules  []string
 	events     []string
 	details    []types.InterlockEvent
 	order      []string
 	failEvents int
-}
-
-func (r *slaRecorder) CreateSchedule(_ context.Context, in *scheduler.CreateScheduleInput, _ ...func(*scheduler.Options)) (*scheduler.CreateScheduleOutput, error) {
-	r.schedules = append(r.schedules, aws.ToString(in.Name))
-	return &scheduler.CreateScheduleOutput{}, nil
-}
-
-func (r *slaRecorder) DeleteSchedule(context.Context, *scheduler.DeleteScheduleInput, ...func(*scheduler.Options)) (*scheduler.DeleteScheduleOutput, error) {
-	return &scheduler.DeleteScheduleOutput{}, nil
 }
 
 func (r *slaRecorder) PutEvents(_ context.Context, in *eventbridge.PutEventsInput, _ ...func(*eventbridge.Options)) (*eventbridge.PutEventsOutput, error) {
@@ -81,7 +69,6 @@ func sItem(kv ...string) map[string]ddbtypes.AttributeValue {
 // with neither a cron nor include dates gets a daily cron.
 func slaDeps(t *testing.T, trigger, jobRow string, tweak ...func(*types.PipelineConfig)) (*lambda.Deps, *storetest.Mem, *slaRecorder) {
 	t.Helper()
-	t.Setenv("SKIP_SCHEDULER", "")
 	cfg := types.PipelineConfig{
 		Pipeline: types.PipelineIdentity{ID: "p"},
 		Job:      types.JobConfig{Type: types.TriggerGlue, Config: map[string]interface{}{"jobName": "etl"}},
@@ -114,7 +101,6 @@ func slaDeps(t *testing.T, trigger, jobRow string, tweak ...func(*types.Pipeline
 	return &lambda.Deps{
 		Store:        s,
 		ConfigCache:  store.NewConfigCache(s, time.Minute),
-		Scheduler:    rec,
 		EventBridge:  rec,
 		EventBusName: "bus",
 		NowFunc:      func() time.Time { return now },
@@ -127,7 +113,7 @@ func slaDeps(t *testing.T, trigger, jobRow string, tweak ...func(*types.Pipeline
 // (firstCompletedAt at or before it). The config's deadline is 10:00 with
 // expectedDuration 30m, the RUN# row is written by hand (so the config's 09:30
 // and 10:00 apply), and every case makes its passes, two at 10:00 unless it
-// says otherwise. The watchdog creates no schedule.
+// says otherwise.
 func TestCheckSLAs(t *testing.T) {
 	at := func(day, hour, minute, second int) time.Time {
 		return time.Date(2026, 3, day, hour, minute, second, 0, time.UTC)
@@ -293,9 +279,6 @@ func TestCheckSLAs(t *testing.T) {
 			}
 			if !strings.Contains(logs.String(), tt.wantLog) {
 				t.Errorf("logs = %s, want %q", logs.String(), tt.wantLog)
-			}
-			if len(rec.schedules) != 0 {
-				t.Errorf("schedules created = %v, want none", rec.schedules)
 			}
 		})
 	}

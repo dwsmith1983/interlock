@@ -21,20 +21,18 @@ import (
 	"github.com/dwsmith1983/interlock/pkg/types"
 )
 
-// MaxPipelineIDLen is the longest pipeline ID for which every name built from
-// it fits its AWS limit with no truncation or hashing. With schedule ID
+// MaxPipelineIDLen is the longest pipeline ID. Every Step Functions execution
+// name (80) built from it fits with no truncation or hashing. With schedule ID
 // "stream", date "YYYY-MM-DDThh" (13), a 10-digit Unix time, a 3-digit rerun
-// attempt and a "-r99" retry:
-//   - EventBridge Scheduler (64): <id>-stream-<date>-sla-warning adds
-//     1+6+1+13+5+7 = 33, so the ID gets 31. This is the binding limit.
-//   - Step Functions (80): a rerun's retry
-//     <id>-stream-<date>-rerun<attempt>-<unix>-r99 adds 1+6+1+13+6+3+1+10+4
-//     = 45 (ID up to 35), and a first run's retry <id>-stream-<date>-<unix>-r99
-//     adds 36 (ID up to 44).
+// attempt and a "-r99" retry, a rerun's retry
+// <id>-stream-<date>-rerun<attempt>-<unix>-r99 adds 1+6+1+13+6+3+1+10+4 = 45
+// (ID up to 35), and a first run's retry <id>-stream-<date>-<unix>-r99 adds 36
+// (ID up to 44). It stays at 31, below the Step Functions bound of 35, on
+// purpose: raising it is a separate change.
 const MaxPipelineIDLen = 31
 
-// pipelineIDRe is the pipeline ID alphabet. It is a subset of both the Step
-// Functions and the Scheduler name alphabets.
+// pipelineIDRe is the pipeline ID alphabet. It is a subset of the Step
+// Functions name alphabet.
 var pipelineIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
 // IsPipelineID reports whether id is a valid pipeline ID: 1 to

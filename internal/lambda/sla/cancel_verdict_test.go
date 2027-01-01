@@ -44,12 +44,11 @@ func storedVerdict(mem *storetest.Mem, date string) string {
 
 // TestSLACancel_OneVerdictPerDate: a date gets one SLA verdict, from the first
 // run that yields one, and cancel records it on the date's trigger row. Only
-// SLA_MET is published. A rerun of a date with a verdict publishes nothing but
-// still deletes its schedules. A failed SLA_MET write is logged at error level
-// and does not fail the step, which would publish SLA_MET again on retry. A
-// failed SLA_BREACH write, with nothing published, is returned.
+// SLA_MET is published. A rerun of a date with a verdict publishes nothing. A
+// failed SLA_MET write is logged at error level and does not fail the step,
+// which would publish SLA_MET again on retry. A failed SLA_BREACH write, with
+// nothing published, is returned.
 func TestSLACancel_OneVerdictPerDate(t *testing.T) {
-	t.Setenv("SKIP_SCHEDULER", "")
 	const day = "2026-03-10"
 	met, breach := string(types.EventSLAMet), string(types.EventSLABreach)
 	completed, failed := types.TriggerStatusCompleted, types.TriggerStatusFailedFinal
@@ -105,9 +104,8 @@ func TestSLACancel_OneVerdictPerDate(t *testing.T) {
 			d := testDeps(fake, time.Date(2026, 3, 10, 11, 0, 0, 0, time.UTC))
 			var logs bytes.Buffer
 			d.Logger = slog.New(slog.NewTextHandler(&logs, nil))
-			sched := &deletingScheduler{}
 			eb := &countingEventBridge{err: tt.ebErr}
-			d.Scheduler, d.EventBridge, d.EventBusName = sched, eb, "test-bus"
+			d.EventBridge, d.EventBusName = eb, "test-bus"
 			input := tt.in
 			input.Mode, input.PipelineID, input.ScheduleID = "cancel", "p", "stream"
 
@@ -119,9 +117,6 @@ func TestSLACancel_OneVerdictPerDate(t *testing.T) {
 				}
 			} else if err != nil {
 				t.Fatalf("HandleSLAMonitor returned error: %v", err)
-			}
-			if len(sched.deleted) != 2 {
-				t.Errorf("deleted schedules = %v, want warning and breach", sched.deleted)
 			}
 			if !slices.Equal(eb.detailTypes, tt.wantTypes) {
 				t.Errorf("published %v, want %v", eb.detailTypes, tt.wantTypes)
@@ -143,7 +138,6 @@ func TestSLACancel_OneVerdictPerDate(t *testing.T) {
 // returned with nothing published or recorded. SLA_BREACH is recorded and not published. Without a status the
 // row's decides.
 func TestSLACancel_JudgedByRunStatus(t *testing.T) {
-	t.Setenv("SKIP_SCHEDULER", "")
 	const day = "2026-03-10"
 	met, breach := string(types.EventSLAMet), string(types.EventSLABreach)
 	completed, failed, running := types.TriggerStatusCompleted, types.TriggerStatusFailedFinal, types.TriggerStatusRunning
@@ -186,7 +180,7 @@ func TestSLACancel_JudgedByRunStatus(t *testing.T) {
 			}
 			d := testDeps(fake, time.Date(2026, 3, 10, 11, 0, 0, 0, time.UTC))
 			eb := &countingEventBridge{}
-			d.Scheduler, d.EventBridge, d.EventBusName = &deletingScheduler{}, eb, "test-bus"
+			d.EventBridge, d.EventBusName = eb, "test-bus"
 			input := lambda.SLAMonitorInput{Mode: "cancel", PipelineID: "p", ScheduleID: "stream", Date: day, BreachAt: tt.breachAt, Status: tt.status}
 
 			_, err := sla.HandleSLAMonitor(context.Background(), d, input)
@@ -217,7 +211,6 @@ func TestSLACancel_JudgedByRunStatus(t *testing.T) {
 // TestSLACancel_RerunAcrossTheBreach: a run that meets the SLA and a rerun
 // that ends after the breach, on one store, publish SLA_MET only.
 func TestSLACancel_RerunAcrossTheBreach(t *testing.T) {
-	t.Setenv("SKIP_SCHEDULER", "")
 	fake, mem := storetest.NewMem()
 	mem.Put("control", verdictRow("2026-03-10", types.TriggerStatusCompleted, ""))
 	now := time.Date(2026, 3, 10, 11, 0, 0, 0, time.UTC)

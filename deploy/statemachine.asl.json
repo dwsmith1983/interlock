@@ -1,5 +1,5 @@
 {
-  "Comment": "Interlock v2 pipeline lifecycle: evaluation, trigger, job polling, SLA monitoring via EventBridge Scheduler",
+  "Comment": "Interlock v2 pipeline lifecycle: evaluation, trigger, job polling, SLA verdict",
   "StartAt": "CheckRetryBackoff",
   "TimeoutSeconds": ${sfn_timeout_seconds},
   "States": {
@@ -502,7 +502,7 @@
     },
     "IsRetrying": {
       "Type": "Choice",
-      "Comment": "A started retry owns the SLA schedules, so skip CancelSLA",
+      "Comment": "A started retry owns the SLA verdict, so skip CancelSLA",
       "Choices": [
         {
           "Variable": "$.completeTriggerResult.status",
@@ -570,7 +570,7 @@
     },
     "CancelSLASchedules": {
       "Type": "Task",
-      "Comment": "Delete unfired SLA schedules and record final SLA outcome. Every execution comes here: an input without an SLA (empty config.sla fields) is judged by the run's RUN# row",
+      "Comment": "Record the final SLA outcome. Every execution comes here: an input without an SLA (empty config.sla fields) is judged by the run's RUN# row",
       "Resource": "${sla_monitor_arn}",
       "Parameters": {
         "mode": "cancel",

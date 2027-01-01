@@ -38,7 +38,7 @@ variable "log_retention_days" {
 }
 
 variable "watchdog_schedule" {
-  description = "EventBridge schedule expression for the watchdog (e.g., rate(5 minutes)). Keep the interval well under 6 hours, or SLA alerts can be missed"
+  description = "EventBridge schedule expression for the watchdog (e.g., rate(5 minutes)). SLA alerts go out on the first pass at or after their time, so the interval is how late one can be. Keep it well under 24 hours: a breach not sent within 24 hours of its time is never sent"
   type        = string
   default     = "rate(5 minutes)"
 }

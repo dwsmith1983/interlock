@@ -16,7 +16,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	ddbtypes "github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 	"github.com/aws/aws-sdk-go-v2/service/eventbridge"
-	"github.com/aws/aws-sdk-go-v2/service/scheduler"
 
 	"github.com/dwsmith1983/interlock/internal/lambda"
 	"github.com/dwsmith1983/interlock/internal/lambda/sla"
@@ -48,25 +47,6 @@ func (c *countingEventBridge) PutEvents(_ context.Context, in *eventbridge.PutEv
 		c.details = append(c.details, evt)
 	}
 	return &eventbridge.PutEventsOutput{}, nil
-}
-
-// deletingScheduler is a lambda.SchedulerAPI double that records the names
-// of the schedules DeleteSchedule was called for, then returns deleteErr.
-type deletingScheduler struct {
-	deleted   []string
-	deleteErr error
-}
-
-func (s *deletingScheduler) CreateSchedule(context.Context, *scheduler.CreateScheduleInput, ...func(*scheduler.Options)) (*scheduler.CreateScheduleOutput, error) {
-	return &scheduler.CreateScheduleOutput{}, nil
-}
-
-func (s *deletingScheduler) DeleteSchedule(_ context.Context, in *scheduler.DeleteScheduleInput, _ ...func(*scheduler.Options)) (*scheduler.DeleteScheduleOutput, error) {
-	s.deleted = append(s.deleted, aws.ToString(in.Name))
-	if s.deleteErr != nil {
-		return nil, s.deleteErr
-	}
-	return &scheduler.DeleteScheduleOutput{}, nil
 }
 
 // configItem builds the control-table CONFIG row that store.GetConfig expects.
@@ -128,10 +108,8 @@ func testDeps(fake *storetest.FakeDynamo, now time.Time) *lambda.Deps {
 // TestSLACancel_AppliesDeadlineDayOffset pins the SLA date on the cancel
 // path: the deadline falls sla.deadlineDayOffset days after the execution
 // date, for sensor and cron pipelines alike. SLA_MET is published and
-// SLA_BREACH is not. Every case deletes both schedules, even when the config
-// read fails.
+// SLA_BREACH is not.
 func TestSLACancel_AppliesDeadlineDayOffset(t *testing.T) {
-	t.Setenv("SKIP_SCHEDULER", "")
 	sensorCfg := func(offset int) types.PipelineConfig {
 		return types.PipelineConfig{
 			Pipeline: types.PipelineIdentity{ID: "p"},
@@ -210,8 +188,6 @@ func TestSLACancel_AppliesDeadlineDayOffset(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			fake := newFakeDynamo(t, tt.cfg, tt.cfgErr)
 			d := testDeps(fake, tt.now)
-			sched := &deletingScheduler{}
-			d.Scheduler = sched
 			eb := &countingEventBridge{}
 			d.EventBridge, d.EventBusName = eb, "test-bus"
 
@@ -223,13 +199,6 @@ func TestSLACancel_AppliesDeadlineDayOffset(t *testing.T) {
 				Deadline:         "10:00",
 				ExpectedDuration: "30m",
 			})
-			wantDeleted := []string{
-				lambda.SLAScheduleName("p", tt.scheduleID, "2026-03-10", "warning"),
-				lambda.SLAScheduleName("p", tt.scheduleID, "2026-03-10", "breach"),
-			}
-			if !slices.Equal(sched.deleted, wantDeleted) {
-				t.Errorf("deleted schedules = %v, want %v", sched.deleted, wantDeleted)
-			}
 			var wantTypes []string
 			if tt.wantPublished {
 				wantTypes = []string{tt.wantAlertType}
@@ -295,10 +264,9 @@ func TestSLACancel_NoDeadlineSkipsVerdict(t *testing.T) {
 // triggered or whose date is of the other cadence than its deadline (a relative
 // SLA still gives one). SLA_MET needs a COMPLETED trigger row, and a
 // FAILED_FINAL or RUNNING row past the breach gets SLA_BREACH. A trigger read
-// that fails is returned. Only SLA_MET is published. Both schedules are deleted first, whatever the deletes return, and
-// the output is the same whether or not a verdict is published.
+// that fails is returned. Only SLA_MET is published, and the output is the
+// same whether or not a verdict is published.
 func TestSLACancel_Verdict(t *testing.T) {
-	t.Setenv("SKIP_SCHEDULER", "")
 	now := time.Date(2026, 3, 10, 11, 0, 0, 0, time.UTC)
 	met, breach := string(types.EventSLAMet), string(types.EventSLABreach)
 	type in = lambda.SLAMonitorInput
@@ -318,19 +286,17 @@ func TestSLACancel_Verdict(t *testing.T) {
 	relativeRun.MaxDuration, relativeRun.SensorArrivalAt = "2h", "2026-03-10T08:00:00Z"
 
 	tests := []struct {
-		name        string
-		in          lambda.SLAMonitorInput
-		noScheduler bool
-		deleteErr   error
-		ebErr       error
-		neverRan    bool   // an empty store with no trigger row
-		status      string // the trigger row's status in a store holding only that row
-		triggerErr  error  // every store read fails with this
-		wantErr     string
-		want        lambda.SLAMonitorOutput
-		wantTypes   []string
-		now         time.Time // zero means 11:00
-		offset      int       // the stored config's deadlineDayOffset
+		name       string
+		in         lambda.SLAMonitorInput
+		ebErr      error
+		neverRan   bool   // an empty store with no trigger row
+		status     string // the trigger row's status in a store holding only that row
+		triggerErr error  // every store read fails with this
+		wantErr    string
+		want       lambda.SLAMonitorOutput
+		wantTypes  []string
+		now        time.Time // zero means 11:00
+		offset     int       // the stored config's deadlineDayOffset
 	}{
 		{name: "met", in: metIn, want: metOut, wantTypes: []string{met}},
 		{name: "past breach", in: in{BreachAt: "2026-03-10T10:00:00Z"}, want: verdict(breach, "", "2026-03-10T10:00:00Z")},
@@ -343,8 +309,6 @@ func TestSLACancel_Verdict(t *testing.T) {
 			name: "echoes the given times", in: in{WarningAt: "2099-01-01T00:00:00Z", BreachAt: "2099-01-01T01:00:00Z"},
 			want: verdict(met, "2099-01-01T00:00:00Z", "2099-01-01T01:00:00Z"), wantTypes: []string{met},
 		},
-		{name: "no scheduler", in: metIn, noScheduler: true, want: metOut, wantTypes: []string{met}},
-		{name: "delete error still publishes", in: metIn, deleteErr: errors.New("internal service error"), want: metOut, wantTypes: []string{met}},
 		{
 			name: "publish error", in: metIn, ebErr: errors.New("EventBridge unavailable"),
 			wantErr: "publish SLA cancel verdict: publish SLA_MET event: EventBridge unavailable",
@@ -423,10 +387,6 @@ func TestSLACancel_Verdict(t *testing.T) {
 				}}
 			}
 			d := testDeps(fake, cmp.Or(tt.now, now))
-			sched := &deletingScheduler{deleteErr: tt.deleteErr}
-			if !tt.noScheduler {
-				d.Scheduler = sched
-			}
 			eb := &countingEventBridge{err: tt.ebErr}
 			d.EventBridge, d.EventBusName = eb, "test-bus"
 			input := tt.in
@@ -437,16 +397,6 @@ func TestSLACancel_Verdict(t *testing.T) {
 
 			out, err := sla.HandleSLAMonitor(context.Background(), d, input)
 
-			var wantDeleted []string
-			if !tt.noScheduler {
-				wantDeleted = []string{
-					lambda.SLAScheduleName(input.PipelineID, "stream", input.Date, "warning"),
-					lambda.SLAScheduleName(input.PipelineID, "stream", input.Date, "breach"),
-				}
-			}
-			if !slices.Equal(sched.deleted, wantDeleted) {
-				t.Errorf("deleted schedules = %v, want %v", sched.deleted, wantDeleted)
-			}
 			if tt.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.wantErr) || out != (lambda.SLAMonitorOutput{}) {
 					t.Fatalf("cancel = %+v, %v, want an empty output and an error containing %q", out, err, tt.wantErr)

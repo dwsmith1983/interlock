@@ -76,7 +76,6 @@ This provisions:
 - 1 Step Functions state machine
 - 1 EventBridge custom event bus
 - EventBridge schedule for the watchdog
-- EventBridge Scheduler group for the SLA schedules
 - EventBridge rules that send problem events to SNS topics by criticality, one per level that has topics in `alert_sns_topic_arns`
 - IAM roles with least-privilege policies
 - SQS alert queue for the alert-dispatcher
@@ -135,5 +134,4 @@ This table lists the main variables. The trigger permissions, Slack, encryption 
 | `event_bus_arn` | ARN of the EventBridge event bus |
 | `sfn_arn` | ARN of the pipeline state machine |
 | `sfn_name` | Name of the pipeline state machine |
-| `scheduler_group_name` | Name of the EventBridge Scheduler group for SLA alerts |
 | `sla_monitor_arn` | ARN of the SLA monitor Lambda function |

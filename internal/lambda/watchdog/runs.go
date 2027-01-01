@@ -151,9 +151,9 @@ func reconcilePipelineRuns(ctx context.Context, d *lambda.Deps, id string, cfg *
 		switch {
 		case isExpected && sameRun(row, want):
 		case isExpected:
-			err = changeRun(ctx, d, id, row.RunKey, "rewritten", unscheduleIDs(cfg, row, &want), now, func() error { return d.Store.WriteRun(ctx, id, want) })
+			err = changeRun(ctx, d, id, row.RunKey, "rewritten", func() error { return d.Store.WriteRun(ctx, id, want) })
 		case !anyPassed(row, now):
-			err = changeRun(ctx, d, id, row.RunKey, "deleted", unscheduleIDs(cfg, row, nil), now, func() error { return d.Store.DeleteRun(ctx, id, row.RunKey) })
+			err = changeRun(ctx, d, id, row.RunKey, "deleted", func() error { return d.Store.DeleteRun(ctx, id, row.RunKey) })
 		}
 		if err != nil {
 			errs = append(errs, err)
@@ -191,54 +191,14 @@ func startedRuns(ctx context.Context, d *lambda.Deps, id, fromDate, toDate strin
 	return started, nil
 }
 
-// unscheduleIDs returns the schedule ids whose SLA schedules (warning and
-// breach) are deleted before row is rewritten as want, or deleted when want
-// is nil. A row written by hand (no scheduledFrom) says nothing of the
-// schedules made from the config, and a run deleted with SLA times or
-// rewritten with other ones can have schedules at the old times, so these get
-// both ids. A run with no SLA times on either side has no schedules, since
-// the schedules of a row the schedule wrote are made at its own SLA times. One
-// whose SLA times stay keeps its schedules under the id its config gives, and
-// loses those under the other id, which a cron and include switch leaves
-// behind to alert a second time. The deadline and timezone a schedule carries
-// are only shown in its alert, and its breach time is the row's, so equal
-// times are enough to keep it.
-func unscheduleIDs(cfg *types.PipelineConfig, row types.RunRecord, want *types.RunRecord) []string {
-	hasSLA := func(r types.RunRecord) bool { return r.SLAWarningAt != nil || r.SLABreachAt != nil }
-	switch {
-	case row.ScheduledFrom == "" || (want == nil && hasSLA(row)):
-		return slices.Clone(lambda.ScheduleIDs)
-	case want == nil || (!hasSLA(row) && !hasSLA(*want)):
-		return nil
-	case sameTime(row.SLAWarningAt, want.SLAWarningAt) && sameTime(row.SLABreachAt, want.SLABreachAt):
-		current := lambda.ResolveScheduleID(cfg)
-		return slices.DeleteFunc(slices.Clone(lambda.ScheduleIDs), func(s string) bool { return s == current })
-	}
-	return slices.Clone(lambda.ScheduleIDs)
-}
-
 // changeRun applies the row's rewrite or delete (apply), named by change,
 // unless the run has a TRIGGER# row by now. A run that starts after that read
-// can still have its row changed. The run's SLA schedules under scheduleIDs
-// are deleted first, dry runs included, and the row stays as it was if one of
-// those deletes fails. None are deleted for a run dated past
-// runKeysDaysAhead, because none are created for it. key is one that ListRuns
-// returned, so the names deleted hold only a valid run key.
-func changeRun(ctx context.Context, d *lambda.Deps, id, key, change string, scheduleIDs []string, now time.Time, apply func() error) error {
+// can still have its row changed.
+func changeRun(ctx context.Context, d *lambda.Deps, id, key, change string, apply func() error) error {
 	for _, scheduleID := range lambda.ScheduleIDs {
 		tr, err := d.Store.GetTrigger(ctx, id, scheduleID, key)
 		if err != nil || tr != nil {
 			return err
-		}
-	}
-	lastDate := now.AddDate(0, 0, runKeysDaysAhead).Format("2006-01-02")
-	if key[:len(lastDate)] <= lastDate {
-		var errs []error
-		for _, scheduleID := range scheduleIDs {
-			errs = append(errs, lambda.DeleteSLASchedules(ctx, d, id, scheduleID, key))
-		}
-		if err := errors.Join(errs...); err != nil {
-			return fmt.Errorf("run %s left as it was: %w", key, err)
 		}
 	}
 	if err := apply(); err != nil {

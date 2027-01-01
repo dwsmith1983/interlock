@@ -55,7 +55,7 @@ use your own pipeline ID. The nightly job runs the whole suite on one stack.
   the next New York spring-forward day, so later scenarios start after it.
 - Scenarios run serially, never with `t.Parallel`. `make e2e` and CI run
   them in source order, without `-shuffle`, but do not depend on that order:
-  read only your own pipeline's events, alerts and schedules.
+  read only your own pipeline's events and alerts.
 - Wait for a run's effects by pipeline and run date: `waitEvents`,
   `waitAlerts` and `waitSNS` take the date and read that date's events,
   alerts and summaries with the dateless ones (such as a `SENSOR_INVALID`
@@ -390,9 +390,8 @@ code path first and assert the exact values it produces.
   started while the completed run's row keeps its time, `SCHEDULE_MISSED` for
   a date comes at the next day's cron time, and a job that starts after it
   completes with no second alert. Not run: the time budget and its WARN, a
-  row deleted because the schedule dropped its date, the SLA schedules a
-  rewrite or delete removes, hourly crons, include dates, and a row written
-  by hand that a pass rewrites. Unit tests cover these.
+  row deleted because the schedule dropped its date, hourly crons, include
+  dates, and a row written by hand that a pass rewrites. Unit tests cover these.
 - Part of Slack delivery. `TestScenarioSlackThreads` checks one post per alert
   with its text, token and channel, a date's second alert replying in its
   thread, and dateless `CONFIG_INVALID` alerts sharing a thread of their own,

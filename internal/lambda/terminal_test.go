@@ -16,8 +16,8 @@ import (
 	"github.com/dwsmith1983/interlock/pkg/types"
 )
 
-// TestRunFinished covers the rule the SLA paths share: a trigger row's status
-// decides, whatever the job log says (the newest job row of a RUNNING date is
+// TestRunFinished covers the rule the watchdog reminders use: a trigger row's
+// status decides, whatever the job log says (the newest job row of a RUNNING date is
 // often an earlier run's), and the job log decides only when there is no
 // trigger row.
 func TestRunFinished(t *testing.T) {
@@ -117,48 +117,6 @@ func TestEvaluationReleased(t *testing.T) {
 
 			if got := lambda.EvaluationReleased(context.Background(), d, "p", "s", date); got != tt.want {
 				t.Fatalf("EvaluationReleased = %v, want %v", got, tt.want)
-			}
-		})
-	}
-}
-
-// TestSLAAlertsOver: a date with an SLA verdict gets no more SLA alerts, even
-// while a rerun holds its row RUNNING; without one RunFinished decides.
-func TestSLAAlertsOver(t *testing.T) {
-	const date = "2026-03-01"
-	tests := []struct {
-		name, trigger, verdict, jobRow string // no trigger means no trigger row
-		want                           bool
-		wantReason                     string
-	}{
-		{name: "RunningWithMet", trigger: types.TriggerStatusRunning, verdict: string(types.EventSLAMet), want: true, wantReason: "date already has an SLA verdict"},
-		{name: "RunningWithBreach", trigger: types.TriggerStatusRunning, verdict: string(types.EventSLABreach), want: true, wantReason: "date already has an SLA verdict"},
-		{name: "RunningWithout", trigger: types.TriggerStatusRunning, jobRow: types.JobEventSuccess},
-		{name: "CompletedWithout", trigger: types.TriggerStatusCompleted, want: true, wantReason: "pipeline already finished"},
-		{name: "CompletedWithMet", trigger: types.TriggerStatusCompleted, verdict: string(types.EventSLAMet), want: true, wantReason: "date already has an SLA verdict"},
-		{name: "NoTriggerTerminalRow", jobRow: types.JobEventSuccess, want: true, wantReason: "terminal joblog event found"},
-		{name: "NoTriggerNoRows"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			fake, mem := storetest.NewMem()
-			if tt.jobRow != "" {
-				mem.Put("joblog", map[string]ddbtypes.AttributeValue{
-					"PK":    &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK("p")},
-					"SK":    &ddbtypes.AttributeValueMemberS{Value: types.JobSK("s", date, "1772366400000")},
-					"event": &ddbtypes.AttributeValueMemberS{Value: tt.jobRow},
-				})
-			}
-			var tr *types.ControlRecord
-			if tt.trigger != "" {
-				tr = &types.ControlRecord{PK: types.PipelinePK("p"), SK: types.TriggerSK("s", date), Status: tt.trigger, SLAVerdict: tt.verdict}
-			}
-			d := &lambda.Deps{Store: storetest.NewStore(fake), Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
-
-			over, reason := lambda.SLAAlertsOver(context.Background(), d, tr, "p", "s", date)
-
-			if over != tt.want || reason != tt.wantReason {
-				t.Fatalf("SLAAlertsOver = %v (%q), want %v (%q)", over, reason, tt.want, tt.wantReason)
 			}
 		})
 	}

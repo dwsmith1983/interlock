@@ -186,7 +186,7 @@ Processes messages from the SQS alert queue. Formats pipeline events into Slack 
 
 ## Step Functions State Machine
 
-The state machine orchestrates the pipeline lifecycle as a sequential flow. A global `TimeoutSeconds` (configurable via the `sfn_timeout_seconds` Terraform variable, default 4h) caps the entire execution time as a hard safety bound. SLA monitoring is handled by EventBridge Scheduler rather than a parallel branch.
+The state machine orchestrates the pipeline lifecycle as a sequential flow. A global `TimeoutSeconds` (configurable via the `sfn_timeout_seconds` Terraform variable, default 4h) caps the entire execution time as a hard safety bound. The watchdog sends the SLA warnings and breaches; the state machine has no parallel SLA branch.
 
 ### State Flow
 
@@ -229,7 +229,7 @@ Evaluate, ValidationExhausted or CheckJob fails after its retries
 4. **WaitInterval** — configurable delay between evaluation attempts
 5. **IncrementElapsed** — track total elapsed time via `States.MathAdd`
 6. **CheckWindowExhausted** — if elapsed >= window, go to ValidationExhausted
-7. **ValidationExhausted**: end the execution without SLA cleanup, since no job ran. Before the cutoff, a first run is released (`evaluation-released` joblog row, trigger row deleted, `EVALUATION_RELEASED`), so a later sensor write or watchdog pass can start it again and its SLA schedules still fire. For a rerun it publishes `VALIDATION_EXHAUSTED` and sets `FAILED_FINAL`, and sla-monitor suppresses the unfired SLA schedules because the run is finished. At or after the cutoff it publishes `SENSOR_DEADLINE_EXPIRED` and then sets `FAILED_FINAL`
+7. **ValidationExhausted**: end the execution without SLA cleanup, since no job ran. Before the cutoff, a first run is released (`evaluation-released` joblog row, trigger row deleted, `EVALUATION_RELEASED`), so a later sensor write or watchdog pass can start it again, and the watchdog still sends its SLA alerts. For a rerun it publishes `VALIDATION_EXHAUSTED` and sets `FAILED_FINAL`. At or after the cutoff it publishes `SENSOR_DEADLINE_EXPIRED` and then sets `FAILED_FINAL`
 
 ### Trigger and Job Polling (17 states)
 
@@ -261,7 +261,7 @@ Every execution that ends without starting a retry runs the cleanup. The input a
 
 ### Infrastructure Failures (1 state)
 
-1. **RecordInfraFailure**: after Evaluate, ValidationExhausted or CheckJob fails, invoke orchestrator with `mode=infra-failure` (publishes `INFRA_FAILURE` and sets the trigger row `FAILED_FINAL`; a `RERUN_REQUEST` runs the date again), then go to InfraFailure. It skips the SLA cleanup: sla-monitor suppresses the unfired SLA schedules because the run is finished. If it fails itself, the row stays `RUNNING` and the watchdog closes it with `SFN_TIMEOUT` once its stale deadline passes
+1. **RecordInfraFailure**: after Evaluate, ValidationExhausted or CheckJob fails, invoke orchestrator with `mode=infra-failure` (publishes `INFRA_FAILURE` and sets the trigger row `FAILED_FINAL`; a `RERUN_REQUEST` runs the date again), then go to InfraFailure. It skips the SLA verdict. If it fails itself, the row stays `RUNNING` and the watchdog closes it with `SFN_TIMEOUT` once its stale deadline passes
 
 ### Terminal States (4 states)
 
@@ -296,7 +296,7 @@ The Terraform module creates CloudWatch alarms across six categories to monitor 
 |---|---|---|---|
 | Lambda errors | 6 (one per function) | `Errors` | `>= 1` per 5-minute period |
 | SFN failures | 1 (pipeline state machine) | `ExecutionsFailed` | `>= 1` per 5-minute period |
-| DLQ depth | 6 (control, joblog, alert, event-sink, event-sink delivery and SLA schedule queues) | `ApproximateNumberOfMessagesVisible` | `>= 1` |
+| DLQ depth | 5 (control, joblog, alert, event-sink and event-sink delivery queues) | `ApproximateNumberOfMessagesVisible` | `>= 1` |
 | Stream iterator age | 1 (stream-router, covers the control and joblog streams) | `IteratorAge` | `>= 300,000ms` (5 min) |
 | Alert rule delivery | 3 (`alert_events`, `alert_bad_run_row` and `cw_alarm_alert` rules to the alert queue), plus one per level rule of `alert_sns_topic_arns` | `FailedInvocations` | `>= 1` per 5-minute period |
 | Watchdog heartbeat | 1 (watchdog function, fires when it stops running) | `Invocations` | `< 1` per 5-minute period for `watchdog_heartbeat_minutes` (default 15); no data counts as breaching |
@@ -332,8 +332,8 @@ Each Lambda function has its own IAM role with least-privilege policies:
 |---|---|---|---|
 | stream-router | Read/write control, joblog, rerun + stream access | PutEvents | `states:StartExecution`, SQS SendMessage (DLQs) |
 | orchestrator | Read/write control, joblog, rerun | PutEvents | `states:StartExecution` (failure retries), conditional trigger permissions (Glue, EMR, etc.) |
-| sla-monitor | Read control, joblog; `PutItem` (`PROBLEM#` rows) and `UpdateItem` (`slaVerdict` on `TRIGGER#` rows) in control only | PutEvents | `scheduler:CreateSchedule`, `scheduler:DeleteSchedule`, `scheduler:GetSchedule`, `iam:PassRole` on the Scheduler role, SQS SendMessage (SLA schedule DLQ) |
-| watchdog | Read control, joblog (no Scan); write and delete in control only | PutEvents | `states:StartExecution` (reconciliation), `scheduler:CreateSchedule`, `scheduler:DeleteSchedule` (SLA schedules), `iam:PassRole` on the Scheduler role |
+| sla-monitor | Read control, joblog; `UpdateItem` (`slaVerdict` on `TRIGGER#` rows) in control only | PutEvents | -- |
+| watchdog | Read control, joblog (no Scan); write and delete in control only | PutEvents | `states:StartExecution` (reconciliation) |
 | event-sink | Write events table | -- | SQS SendMessage (its DLQ) |
 | alert-dispatcher | Read/write events table (thread storage) | -- | SQS ReceiveMessage/DeleteMessage/GetQueueAttributes/ChangeMessageVisibility, conditional `secretsmanager:GetSecretValue` |
 
@@ -359,10 +359,9 @@ deploy/
     ├── eventbridge.tf       # Custom bus, watchdog schedule, event-sink, alert and alarm rules, sns-<level> rules and their SNS targets, event-sink delivery DLQ
     ├── alerting.tf          # SQS alert queue, its DLQ and the alert-dispatcher mapping
     ├── cloudwatch.tf        # CloudWatch alarms
-    ├── scheduler.tf         # SLA schedule group, Scheduler role, schedule permissions
     ├── config_loader.tf     # Pipeline YAML loading, mapping file checks and the mapping row
     ├── variables.tf         # Input variables
-    ├── outputs.tf           # Table names and ARNs, bus, state machine, schedule group, sla-monitor ARN
+    ├── outputs.tf           # Table names and ARNs, bus, state machine, sla-monitor ARN
     ├── modules/
     │   ├── pipeline/        # One team-owned pipeline's CONFIG row, written from the team's own Terraform
     │   └── pipeline-checks/ # The checks a pipeline file must pass, shared by config_loader.tf and modules/pipeline

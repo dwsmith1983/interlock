@@ -14,7 +14,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	ddbtypes "github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 
-	lambda "github.com/dwsmith1983/interlock/internal/lambda"
 	"github.com/dwsmith1983/interlock/internal/store/storetest"
 	"github.com/dwsmith1983/interlock/pkg/types"
 )
@@ -113,7 +112,7 @@ func TestReconcileRuns_BudgetStop(t *testing.T) {
 			for _, id := range []string{"a", "b", "c"} {
 				must(t, d.Store.WriteRun(context.Background(), id, runFrom(t, &old, "2026-03-12")))
 			}
-			d.Scheduler.(*runsScheduler).calls = nil
+			writesOf(d).calls = nil
 			queried := watchRunQueries(t, fake, func(ctx context.Context) error {
 				<-ctx.Done()
 				return tt.answer(ctx)
@@ -133,7 +132,7 @@ func TestReconcileRuns_BudgetStop(t *testing.T) {
 			if line := fmt.Sprintf(`level=WARN msg="run reconciliation stopped for its time budget" pipelinesLeft=%d`, tt.left); strings.Count(logs.String(), line) != 1 {
 				t.Errorf("logs = %s, want one line with %s", logs, line)
 			}
-			if calls := d.Scheduler.(*runsScheduler).calls; len(calls) != 0 {
+			if calls := writesOf(d).calls; len(calls) != 0 {
 				t.Errorf("calls %v, want none", calls)
 			}
 		})
@@ -202,23 +201,4 @@ func TestReconcileRuns_ParentDone(t *testing.T) {
 			t.Errorf("logs = %s, want %s2 and no time budget stop", logs, stopped)
 		}
 	})
-}
-
-// TestUnscheduleIDs_OwnSlice: changing the ids returned leaves
-// lambda.ScheduleIDs as it was.
-func TestUnscheduleIDs_OwnSlice(t *testing.T) {
-	saved := slices.Clone(lambda.ScheduleIDs)
-	t.Cleanup(func() { copy(lambda.ScheduleIDs, saved) })
-	cfg, breach := runsConfig("p"), march(13, 10)
-	row := types.RunRecord{RunKey: "2026-03-12", ScheduledFrom: "x", SLABreachAt: &breach}
-	for name, want := range map[string]*types.RunRecord{"written by hand": nil, "deleted": nil, "SLA changed": {RunKey: "2026-03-12"}} {
-		r := row
-		if name == "written by hand" {
-			r.ScheduledFrom = ""
-		}
-		unscheduleIDs(&cfg, r, want)[0] = "changed"
-		if !slices.Equal(lambda.ScheduleIDs, saved) {
-			t.Fatalf("%s: lambda.ScheduleIDs = %v, want %v", name, lambda.ScheduleIDs, saved)
-		}
-	}
 }

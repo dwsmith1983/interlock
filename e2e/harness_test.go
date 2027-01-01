@@ -3,8 +3,8 @@
 // Package e2e drives the deployed Lambdas on LocalStack through the compose
 // stack in docker-compose.yml (run it with `make e2e`). The helpers below
 // write the inputs a producer would write, move the mock clock, stand in for
-// the EventBridge rule and Scheduler the e2e deploy leaves out, and read back
-// what the Lambdas did.
+// the EventBridge rule the e2e deploy leaves out, and read back what the
+// Lambdas did.
 //
 // Every scenario shares one stack and one forward-only clock. So each
 // scenario uses its own pipeline ID and its own simulated day, scenarios run

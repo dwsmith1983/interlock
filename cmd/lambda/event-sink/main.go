@@ -51,7 +51,7 @@ func main() {
 		EventsTTLDays: ttlDays,
 		Logger:        logger,
 	}
-	ilambda.ApplyE2EHooks(deps, cfg)
+	ilambda.ApplyE2EHooks(deps)
 
 	lambda.Start(func(ctx context.Context, input ilambda.EventBridgeInput) error {
 		return sink.HandleEventSink(ctx, deps, input)

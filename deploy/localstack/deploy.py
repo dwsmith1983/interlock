@@ -6,15 +6,11 @@ names, stream view types, batch sizes, and Lambda env vars match the production
 shape so code behaves the same locally.
 
 Skipped relative to production (Pro-only or not useful locally):
-  - EventBridge Scheduler (Pro-only). The sla-monitor and watchdog Lambdas get
-    SKIP_SCHEDULER=true so their schedule-creation paths no-op (except under
-    --e2e, below).
   - CloudWatch alarms / alarm-driven EventBridge rules.
   - KMS-encrypted SQS queues (LocalStack community uses a stubbed KMS).
 
 `deploy --e2e` targets Lambdas built with EXTRA_TAGS=e2e: every Lambda reads
-time from the mock server (E2E_MOCK_URL), schedules land in the schedules
-table instead of EventBridge Scheduler, and the watchdog rule is left out
+time from the mock server (E2E_MOCK_URL), and the watchdog rule is left out
 because the e2e harness invokes the watchdog itself. The alert-dispatcher gets
 a dummy Slack token, posts to the mock's Slack API and waits at most
 E2E_ALERT_RETRY_MAX_SECONDS between tries of a refused post, and the alert
@@ -90,8 +86,6 @@ TABLE_CONTROL = f"{PREFIX}-control"
 TABLE_JOBLOG = f"{PREFIX}-joblog"
 TABLE_EVENTS = f"{PREFIX}-events"
 TABLE_RERUN = f"{PREFIX}-rerun"
-# e2e only: stands in for EventBridge Scheduler (see internal/e2ehooks)
-TABLE_SCHEDULES = f"{PREFIX}-schedules"
 
 # e2e only: the mock clock and job server, as Lambdas reach it
 E2E_MOCK_URL = os.environ.get("E2E_MOCK_URL", "http://mock:8080")
@@ -397,28 +391,9 @@ def ensure_tables() -> dict[str, str]:
     return stream_arns
 
 
-def ensure_schedules_table() -> None:
-    """Create the e2e schedules table: hash key `name` only, no stream, no TTL."""
-    ddb = _client("dynamodb")
-    try:
-        ddb.create_table(
-            TableName=TABLE_SCHEDULES,
-            BillingMode="PAY_PER_REQUEST",
-            KeySchema=[{"AttributeName": "name", "KeyType": "HASH"}],
-            AttributeDefinitions=[{"AttributeName": "name", "AttributeType": "S"}],
-        )
-        print(f"  [ddb] created table {TABLE_SCHEDULES}")
-    except ClientError as e:
-        if e.response["Error"]["Code"] != "ResourceInUseException":
-            raise
-        print(f"  [ddb] table {TABLE_SCHEDULES} already exists")
-    waiter = ddb.get_waiter("table_exists")
-    waiter.wait(TableName=TABLE_SCHEDULES, WaiterConfig={"Delay": 1, "MaxAttempts": 30})
-
-
 def delete_tables() -> None:
     ddb = _client("dynamodb")
-    for table_name in (TABLE_CONTROL, TABLE_JOBLOG, TABLE_RERUN, TABLE_EVENTS, TABLE_SCHEDULES):
+    for table_name in (TABLE_CONTROL, TABLE_JOBLOG, TABLE_RERUN, TABLE_EVENTS):
         try:
             ddb.delete_table(TableName=table_name)
             print(f"  [ddb] deleted table {table_name}")
@@ -645,15 +620,16 @@ def ensure_watchdog_schedule(watchdog_arn: str) -> None:
     """Create a 1-minute EventBridge schedule rule for the watchdog Lambda.
 
     This replaces the production Terraform ``aws_cloudwatch_event_rule`` for
-    the watchdog. Running every minute in LocalStack ensures the watchdog
-    fires during the E2E test window.
+    the watchdog on a plain local deploy, where the watchdog also sends the
+    SLA alerts. An ``--e2e`` deploy skips the rule: the harness invokes the
+    watchdog itself.
     """
     events = _client("events")
     events.put_rule(
         Name=RULE_WATCHDOG_SCHEDULE,
         ScheduleExpression="rate(1 minute)",
         State="ENABLED",
-        Description="Invoke watchdog Lambda every minute for local E2E testing",
+        Description="Invoke the watchdog Lambda every minute on a local deploy",
     )
     events.put_targets(
         Rule=RULE_WATCHDOG_SCHEDULE,
@@ -749,28 +725,6 @@ def _lambda_env(
         # Production never sets this; SSRF protection stays active in real AWS.
         base["DISABLE_SSRF_PROTECTION"] = "true"
 
-    if handler in ("sla-monitor", "watchdog") and not e2e:
-        # EventBridge Scheduler is Pro-only, so outside e2e both Lambdas that
-        # create schedules are told to no-op those paths.
-        base["SKIP_SCHEDULER"] = "true"
-    if handler == "sla-monitor" or (e2e and handler == "watchdog"):
-        # Under e2e both Lambdas that schedule write to the schedules table
-        # instead and need a target and role to record. Dummy ARNs satisfy
-        # the envcheck guard so sla-monitor can boot on LocalStack Community.
-        base["SLA_MONITOR_ARN"] = (
-            f"arn:aws:lambda:{REGION}:{DUMMY_ACCOUNT_ID}:function:{PREFIX}-sla-monitor"
-        )
-        base["SCHEDULER_ROLE_ARN"] = (
-            f"arn:aws:iam::{DUMMY_ACCOUNT_ID}:role/dummy-scheduler-role"
-        )
-        base["SCHEDULER_GROUP_NAME"] = "default"
-    if handler == "watchdog":
-        # The watchdog creates the SLA schedules, so envcheck requires their
-        # DLQ, e2e or not. Nothing sends to it here (no Scheduler, and the
-        # harness invokes sla-monitor directly), so the queue is not created.
-        base["SLA_SCHEDULE_DLQ_ARN"] = (
-            f"arn:aws:sqs:{REGION}:{DUMMY_ACCOUNT_ID}:{PREFIX}-sla-schedule-dlq"
-        )
     if handler == "alert-dispatcher":
         base["ALERT_QUEUE_URL"] = alert_queue_url
         # Outside e2e there is no Slack token, so the dispatcher runs in
@@ -785,7 +739,6 @@ def _lambda_env(
 
     if e2e:
         base["E2E_CLOCK_URL"] = f"{E2E_MOCK_URL}/clock"
-        base["E2E_SCHEDULE_TABLE"] = TABLE_SCHEDULES
         base["JOB_CHECK_INTERVAL_SECONDS"] = E2E_JOB_CHECK_INTERVAL_SECONDS
         base["RETRY_DELAY_MAX_SECONDS"] = E2E_RETRY_DELAY_MAX_SECONDS
 
@@ -1036,8 +989,6 @@ def cmd_deploy(e2e: bool = False) -> None:
 
     print("--> DynamoDB tables")
     stream_arns = ensure_tables()
-    if e2e:
-        ensure_schedules_table()
 
     print("--> SQS queue")
     alert_queue_url, alert_queue_arn = ensure_alert_queue()
@@ -1123,10 +1074,10 @@ def cmd_smoke() -> None:
         print(f"  FAIL: expected {expected_fns}, got {interlock_fns}")
         sys.exit(1)
 
-    # 2. 4 DynamoDB tables present (the e2e schedules table is not counted)
+    # 2. 4 DynamoDB tables present
     ddb = _client("dynamodb")
     tables = ddb.list_tables().get("TableNames", [])
-    interlock_tables = sorted(t for t in tables if PREFIX in t and t != TABLE_SCHEDULES)
+    interlock_tables = sorted(t for t in tables if PREFIX in t)
     expected_tables = sorted([TABLE_CONTROL, TABLE_JOBLOG, TABLE_EVENTS, TABLE_RERUN])
     print(f"  [ddb] found {len(interlock_tables)} tables: {interlock_tables}")
     if interlock_tables != expected_tables:

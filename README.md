@@ -405,10 +405,10 @@ interlock/
 │   │   ├── orchestrator/    # Evaluate, trigger, check-job handlers
 │   │   ├── stream/          # DynamoDB stream routing, reruns, post-run
 │   │   ├── watchdog/        # Stale trigger + missed schedule detection
-│   │   ├── sla/             # SLA fire-alert and cancel handlers
+│   │   ├── sla/             # SLA verdict (cancel) handler
 │   │   ├── alert/           # Slack notification formatting
 │   │   └── sink/            # EventBridge event persistence
-│   ├── e2ehooks/            # Test clock and scheduler hooks, linked only into -tags e2e builds
+│   ├── e2ehooks/            # Test clock hook, linked only into -tags e2e builds
 │   ├── telemetry/           # OpenTelemetry provider setup
 │   ├── client/              # Circuit breaker for external HTTP calls
 │   ├── resilience/          # Exponential backoff retry with jitter

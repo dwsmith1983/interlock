@@ -224,13 +224,10 @@ resource "aws_lambda_function" "sla_monitor" {
 
   environment {
     variables = {
-      CONTROL_TABLE        = aws_dynamodb_table.control.name
-      JOBLOG_TABLE         = aws_dynamodb_table.joblog.name
-      RERUN_TABLE          = aws_dynamodb_table.rerun.name
-      EVENT_BUS_NAME       = aws_cloudwatch_event_bus.interlock.name
-      SLA_MONITOR_ARN      = "arn:aws:lambda:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:function:${var.environment}-interlock-sla-monitor"
-      SCHEDULER_ROLE_ARN   = aws_iam_role.scheduler_sla.arn
-      SCHEDULER_GROUP_NAME = aws_scheduler_schedule_group.sla.name
+      CONTROL_TABLE  = aws_dynamodb_table.control.name
+      JOBLOG_TABLE   = aws_dynamodb_table.joblog.name
+      RERUN_TABLE    = aws_dynamodb_table.rerun.name
+      EVENT_BUS_NAME = aws_cloudwatch_event_bus.interlock.name
     }
   }
 
@@ -255,16 +252,12 @@ resource "aws_lambda_function" "watchdog" {
 
   environment {
     variables = {
-      CONTROL_TABLE        = aws_dynamodb_table.control.name
-      JOBLOG_TABLE         = aws_dynamodb_table.joblog.name
-      RERUN_TABLE          = aws_dynamodb_table.rerun.name
-      STATE_MACHINE_ARN    = aws_sfn_state_machine.pipeline.arn
-      EVENT_BUS_NAME       = aws_cloudwatch_event_bus.interlock.name
-      SLA_MONITOR_ARN      = aws_lambda_function.sla_monitor.arn
-      SCHEDULER_ROLE_ARN   = aws_iam_role.scheduler_sla.arn
-      SCHEDULER_GROUP_NAME = aws_scheduler_schedule_group.sla.name
-      SLA_SCHEDULE_DLQ_ARN = aws_sqs_queue.sla_schedule_dlq.arn
-      SFN_TIMEOUT_SECONDS  = tostring(var.sfn_timeout_seconds)
+      CONTROL_TABLE       = aws_dynamodb_table.control.name
+      JOBLOG_TABLE        = aws_dynamodb_table.joblog.name
+      RERUN_TABLE         = aws_dynamodb_table.rerun.name
+      STATE_MACHINE_ARN   = aws_sfn_state_machine.pipeline.arn
+      EVENT_BUS_NAME      = aws_cloudwatch_event_bus.interlock.name
+      SFN_TIMEOUT_SECONDS = tostring(var.sfn_timeout_seconds)
     }
   }
 
@@ -344,9 +337,8 @@ resource "aws_iam_role_policy" "dynamodb_watchdog" {
 }
 
 # -----------------------------------------------------------------------------
-# DynamoDB sla-monitor: read control + joblog for alert suppression; put the
-# problem rows its SLA_BREACH events open and record the SLA verdict on
-# trigger rows in the control table
+# DynamoDB sla-monitor: read control + joblog to judge a run's SLA and record
+# the verdict on trigger rows in the control table
 # -----------------------------------------------------------------------------
 
 data "aws_iam_policy_document" "dynamodb_sla_read" {
@@ -360,12 +352,6 @@ data "aws_iam_policy_document" "dynamodb_sla_read" {
       aws_dynamodb_table.control.arn,
       aws_dynamodb_table.joblog.arn,
     ]
-  }
-
-  statement {
-    sid       = "PutProblemRows"
-    actions   = ["dynamodb:PutItem"]
-    resources = [aws_dynamodb_table.control.arn]
   }
 
   statement {
@@ -438,23 +424,6 @@ resource "aws_iam_role_policy" "event_sink_dlq" {
       Effect   = "Allow"
       Action   = ["sqs:SendMessage"]
       Resource = [aws_sqs_queue.event_sink_dlq.arn]
-    }]
-  })
-}
-
-# -----------------------------------------------------------------------------
-# SQS SendMessage: sla-monitor (SLA alerts it failed on)
-# -----------------------------------------------------------------------------
-
-resource "aws_iam_role_policy" "sla_monitor_dlq" {
-  name = "sqs-dlq"
-  role = aws_iam_role.lambda["sla-monitor"].id
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [{
-      Effect   = "Allow"
-      Action   = ["sqs:SendMessage"]
-      Resource = [aws_sqs_queue.sla_schedule_dlq.arn]
     }]
   })
 }
@@ -597,9 +566,9 @@ resource "aws_iam_role_policy" "sqs_dlq" {
 # KMS: with a customer managed key, every Lambda role can use it. DynamoDB
 # decrypts the table key as the caller on every table or stream read and write;
 # SQS needs Decrypt to receive and Decrypt plus GenerateDataKey to send. One
-# action list for all roles is deliberate: only stream-router, event-sink and
-# sla-monitor send to an encrypted queue and need GenerateDataKey, the rest need
-# only Decrypt.
+# action list for all roles is deliberate: only stream-router and event-sink
+# send to an encrypted queue and need GenerateDataKey, the rest need only
+# Decrypt.
 # -----------------------------------------------------------------------------
 
 resource "aws_iam_role_policy" "kms" {
@@ -617,8 +586,7 @@ resource "aws_iam_role_policy" "kms" {
 }
 
 # =============================================================================
-# SQS Dead-Letter Queues for stream event source mappings, the event-sink and
-# SLA alerts
+# SQS Dead-Letter Queues for stream event source mappings and the event-sink
 # =============================================================================
 
 resource "aws_sqs_queue" "stream_router_control_dlq" {
@@ -645,16 +613,6 @@ resource "aws_sqs_queue" "event_sink_dlq" {
   tags                              = var.tags
 }
 
-# SLA alerts Scheduler could not deliver (as the scheduler_sla role) and those
-# the sla-monitor failed on (as its own role).
-resource "aws_sqs_queue" "sla_schedule_dlq" {
-  name                              = "${var.environment}-interlock-sla-schedule-dlq"
-  message_retention_seconds         = 1209600 # 14 days
-  kms_master_key_id                 = coalesce(local.kms_key_arn, "alias/aws/sqs")
-  kms_data_key_reuse_period_seconds = 300
-  tags                              = var.tags
-}
-
 # =============================================================================
 # Failure destination: event-sink
 # =============================================================================
@@ -672,26 +630,6 @@ resource "aws_lambda_function_event_invoke_config" "event_sink" {
   }
 
   depends_on = [aws_iam_role_policy.event_sink_dlq]
-}
-
-# =============================================================================
-# Failure destination: sla-monitor
-# =============================================================================
-
-# Scheduler invokes the sla-monitor asynchronously, so the schedule's retry
-# policy and DLQ cover only the invoke. An alert the function failed on every
-# try goes to the same queue. Retries and the maximum event age stay at
-# Lambda's defaults.
-resource "aws_lambda_function_event_invoke_config" "sla_monitor" {
-  function_name = aws_lambda_function.sla_monitor.function_name
-
-  destination_config {
-    on_failure {
-      destination = aws_sqs_queue.sla_schedule_dlq.arn
-    }
-  }
-
-  depends_on = [aws_iam_role_policy.sla_monitor_dlq]
 }
 
 # =============================================================================

@@ -1,5 +1,5 @@
-// Package sla implements the SLA monitor Lambda handler. It fires SLA
-// warning and breach alerts and cancels SLA schedules when a run ends.
+// Package sla implements the SLA monitor Lambda handler. It records a run's
+// SLA verdict when the run ends.
 package sla
 
 import (
@@ -12,8 +12,6 @@ import (
 // HandleSLAMonitor processes SLA monitor requests from Step Functions.
 func HandleSLAMonitor(ctx context.Context, d *lambda.Deps, input lambda.SLAMonitorInput) (lambda.SLAMonitorOutput, error) {
 	switch input.Mode {
-	case "fire-alert":
-		return handleSLAFireAlert(ctx, d, input)
 	case "cancel":
 		return handleSLACancel(ctx, d, input)
 	default:

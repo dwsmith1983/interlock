@@ -32,7 +32,7 @@ var sfnNameRe = regexp.MustCompile(`^[0-9A-Za-z_.-]+$`)
 // maxRerunAttempt has three digits, far beyond any date's rerun budgets.
 const maxRerunAttempt = 999
 
-// TestNamesFitAtMaxInputs builds every live execution and schedule name from
+// TestNamesFitAtMaxInputs builds every live execution name from
 // the longest inputs a config and the stream accept: a MaxPipelineIDLen ID,
 // schedule "stream" (an include pipeline), an hourly date, a 10-digit Unix time, rerun attempt 999
 // and a -r99 retry. Each must fit its AWS limit as built, and two IDs that
@@ -67,12 +67,6 @@ func TestNamesFitAtMaxInputs(t *testing.T) {
 				assert.False(t, seen[n], "execution name %q built twice", n)
 				seen[n] = true
 			}
-		}
-
-		for _, suffix := range []string{"warning", "breach"} {
-			name := lambda.SLAScheduleName(id, "stream", date, suffix)
-			assert.Equal(t, id+"-stream-"+date+"-sla-"+suffix, name)
-			assertValidSchedulerName(t, name)
 		}
 	}
 }

@@ -15,21 +15,17 @@ func TestValidateEnv_MissingVars(t *testing.T) {
 	assert.Contains(t, err.Error(), "JOBLOG_TABLE")
 	assert.Contains(t, err.Error(), "RERUN_TABLE")
 	assert.Contains(t, err.Error(), "EVENT_BUS_NAME")
-	assert.Contains(t, err.Error(), "SLA_MONITOR_ARN")
-	assert.Contains(t, err.Error(), "SCHEDULER_ROLE_ARN")
-	assert.Contains(t, err.Error(), "SCHEDULER_GROUP_NAME")
-	assert.NotContains(t, err.Error(), "SLA_SCHEDULE_DLQ_ARN", "only the watchdog creates SLA schedules")
+	for _, v := range []string{"SLA_MONITOR_ARN", "SCHEDULER_ROLE_ARN", "SCHEDULER_GROUP_NAME", "SLA_SCHEDULE_DLQ_ARN"} {
+		assert.NotContains(t, err.Error(), v, "the SLA monitor creates no Scheduler entries")
+	}
 }
 
 func TestValidateEnv_AllSet(t *testing.T) {
 	envVars := map[string]string{
-		"CONTROL_TABLE":        "ctl",
-		"JOBLOG_TABLE":         "jl",
-		"RERUN_TABLE":          "rr",
-		"EVENT_BUS_NAME":       "bus",
-		"SLA_MONITOR_ARN":      "arn:aws:lambda:us-east-1:123:function:sla",
-		"SCHEDULER_ROLE_ARN":   "arn:aws:iam::123:role/sched",
-		"SCHEDULER_GROUP_NAME": "interlock",
+		"CONTROL_TABLE":  "ctl",
+		"JOBLOG_TABLE":   "jl",
+		"RERUN_TABLE":    "rr",
+		"EVENT_BUS_NAME": "bus",
 	}
 	for k, v := range envVars {
 		t.Setenv(k, v)

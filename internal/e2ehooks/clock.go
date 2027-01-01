@@ -1,9 +1,8 @@
 //go:build e2e
 
-// Package e2ehooks holds stand-ins that let the e2e harness drive the Lambdas
-// on a simulated clock and record EventBridge Scheduler schedules in a
-// DynamoDB table. It is compiled only with -tags e2e; production binaries
-// never link it.
+// Package e2ehooks holds the stand-in that lets the e2e harness drive the
+// Lambdas on a simulated clock. It is compiled only with -tags e2e;
+// production binaries never link it.
 //
 // The harness (e2e/, run by `make e2e`) must keep this contract:
 //   - the clock only moves forward within one deployment;
