@@ -1,6 +1,7 @@
 package sla
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -11,26 +12,22 @@ import (
 	"github.com/dwsmith1983/interlock/pkg/types"
 )
 
-// handleSLACancel deletes unfired SLA schedules and records the run's SLA
-// verdict. SLA_MET is the verdict for a run that completed before the breach
-// time: the status the state machine passes for its own run, or the trigger
-// row's when it passes none. A rerun accepted before this step has already set
-// the row RUNNING. SLA_BREACH is the verdict once the breach time has passed,
-// for a run in any status. Only SLA_MET is published: the watchdog sends
-// SLA_BREACH at the breach time. Without a relative SLA, a run whose RUN# row
-// the schedule wrote is judged against the row's SLA times, and gets no verdict
-// when the row has none. Any other run is judged against the input's deadline,
-// and a date that deadline does not fit gets no verdict. A date gets one
-// verdict: the first is recorded on its trigger row, and a rerun of the date
-// gets none. A trigger row read that fails is returned, before anything is
-// published, as is a failed SLA_BREACH write. An input with
-// no SLA (the config has no sla now) is judged by the row alone, and returns
-// with no verdict when the row is not one the schedule wrote with SLA times:
-// with nothing deleted, or with both schedules deleted when the row does not
-// read.
+// handleSLACancel records the run's SLA verdict. SLA_MET is the verdict for a
+// run that completed before the breach time: the status the state machine
+// passes for its own run, or the trigger row's when it passes none. A rerun
+// accepted before this step has already set the row RUNNING. SLA_BREACH is the
+// verdict once the breach time has passed, for a run in any status. Only
+// SLA_MET is published: the watchdog sends SLA_BREACH at the breach time.
+// Without a relative SLA, a run whose RUN# row the schedule wrote is judged
+// against the row's SLA times, and gets no verdict when the row has none. Any
+// other run is judged against the input's deadline, and a date that deadline
+// does not fit gets no verdict. A date gets one verdict: the first is recorded
+// on its trigger row, and a rerun of the date gets none. A trigger row read
+// that fails is returned, before anything is published, as is a failed
+// SLA_BREACH write. An input with no SLA (the config has no sla now) is judged
+// by the row alone, and returns with no verdict when the row is not one the
+// schedule wrote with SLA times.
 func handleSLACancel(ctx context.Context, d *lambda.Deps, input lambda.SLAMonitorInput) (lambda.SLAMonitorOutput, error) {
-	// The watchdog makes schedules only from a row's SLA times here, so the
-	// row is read first and a run without them costs no Scheduler calls.
 	if !inputHasSLA(input) {
 		warningAt, breachAt, fromRow, err := rowSLATimes(ctx, d, input)
 		if err != nil {
@@ -40,12 +37,6 @@ func handleSLACancel(ctx context.Context, d *lambda.Deps, input lambda.SLAMonito
 			return lambda.SLAMonitorOutput{}, nil
 		}
 		input.WarningAt, input.BreachAt = warningAt, breachAt
-	}
-
-	// Schedule names need only the execution date, so delete them first: a
-	// row or config read error below must not leave them to fire.
-	if err := lambda.DeleteSLASchedules(ctx, d, input.PipelineID, input.ScheduleID, input.Date); err != nil {
-		d.Logger.WarnContext(ctx, "delete schedule failed", "pipeline", input.PipelineID, "date", input.Date, "error", err)
 	}
 
 	// Each branch adds what the verdict is judged against: a relative verdict
@@ -143,7 +134,7 @@ func handleSLACancel(ctx context.Context, d *lambda.Deps, input lambda.SLAMonito
 		}
 	}
 
-	d.Logger.InfoContext(ctx, "cancelled SLA schedules",
+	d.Logger.InfoContext(ctx, "judged the run's SLA",
 		"pipeline", input.PipelineID, "alertType", alertType)
 	if record {
 		if alertType == string(types.EventSLAMet) {
@@ -186,9 +177,8 @@ func inputHasSLA(input lambda.SLAMonitorInput) bool {
 // schedule wrote the row. A row with a warning and no breach has no SLA times.
 // No row, a row written by hand or a row that does not read gives fromRow
 // false, so the run is judged from the input. For an input with no SLA, a row
-// that does not read gets both schedules deleted, as entries made while it
-// still read may be waiting, and a run with no SLA times on its row logs only
-// at DEBUG. A failed read is returned.
+// that does not read logs a WARN and a run with no SLA times on its row logs
+// only at DEBUG. A failed read is returned.
 func rowSLATimes(ctx context.Context, d *lambda.Deps, input lambda.SLAMonitorInput) (warningAt, breachAt string, fromRow bool, err error) {
 	if d.Store == nil {
 		return "", "", false, nil
@@ -197,9 +187,6 @@ func rowSLATimes(ctx context.Context, d *lambda.Deps, input lambda.SLAMonitorInp
 	var bad *store.BadRunRowError
 	switch {
 	case errors.As(err, &bad) && !inputHasSLA(input):
-		if delErr := lambda.DeleteSLASchedules(ctx, d, input.PipelineID, input.ScheduleID, input.Date); delErr != nil {
-			d.Logger.WarnContext(ctx, "delete schedule failed", "pipeline", input.PipelineID, "date", input.Date, "error", delErr)
-		}
 		d.Logger.WarnContext(ctx, "run row does not read in cancel and the input has no SLA, no SLA verdict",
 			"pipeline", input.PipelineID, "date", input.Date, "error", err)
 		return "", "", false, nil
@@ -241,10 +228,20 @@ func rowSLATimes(ctx context.Context, d *lambda.Deps, input lambda.SLAMonitorInp
 }
 
 // logNothingToCancel logs, at DEBUG, a run with no SLA in the cancel input or
-// on its RUN# row: it needs no Scheduler call and gets no verdict.
+// on its RUN# row: it gets no verdict.
 func logNothingToCancel(ctx context.Context, d *lambda.Deps, input lambda.SLAMonitorInput) {
 	d.Logger.DebugContext(ctx, "no SLA in the input or on the run's RUN# row, nothing to cancel",
 		"pipeline", input.PipelineID, "date", input.Date)
+}
+
+// addDeadline adds the configured deadline, if any, and the time zone it is
+// read in to an event detail.
+func addDeadline(detail map[string]interface{}, input lambda.SLAMonitorInput) {
+	if input.Deadline == "" {
+		return
+	}
+	detail["deadline"] = input.Deadline
+	detail["timezone"] = cmp.Or(input.Timezone, "UTC")
 }
 
 // rfc3339 formats t in RFC3339, or "" when it is zero.

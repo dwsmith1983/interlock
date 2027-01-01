@@ -156,7 +156,7 @@ The orchestrator writes `startedAt` on the trigger row just before it launches t
 The first check of each pass makes every loaded pipeline's `RUN#` rows, dry runs included, follow its schedule (see [Expected Run Dates](../../configuration/schedules/#expected-run-dates) for the row format and rules). For each pipeline it works out the expected runs from the config, reads the stored rows from 8 days before to 7 days after today (UTC) and the trigger rows under both schedule IDs over the same dates, all strongly consistent, and then:
 
 - creates the row of an expected run whose start-by (or cutoff, without one) is still ahead, through 7 days after today. A run whose times have passed is never created.
-- rewrites a row whose times or `scheduledFrom` differ from its expected run, and deletes a row the schedule has dropped while none of its times have passed. It first deletes the run's SLA Scheduler entries that the change leaves at old times, and leaves the row as it was when one of those deletes fails.
+- rewrites a row whose times or `scheduledFrom` differ from its expected run, and deletes a row the schedule has dropped while none of its times have passed.
 - leaves a run that has started (a trigger row under either schedule ID, read again by key before a rewrite or delete) and a row whose times have all passed.
 
 Each created, rewritten or deleted row is logged at INFO (`run row changed`, with `change`). One pipeline's failure is logged at ERROR and fails the check, while the others are still reconciled, and the pass then publishes one `WATCHDOG_DEGRADED` naming `run-reconciliation`. An unreadable row is reported as in [Unreadable RUN# Rows](#unreadable-run-rows), once however many checks read it.
@@ -267,7 +267,7 @@ EventBridge rule (rate) → watchdog Lambda → DynamoDB (read configs, triggers
                                           → EventBridge custom bus (publish events)
 ```
 
-The watchdog reads from the control and joblog tables and writes only to the control table (`RUN#` rows, trigger status, dedup markers, released locks, deleted problem rows). It also starts executions during sensor-trigger reconciliation and deletes the SLA Scheduler entries of a run whose `RUN#` row it rewrites or deletes.
+The watchdog reads from the control and joblog tables and writes only to the control table (`RUN#` rows, trigger status, dedup markers, released locks, deleted problem rows). It also starts executions during sensor-trigger reconciliation.
 
 ### IAM Permissions
 
@@ -276,8 +276,6 @@ The watchdog reads from the control and joblog tables and writes only to the con
 | DynamoDB read (GetItem, Query, etc.; no Scan) | Control and joblog tables + indexes |
 | DynamoDB write (PutItem, UpdateItem, DeleteItem) | Control table only |
 | Step Functions StartExecution | Pipeline state machine |
-| EventBridge Scheduler CreateSchedule, DeleteSchedule | SLA schedule group |
-| IAM PassRole | Scheduler SLA role (`{env}-interlock-scheduler-sla`) |
 | EventBridge PutEvents | Custom event bus |
 
 ### Terraform Configuration

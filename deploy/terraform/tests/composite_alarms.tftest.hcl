@@ -84,13 +84,12 @@ run "components_notify_once_with_topics" {
         "test-interlock-dlq-alert-depth",
         "test-interlock-dlq-event_sink-depth",
         "test-interlock-dlq-sink_delivery-depth",
-        "test-interlock-dlq-sla_schedule-depth",
         "test-interlock-dlq-sr_control-depth",
         "test-interlock-dlq-sr_joblog-depth",
         "test-interlock-event_sink-errors",
         "test-interlock-sla_monitor-errors",
       ]) &&
-      length(jsondecode(aws_cloudwatch_event_rule.cw_alarm_alert.event_pattern).detail.alarmName) == 9 &&
+      length(jsondecode(aws_cloudwatch_event_rule.cw_alarm_alert.event_pattern).detail.alarmName) == 8 &&
       jsondecode(aws_cloudwatch_event_rule.cw_alarm_alert.event_pattern).detail.state == { value = ["ALARM"] }
     )
     error_message = "The Slack alarm rule must match the component prefix and exactly the queue, sla_monitor and event_sink alarms, on ALARM."

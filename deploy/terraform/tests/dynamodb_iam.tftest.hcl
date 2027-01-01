@@ -98,10 +98,9 @@ run "events_table_only_for_the_roles_that_use_it" {
       for s in data.aws_iam_policy_document.dynamodb_sla_read.statement : { actions = toset(s.actions), resources = toset(s.resources) }
       ] == [
       { actions = toset(["dynamodb:GetItem", "dynamodb:Query"]), resources = toset([aws_dynamodb_table.control.arn, aws_dynamodb_table.joblog.arn]) },
-      { actions = toset(["dynamodb:PutItem"]), resources = toset([aws_dynamodb_table.control.arn]) },
       { actions = toset(["dynamodb:UpdateItem"]), resources = toset([aws_dynamodb_table.control.arn]) },
     ]
-    error_message = "The sla-monitor must read (GetItem, Query) the control and joblog tables, put its problem rows and update the SLA verdict on trigger rows in the control table only."
+    error_message = "The sla-monitor must read (GetItem, Query) the control and joblog tables and update the SLA verdict on trigger rows in the control table only."
   }
 
   assert {

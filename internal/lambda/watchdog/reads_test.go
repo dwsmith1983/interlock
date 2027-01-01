@@ -26,14 +26,13 @@ var readsNow = time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
 // fixed fixture (readsFixture), per call kind and table, as DynamoDB bills
 // them (storetest.CountReads). A change to the reads changes these numbers.
 func TestHandleWatchdog_Reads(t *testing.T) {
-	t.Setenv("SKIP_SCHEDULER", "")
 	fake, mem := storetest.NewMem()
 	s := storetest.NewStore(fake)
 	s.Now = func() time.Time { return readsNow }
 	readsFixture(t, s, mem)
 	rec := &slaRecorder{}
 	d := &lambda.Deps{Store: s, ConfigCache: store.NewConfigCache(s, 5*time.Minute), Mapping: store.NewMappingCache(s, 5*time.Minute),
-		Scheduler: rec, EventBridge: rec, EventBusName: "bus", NowFunc: func() time.Time { return readsNow },
+		EventBridge: rec, EventBusName: "bus", NowFunc: func() time.Time { return readsNow },
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	d.ConfigCache.Mapping = d.Mapping
 	const rows = 2382  // control rows; a pass runs no Scan, so it never reads them all

@@ -14,7 +14,6 @@ import (
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/eventbridge"
-	"github.com/aws/aws-sdk-go-v2/service/scheduler"
 	"github.com/aws/aws-sdk-go-v2/service/sfn"
 
 	ilambda "github.com/dwsmith1983/interlock/internal/lambda"
@@ -48,21 +47,16 @@ func main() {
 	cache.Mapping = store.NewMappingCache(s, 5*time.Minute)
 
 	deps := &ilambda.Deps{
-		Store:              s,
-		ConfigCache:        cache,
-		Mapping:            cache.Mapping,
-		SFNClient:          sfn.NewFromConfig(cfg),
-		StateMachineARN:    os.Getenv("STATE_MACHINE_ARN"),
-		EventBridge:        eventbridge.NewFromConfig(cfg),
-		EventBusName:       os.Getenv("EVENT_BUS_NAME"),
-		Scheduler:          scheduler.NewFromConfig(cfg),
-		SLAMonitorARN:      os.Getenv("SLA_MONITOR_ARN"),
-		SchedulerRoleARN:   os.Getenv("SCHEDULER_ROLE_ARN"),
-		SchedulerGroupName: os.Getenv("SCHEDULER_GROUP_NAME"),
-		SchedulerDLQARN:    os.Getenv("SLA_SCHEDULE_DLQ_ARN"),
-		Logger:             logger,
+		Store:           s,
+		ConfigCache:     cache,
+		Mapping:         cache.Mapping,
+		SFNClient:       sfn.NewFromConfig(cfg),
+		StateMachineARN: os.Getenv("STATE_MACHINE_ARN"),
+		EventBridge:     eventbridge.NewFromConfig(cfg),
+		EventBusName:    os.Getenv("EVENT_BUS_NAME"),
+		Logger:          logger,
 	}
-	ilambda.ApplyE2EHooks(deps, cfg)
+	ilambda.ApplyE2EHooks(deps)
 
 	lambda.Start(func(ctx context.Context) error {
 		return watchdog.HandleWatchdog(ctx, deps)

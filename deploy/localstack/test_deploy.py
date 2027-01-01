@@ -18,9 +18,9 @@ from botocore.exceptions import ClientError, EndpointConnectionError, ReadTimeou
 import deploy
 
 SFN_ARN = f"arn:aws:states:{deploy.REGION}:{deploy.DUMMY_ACCOUNT_ID}:stateMachine:{deploy.STATE_MACHINE_NAME}"
-SCHEDULER_VARS = ("SLA_MONITOR_ARN", "SCHEDULER_ROLE_ARN", "SCHEDULER_GROUP_NAME")
-# Only the watchdog creates SLA schedules, so only it names their DLQ.
-SLA_SCHEDULE_DLQ_ARN = f"arn:aws:sqs:{deploy.REGION}:{deploy.DUMMY_ACCOUNT_ID}:{deploy.PREFIX}-sla-schedule-dlq"
+# No Lambda creates EventBridge Scheduler entries, so none gets their settings.
+SCHEDULER_VARS = ("SKIP_SCHEDULER", "SLA_MONITOR_ARN", "SCHEDULER_ROLE_ARN", "SCHEDULER_GROUP_NAME",
+                  "SLA_SCHEDULE_DLQ_ARN", "E2E_SCHEDULE_TABLE")
 CLOCK_URL = f"{deploy.E2E_MOCK_URL}/clock"
 
 
@@ -32,33 +32,21 @@ class LambdaEnvTest(unittest.TestCase):
                 self.assertEqual([k for k in env if k.startswith("E2E_")], [])
                 self.assertNotIn("JOB_CHECK_INTERVAL_SECONDS", env)
                 self.assertNotIn("RETRY_DELAY_MAX_SECONDS", env)
-        self.assertEqual(deploy._lambda_env("sla-monitor", SFN_ARN)["SKIP_SCHEDULER"], "true")
-        watchdog = deploy._lambda_env("watchdog", SFN_ARN)
-        self.assertEqual([v for v in SCHEDULER_VARS if v in watchdog], [])
-        # envcheck requires it for the watchdog, which must boot outside e2e too.
-        self.assertEqual(watchdog["SLA_SCHEDULE_DLQ_ARN"], SLA_SCHEDULE_DLQ_ARN)
-        self.assertNotIn("SLA_SCHEDULE_DLQ_ARN", deploy._lambda_env("sla-monitor", SFN_ARN))
 
-    def test_lambda_env_scheduler_skipped_outside_e2e(self) -> None:
-        # LocalStack Community has no EventBridge Scheduler, so both Lambdas
-        # that create schedules must skip it; e2e records them in a table.
-        for handler in ("sla-monitor", "watchdog"):
-            with self.subTest(handler=handler):
-                self.assertEqual(deploy._lambda_env(handler, SFN_ARN)["SKIP_SCHEDULER"], "true")
-                self.assertNotIn("SKIP_SCHEDULER", deploy._lambda_env(handler, SFN_ARN, e2e=True))
-        for handler in ("stream-router", "orchestrator", "event-sink", "alert-dispatcher"):
-            with self.subTest(handler=handler):
-                self.assertNotIn("SKIP_SCHEDULER", deploy._lambda_env(handler, SFN_ARN))
+    def test_lambda_env_no_scheduler_vars(self) -> None:
+        for handler in deploy.LAMBDA_HANDLERS:
+            for e2e in (False, True):
+                with self.subTest(handler=handler, e2e=e2e):
+                    env = deploy._lambda_env(handler, SFN_ARN, e2e=e2e)
+                    self.assertEqual([v for v in SCHEDULER_VARS if v in env], [])
 
     def test_lambda_env_e2e_sets_hooks(self) -> None:
         for handler in deploy.LAMBDA_HANDLERS:
             with self.subTest(handler=handler):
                 env = deploy._lambda_env(handler, SFN_ARN, e2e=True)
                 self.assertEqual(env["E2E_CLOCK_URL"], CLOCK_URL)
-                self.assertEqual(env["E2E_SCHEDULE_TABLE"], deploy.TABLE_SCHEDULES)
                 self.assertEqual(env["JOB_CHECK_INTERVAL_SECONDS"], "5")
                 self.assertEqual(env["RETRY_DELAY_MAX_SECONDS"], "5")
-                self.assertNotIn("SKIP_SCHEDULER", env)
 
     def test_lambda_env_alert_queue_url(self) -> None:
         for handler in deploy.LAMBDA_HANDLERS:
@@ -83,15 +71,6 @@ class LambdaEnvTest(unittest.TestCase):
             env = deploy._lambda_env(handler, SFN_ARN, e2e=True)
             self.assertEqual([k for k in env if "SLACK" in k or k.startswith("E2E_ALERT")], [], handler)
 
-    def test_lambda_env_e2e_scheduler_env(self) -> None:
-        for handler in ("watchdog", "sla-monitor"):
-            with self.subTest(handler=handler):
-                env = deploy._lambda_env(handler, SFN_ARN, e2e=True)
-                for var in SCHEDULER_VARS:
-                    self.assertTrue(env.get(var), f"{handler} missing {var}")
-        self.assertEqual(deploy._lambda_env("watchdog", SFN_ARN, e2e=True)["SLA_SCHEDULE_DLQ_ARN"], SLA_SCHEDULE_DLQ_ARN)
-        self.assertNotIn("SLA_SCHEDULE_DLQ_ARN", deploy._lambda_env("sla-monitor", SFN_ARN, e2e=True))
-
 
 class ParseArgsTest(unittest.TestCase):
     def test_parse_args(self) -> None:
@@ -111,7 +90,6 @@ class CmdDeployTest(unittest.TestCase):
         client = mock.MagicMock()
         stubs = {
             "ensure_iam_roles": None,
-            "ensure_schedules_table": None,
             "ensure_tables": {deploy.TABLE_CONTROL: "ctl-stream", deploy.TABLE_JOBLOG: "log-stream"},
             "ensure_alert_queue": ("queue-url", "queue-arn"),
             "ensure_event_bus": "bus-arn",
@@ -143,7 +121,6 @@ class CmdDeployTest(unittest.TestCase):
         mocks["ensure_sqs_mapping"].assert_called_once_with("queue-arn", f"{deploy.PREFIX}-alert-dispatcher")
         mocks["ensure_queue"].assert_called_once_with(deploy.ALERT_CAPTURE_QUEUE_NAME, {})
         mocks["ensure_event_rule_to_alerts"].assert_called_once_with("queue-arn", "capture-arn")
-        mocks["ensure_schedules_table"].assert_called_once_with()
         mocks["ensure_sns_routing"].assert_called_once_with()
         mocks["ensure_event_sink_failure_destination"].assert_called_once_with()
         mocks["ensure_lambdas"].assert_called_once_with(
@@ -155,7 +132,6 @@ class CmdDeployTest(unittest.TestCase):
         mocks["ensure_sqs_mapping"].assert_called_once()
         mocks["ensure_queue"].assert_not_called()
         mocks["ensure_event_rule_to_alerts"].assert_called_once_with("queue-arn", None)
-        mocks["ensure_schedules_table"].assert_not_called()
         mocks["ensure_sns_routing"].assert_not_called()
         mocks["ensure_event_sink_failure_destination"].assert_called_once_with()
         mocks["ensure_lambdas"].assert_called_once_with(
@@ -175,9 +151,6 @@ class CmdDeployTest(unittest.TestCase):
                 self.assertEqual(env["E2E_CLOCK_URL"], CLOCK_URL)
         orch = updated[f"{deploy.PREFIX}-orchestrator"]
         self.assertEqual(orch["DISABLE_SSRF_PROTECTION"], "true")
-        watchdog = updated[f"{deploy.PREFIX}-watchdog"]
-        for var in (*SCHEDULER_VARS, "SLA_SCHEDULE_DLQ_ARN", "E2E_SCHEDULE_TABLE"):
-            self.assertTrue(watchdog.get(var), f"watchdog lost {var}")
 
     def test_ensure_lambdas_e2e_forwards_hooks(self) -> None:
         client = mock.MagicMock()
@@ -197,7 +170,6 @@ class CmdDeployTest(unittest.TestCase):
             env = c.kwargs["Environment"]["Variables"]
             with self.subTest(function=c.kwargs["FunctionName"]):
                 self.assertEqual(env["E2E_CLOCK_URL"], CLOCK_URL)
-                self.assertEqual(env["E2E_SCHEDULE_TABLE"], deploy.TABLE_SCHEDULES)
         dispatcher = next(c for c in calls if c.kwargs["FunctionName"].endswith("alert-dispatcher"))
         self.assertEqual(dispatcher.kwargs["Environment"]["Variables"]["ALERT_QUEUE_URL"], "queue-url")
 
@@ -496,8 +468,7 @@ class CmdSmokeTest(unittest.TestCase):
             "Functions": [{"FunctionName": f"{deploy.PREFIX}-{h}"} for h in deploy.LAMBDA_HANDLERS]
         }
         client.list_tables.return_value = {"TableNames": [
-            deploy.TABLE_CONTROL, deploy.TABLE_JOBLOG, deploy.TABLE_EVENTS,
-            deploy.TABLE_RERUN, deploy.TABLE_SCHEDULES,
+            deploy.TABLE_CONTROL, deploy.TABLE_JOBLOG, deploy.TABLE_EVENTS, deploy.TABLE_RERUN,
         ]}
         client.get_function.return_value = {
             "Configuration": {"Environment": {"Variables": {"AWS_ENDPOINT_URL": "x"}}}
@@ -519,9 +490,6 @@ class CmdSmokeTest(unittest.TestCase):
             deploy.cmd_smoke()
         self.assertEqual(cm.exception.code, 1)
         return out.getvalue()
-
-    def test_smoke_ignores_schedules_table(self) -> None:
-        self._smoke(self._client())
 
     def test_smoke_invokes_watchdog(self) -> None:
         client = self._client()

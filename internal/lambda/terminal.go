@@ -51,8 +51,8 @@ func IsJobTerminal(ctx context.Context, d *Deps, pipelineID, scheduleID, date st
 }
 
 // RunFinished reports whether the run for a pipeline, schedule and date is
-// over, so its SLA work should stop, and if so why. tr is the date's trigger
-// row (nil when there is none). With a trigger row its status alone decides:
+// over, and if so why. The watchdog uses it to stop reminding about a date
+// whose run has ended. tr is the date's trigger row (nil when there is none). With a trigger row its status alone decides:
 // COMPLETED and FAILED_FINAL are finished, RUNNING is not. Without one
 // IsJobTerminal decides: a date whose job reported its result while the
 // pipeline was in dry run has job rows and no trigger row.
@@ -67,17 +67,6 @@ func RunFinished(ctx context.Context, d *Deps, tr *types.ControlRecord, pipeline
 		return true, "terminal joblog event found"
 	}
 	return false, ""
-}
-
-// SLAAlertsOver reports whether a date's scheduled and relative SLA alerts
-// should stop, and if so why: once the date has an SLA verdict, which a date
-// keeps through its reruns, so a rerun holding the row RUNNING gets none;
-// otherwise once the run has finished (RunFinished).
-func SLAAlertsOver(ctx context.Context, d *Deps, tr *types.ControlRecord, pipelineID, scheduleID, date string) (over bool, reason string) {
-	if tr != nil && tr.SLAVerdict != "" {
-		return true, "date already has an SLA verdict"
-	}
-	return RunFinished(ctx, d, tr, pipelineID, scheduleID, date)
 }
 
 // EvaluationReleased reports whether the date's newest outcome row is

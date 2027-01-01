@@ -26,9 +26,8 @@ import (
 // with a warning and no breach, gets no verdict, and the WARN about the input's
 // deadline is logged only for a deadline that fits the date. No row, a row
 // written by hand or a row that does not read is judged from the input and the
-// config, as is a relative SLA. A failed row read is returned after both
-// schedules are deleted. The verdict is recorded on the trigger row, and only
-// SLA_MET is published.
+// config, as is a relative SLA. A failed row read is returned. The verdict is
+// recorded on the trigger row, and only SLA_MET is published.
 func TestSLACancel_RunRow(t *testing.T) {
 	const (
 		day      = "2026-03-10"
@@ -112,9 +111,8 @@ func TestSLACancel_RunRow(t *testing.T) {
 			}
 			d, logs := testDeps(fake, time.Date(2026, 3, 10, 11, 0, 0, 0, time.UTC)), &bytes.Buffer{}
 			d.Logger = slog.New(slog.NewTextHandler(logs, nil))
-			sched, eb := &deletingScheduler{}, &countingEventBridge{}
-			d.Scheduler, d.EventBridge, d.EventBusName = sched, eb, "test-bus"
-			t.Setenv("SKIP_SCHEDULER", "")
+			eb := &countingEventBridge{}
+			d.EventBridge, d.EventBusName = eb, "test-bus"
 			input := tt.in
 			input.Mode, input.PipelineID, input.ScheduleID, input.Date = "cancel", "p", "stream", day
 			if input.Deadline != "" {
@@ -123,9 +121,6 @@ func TestSLACancel_RunRow(t *testing.T) {
 
 			out, err := sla.HandleSLAMonitor(context.Background(), d, input)
 
-			if want := []string{lambda.SLAScheduleName("p", "stream", day, "warning"), lambda.SLAScheduleName("p", "stream", day, "breach")}; !slices.Equal(sched.deleted, want) {
-				t.Errorf("deleted schedules = %v, want %v", sched.deleted, want)
-			}
 			for _, want := range tt.wantLog {
 				if !strings.Contains(logs.String(), want) {
 					t.Errorf("logs = %s, want a line with %s", logs, want)
@@ -170,15 +165,12 @@ func TestSLACancel_RunRow(t *testing.T) {
 
 // TestSLACancel_InputWithoutSLA: the state machine sends every execution to
 // cancel, and one whose input has an empty sla block (sla removed from the
-// config, or never set) is judged by the run's RUN# row before any schedule is
-// deleted. A row the schedule wrote with SLA times gets both schedules deleted
-// and its verdict recorded, published only for SLA_MET. No row, a row written
-// by hand or one with no SLA times returns quietly: no Scheduler call, no
-// publish, no WARN, only a DEBUG line, as the watchdog made no schedules for
-// it. A row that does not read gets both
-// schedules deleted and a WARN, and a row with a warning and no breach a WARN,
-// neither a verdict. A failed read is returned with no schedule deleted. None
-// logs the WARN that no SLA deadline was found.
+// config, or never set) is judged by the run's RUN# row. A row the schedule
+// wrote with SLA times gets its verdict recorded, published only for SLA_MET.
+// No row, a row written by hand or one with no SLA times returns quietly: no
+// publish, no WARN, only a DEBUG line. A row that does not read gets a WARN,
+// and a row with a warning and no breach a WARN, neither a verdict. A failed
+// read is returned. None logs the WARN that no SLA deadline was found.
 func TestSLACancel_InputWithoutSLA(t *testing.T) {
 	const (
 		day      = "2026-03-10"
@@ -194,19 +186,18 @@ func TestSLACancel_InputWithoutSLA(t *testing.T) {
 		run        []string // the RUN# row's attributes; nil means no row
 		failRun    bool
 		wantType   string // the verdict recorded, "" for none
-		wantDelete bool   // both schedules are deleted
 		wantBreach string
 		wantWarn   string // "" means no WARN
 		wantErr    string
 	}{
 		{name: "row breach ahead", run: scheduled("slaWarningAt", day+"T11:30:00Z", "slaBreachAt", day+"T12:00:00Z"),
-			wantType: met, wantDelete: true, wantBreach: day + "T12:00:00Z"},
+			wantType: met, wantBreach: day + "T12:00:00Z"},
 		{name: "row breach passed", run: scheduled("slaWarningAt", day+"T09:30:00Z", "slaBreachAt", day+"T10:00:00Z"),
-			wantType: breach, wantDelete: true, wantBreach: day + "T10:00:00Z"},
+			wantType: breach, wantBreach: day + "T10:00:00Z"},
 		{name: "row with no SLA times", run: scheduled()},
 		{name: "no row"},
 		{name: "row written by hand", run: []string{"slaBreachAt", day + "T10:00:00Z"}},
-		{name: "row that does not read", run: scheduled("slaBreachAt", "ten"), wantDelete: true, wantWarn: badLog},
+		{name: "row that does not read", run: scheduled("slaBreachAt", "ten"), wantWarn: badLog},
 		{name: "row with a warning and no breach", run: scheduled("slaWarningAt", day+"T09:30:00Z"), wantWarn: noBreach},
 		{name: "row read fails", run: scheduled("slaBreachAt", day+"T10:00:00Z"), failRun: true,
 			wantErr: `cancel run lookup for p: get run row "2026-03-10" for "p": get failed`},
@@ -228,9 +219,8 @@ func TestSLACancel_InputWithoutSLA(t *testing.T) {
 			}
 			d, logs := testDeps(fake, time.Date(2026, 3, 10, 11, 0, 0, 0, time.UTC)), &bytes.Buffer{}
 			d.Logger = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
-			sched, eb := &deletingScheduler{}, &countingEventBridge{}
-			d.Scheduler, d.EventBridge, d.EventBusName = sched, eb, "test-bus"
-			t.Setenv("SKIP_SCHEDULER", "")
+			eb := &countingEventBridge{}
+			d.EventBridge, d.EventBusName = eb, "test-bus"
 
 			// The parameters CancelSLASchedules passes for a config without sla.
 			var input lambda.SLAMonitorInput
@@ -241,13 +231,6 @@ func TestSLACancel_InputWithoutSLA(t *testing.T) {
 
 			out, err := sla.HandleSLAMonitor(context.Background(), d, input)
 
-			var wantDeleted []string
-			if tt.wantDelete {
-				wantDeleted = []string{lambda.SLAScheduleName("p", "stream", day, "warning"), lambda.SLAScheduleName("p", "stream", day, "breach")}
-			}
-			if !slices.Equal(sched.deleted, wantDeleted) {
-				t.Errorf("deleted schedules = %v, want %v", sched.deleted, wantDeleted)
-			}
 			wantWarns, quiet := 0, tt.wantType == "" && tt.wantErr == "" && tt.wantWarn == ""
 			if tt.wantWarn != "" {
 				wantWarns = 1
@@ -289,6 +272,19 @@ func TestSLACancel_InputWithoutSLA(t *testing.T) {
 			}
 		})
 	}
+}
+
+// putRun writes pipeline p's RUN# row for key, with extra string attributes
+// as name, value pairs.
+func putRun(mem *storetest.Mem, key string, attrs ...string) {
+	row := map[string]ddbtypes.AttributeValue{
+		"PK": &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK("p")},
+		"SK": &ddbtypes.AttributeValueMemberS{Value: types.RunSK(key)},
+	}
+	for i := 0; i+1 < len(attrs); i += 2 {
+		row[attrs[i]] = &ddbtypes.AttributeValueMemberS{Value: attrs[i+1]}
+	}
+	mem.Put("control", row)
 }
 
 // cmpOrNil is s as a detail value: nil when empty, since addDeadline then

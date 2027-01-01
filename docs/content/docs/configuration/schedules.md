@@ -243,7 +243,7 @@ The deadline is placed on the execution date, a UTC date, at `deadline` in `sla.
 
 ### Expected Run Dates
 
-Each expected run has a row in the control table (`<environment>-interlock-control`), which the watchdog writes from the pipeline's schedule (`schedule.cron` or `schedule.include`, with `schedule.period`, the cutoff and the SLA) at the start of every pass. Do not write these rows yourself. The start-by check, SLA scheduling and the watchdog's cutoff check act only on runs with a row.
+Each expected run has a row in the control table (`<environment>-interlock-control`), which the watchdog writes from the pipeline's schedule (`schedule.cron` or `schedule.include`, with `schedule.period`, the cutoff and the SLA) at the start of every pass. Do not write these rows yourself. The start-by check, the SLA alerts and the watchdog's cutoff check act only on runs with a row.
 
 The watchdog's cutoff check and its sensor-trigger reconciliation close a run at the `cutoffAt` of its row, and the inclusion check alerts from the row's `startBy`, so a run keeps the times it was scheduled with after a config change. A row written by hand (no `scheduledFrom`) and a date with no row take the cutoff from the config, and an include date with no row, or a row with no `startBy`, is checked from `schedule.time`. When the reconciliation or inclusion check cannot read a pipeline's rows, it logs a WARN and uses the config for every date.
 
@@ -260,7 +260,7 @@ On each pass the watchdog makes the rows from 8 days before to 7 days after the 
 - it deletes a row the schedule has dropped while none of its times have passed.
 - it never changes the row of a run that has started (a trigger row under either schedule ID), nor one whose times have all passed.
 
-Before it rewrites or deletes a row, it deletes the run's Scheduler entries that the change leaves at old times (see [Deadline Evaluation](#deadline-evaluation)). When one of those deletes fails, the row is left as it was and the next pass tries again. A pipeline that fails is logged and fails the pass with `WATCHDOG_DEGRADED`, and the others are still written. The writing takes at most half of the time left in the pass; a pipeline it does not reach is written by a later pass (see [Run Reconciliation](../../architecture/watchdog/#run-reconciliation)).
+A pipeline that fails is logged and fails the pass with `WATCHDOG_DEGRADED`, and the others are still written. The writing takes at most half of the time left in the pass; a pipeline it does not reach is written by a later pass (see [Run Reconciliation](../../architecture/watchdog/#run-reconciliation)).
 
 A time attribute that is not RFC3339 is an error: the watchdog logs it, alerts once with `WATCHDOG_DEGRADED` (see [Unreadable RUN# Rows](../../architecture/watchdog/#unreadable-run-rows)) and runs no reconciliation for that pipeline, nor any cutoff, start-by or SLA check whose read window holds the row, until the row is fixed or deleted. A key of the other form than the deadline gets no SLA alerts and no verdict when its run ends (see [Deadline Evaluation](#deadline-evaluation)), though the watchdog still closes it at its cutoff (see [Cutoff](#cutoff)). A row inside the dates the watchdog reads whose key is not a run date stops those checks for its pipeline (for a dry run, reconciliation and the SLA check) and alerts once with `WATCHDOG_DEGRADED`, while the other pipelines are still checked.
 
@@ -333,7 +333,7 @@ Example event:
     "timestamp": "2026-03-02T10:00:01.204Z",
     "detail": {
       "status": "RUNNING",
-      "source": "schedule",
+      "source": "watchdog",
       "breachAt": "2026-03-02T10:00:00Z",
       "deadline": "10:00",
       "timezone": "UTC"

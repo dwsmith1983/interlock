@@ -397,7 +397,7 @@ func TestASL_IsReadyRoutesCutoff(t *testing.T) {
 }
 
 // TestASL_ValidationExhaustedSkipsSLACancel: no job ran, so there is no SLA
-// verdict to publish; unfired SLA schedules are suppressed by RunFinished.
+// verdict to publish.
 func TestASL_ValidationExhaustedSkipsSLACancel(t *testing.T) {
 	asl := loadASL(t)
 
@@ -488,7 +488,7 @@ func TestASL_CompleteTriggerFailurePath(t *testing.T) {
 }
 
 // TestASL_IsRetrying: when CompleteTrigger started the next attempt, that
-// execution owns the SLA schedules, so this one ends without CancelSLA.
+// execution owns the SLA verdict, so this one ends without CancelSLA.
 func TestASL_IsRetrying(t *testing.T) {
 	asl := loadASL(t)
 

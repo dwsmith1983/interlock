@@ -164,7 +164,7 @@ terraform apply
 | `deletion_protection` | bool | `true` | Deletion protection on all four DynamoDB tables. `terraform destroy` cannot remove a protected table: set it to `false` and apply first (see [Tear Down](#tear-down)) |
 | `lambda_concurrency` | object | See below | Reserved concurrent executions per Lambda function |
 | `alert_sns_topic_arns` | map(list(string)) | `{}` | SNS topic ARNs by level (`critical`, `high`, `low`, `non-critical`), at most 5 per level and no topic twice in one level, all in the deployment's region. Problem events of a level go to its topics, and CloudWatch alarms go to the `critical` ones on `ALARM`, one notification per component; see [Paging by Criticality](../../reference/alerting/#paging-by-criticality) and [SNS Topics](#sns-topics). Replaces `sns_alarm_topic_arn` |
-| `kms_key` | object({ arn = string }) | `null` | Customer managed KMS key for the DynamoDB tables and SQS queues, as `{ arn = <key ARN> }`. A key created in the same apply works. Null = AWS managed keys for the tables, the stream-router DLQs, the event-sink DLQ and the SLA schedule DLQ, SQS-managed encryption for the alert queues and the event-sink delivery DLQ. When set, the key policy must let EventBridge use the key; see [Encryption](#encryption) |
+| `kms_key` | object({ arn = string }) | `null` | Customer managed KMS key for the DynamoDB tables and SQS queues, as `{ arn = <key ARN> }`. A key created in the same apply works. Null = AWS managed keys for the tables, the stream-router DLQs and the event-sink DLQ, SQS-managed encryption for the alert queues and the event-sink delivery DLQ. When set, the key policy must let EventBridge use the key; see [Encryption](#encryption) |
 
 #### Lambda Concurrency Defaults
 
@@ -187,7 +187,7 @@ A synchronous `lambda` job holds one orchestrator instance until its function re
 
 ## Encryption
 
-With `kms_key` null, the tables use the AWS managed DynamoDB key, the stream-router DLQs, the event-sink DLQ and the SLA schedule DLQ the AWS managed SQS key, and the alert queues and the event-sink delivery DLQ SQS-managed encryption (SSE-SQS). These three cannot use the AWS managed SQS key (`alias/aws/sqs`): EventBridge delivers to them as `events.amazonaws.com`, and that key's policy cannot be changed to allow it.
+With `kms_key` null, the tables use the AWS managed DynamoDB key, the stream-router DLQs and the event-sink DLQ the AWS managed SQS key, and the alert queues and the event-sink delivery DLQ SQS-managed encryption (SSE-SQS). These three cannot use the AWS managed SQS key (`alias/aws/sqs`): EventBridge delivers to them as `events.amazonaws.com`, and that key's policy cannot be changed to allow it.
 
 Pass the key's ARN in an object. A key created in the same configuration works on the first apply, since the module checks whether `kms_key` is set rather than reading the ARN, which is not known until the key exists:
 
@@ -224,7 +224,7 @@ When you set `kms_key`, every table and queue uses your key, and its key policy 
 
 If the key policy does not let EventBridge use the key, the deploy still succeeds and alerts are dropped: the `FailedInvocations` metric of the alert rules rises, their `{env}-interlock-rule-*-failed-invocations` alarms fire and raise the `{env}-interlock-component-alerting` composite alarm, and CloudTrail shows a KMS `AccessDenied` for `events.amazonaws.com`. The composite's own Slack message is dropped too, because it travels the `cw_alarm_alert` rule to the same queue. It still reaches the events table, since the alarm log rule targets the event-sink Lambda, and it reaches people through the `critical` topics of `alert_sns_topic_arns`, so set one. When the alarm fires, check this statement and its `aws:SourceAccount` condition. Without it, an event EventBridge could not hand to the event-sink is dropped as well, instead of reaching the [delivery DLQ](#undelivered-events).
 
-The module grants every Lambda role `kms:Decrypt` and `kms:GenerateDataKey` on the key. All six read or write the encrypted tables. The stream-router also reads the table streams and sends to its DLQs, the event-sink sends to its DLQ, the sla-monitor sends to the SLA schedule DLQ, and the alert-dispatcher receives from the alert queue. The Scheduler execution role `{env}-interlock-scheduler-sla` gets the same two actions, through SQS only (`kms:ViaService`), because Scheduler sends to the SLA schedule DLQ as that role. With a key in the same account, its key policy must let IAM policies grant it (the default key policy does, through the account root statement) or name these seven roles. With a key in another account, the key policy must also allow this account or those roles, and the role grants are still needed. Use a key dedicated to this deployment: the Lambda roles can decrypt anything else the key protects.
+The module grants every Lambda role `kms:Decrypt` and `kms:GenerateDataKey` on the key. All six read or write the encrypted tables. The stream-router also reads the table streams and sends to its DLQs, the event-sink sends to its DLQ, and the alert-dispatcher receives from the alert queue. With a key in the same account, its key policy must let IAM policies grant it (the default key policy does, through the account root statement) or name these six roles. With a key in another account, the key policy must also allow this account or those roles, and the role grants are still needed. Use a key dedicated to this deployment: the Lambda roles can decrypt anything else the key protects.
 
 ## Secrets Manager
 
@@ -272,7 +272,7 @@ One fault often raises several alarms: a failing stream-router raises its `Error
 
 The other alarms notify alone, as before:
 
-- the six `{env}-interlock-dlq-<queue>-depth` alarms, because a queue alarm stays in `ALARM` until someone drains the queue, and inside a composite it would hold the composite in `ALARM` and hide later faults of the same component
+- the five `{env}-interlock-dlq-<queue>-depth` alarms, because a queue alarm stays in `ALARM` until someone drains the queue, and inside a composite it would hold the composite in `ALARM` and hide later faults of the same component
 - `{env}-interlock-sla_monitor-errors` and `{env}-interlock-event_sink-errors`, whose functions have no second alarm to group with
 
 CloudWatch acts only on a change of state. A second member going to `ALARM` while its composite is already in `ALARM` sends no new notification; check the members of a composite in `ALARM` before treating it as one fault. The member's change is still an `INFRA_ALARM` row in the events table. Each composite alarm costs about 0.50 USD a month, about 2 USD for the four.
@@ -356,7 +356,7 @@ A single state machine (`{env}-interlock-pipeline`) orchestrates the full pipeli
 5. **Poll** -- orchestrator checks job status at intervals
 6. **Complete** -- emit success/failure event to EventBridge
 
-SLA monitoring uses EventBridge Scheduler — one-time schedule entries fire warning and breach alerts at exact timestamps, independent of the main evaluation loop.
+The watchdog sends the SLA warnings and breaches on its passes, and the state machine records each run's SLA verdict when the run ends.
 
 The ASL definition is at `deploy/statemachine.asl.json` and uses `templatefile()` to substitute Lambda ARNs.
 
@@ -373,7 +373,6 @@ The ASL definition is at `deploy/statemachine.asl.json` and uses `templatefile()
 | Alarm log rule | `{env}-interlock-cw-alarm-log` | Sends every alarm state change to the event-sink (default bus) |
 | Alarm alert rule | `{env}-interlock-cw-alarm-alert` | Sends changes to `ALARM` of the component composites and the alarms that notify alone to the alert queue (default bus) |
 | Alert queue | `{env}-interlock-alerts` | SQS queue the alert-dispatcher reads to post to Slack |
-| Scheduler group | `{env}-interlock-sla` | EventBridge Scheduler group for the SLA warning and breach entries |
 
 Four of the six functions (stream-router, orchestrator, sla-monitor, watchdog) publish events to the custom bus, and only their roles hold `events:PutEvents`, through their role policies; the bus has no resource policy. To let another account publish, add your own `aws_cloudwatch_event_bus_policy` on the bus (the `event_bus_name` output) that names specific accounts or roles, or uses the `aws:PrincipalOrgID` condition, and never `*`: anything allowed to put events can send events with `source: "interlock"` that the module's rules act on. The module already routes every event to the events table and, when `slack_secret_arn` and `slack_channel_id` are set, alert events to Slack. To reach SNS topics, set `alert_sns_topic_arns`: the `sns-<level>` rules send each problem event to the topics of its pipeline's level (see [SNS Topics](#sns-topics) and [Paging by Criticality](../../reference/alerting/#paging-by-criticality)). Add your own rules on the bus for other targets (SQS, Lambda, PagerDuty, etc.) or for event types the module does not route to SNS, such as `SLA_WARNING`. A rule of your own that sends a type the module already routes to the same SNS topic delivers it twice.
 
@@ -385,16 +384,16 @@ Each Lambda gets its own execution role with least-privilege policies:
 |---|---|
 | stream-router | DynamoDB read/write (control, joblog, rerun), DynamoDB Streams (control + joblog), Step Functions `StartExecution`, EventBridge `PutEvents`, SQS `SendMessage` (DLQs) |
 | orchestrator | DynamoDB read/write (control, joblog, rerun), Step Functions `StartExecution` (failure retries), EventBridge `PutEvents`, conditional trigger permissions |
-| sla-monitor | DynamoDB read (control, joblog), `PutItem` and `UpdateItem` on control (problem rows, SLA verdict), EventBridge Scheduler create/delete/get with `iam:PassRole` on the Scheduler role, EventBridge `PutEvents`, SQS `SendMessage` (SLA schedule DLQ) |
-| watchdog | DynamoDB read (control, joblog), DynamoDB write and delete (control only), Step Functions `StartExecution` (reconciliation), EventBridge Scheduler create (SLA schedules) with `iam:PassRole` on the Scheduler role, EventBridge `PutEvents` |
+| sla-monitor | DynamoDB read (control, joblog), `UpdateItem` on control (SLA verdict), EventBridge `PutEvents` |
+| watchdog | DynamoDB read (control, joblog), DynamoDB write and delete (control only), Step Functions `StartExecution` (reconciliation), EventBridge `PutEvents` |
 | event-sink | DynamoDB `PutItem` (events), SQS `SendMessage` (its DLQ) |
 | alert-dispatcher | DynamoDB read/write (events, thread records), SQS `ReceiveMessage`, `DeleteMessage`, `GetQueueAttributes` and `ChangeMessageVisibility` (alert queue), conditional `secretsmanager:GetSecretValue` |
 
-The Step Functions execution role has permission to invoke the orchestrator and sla-monitor Lambdas. The Scheduler execution role `{env}-interlock-scheduler-sla` may invoke the sla-monitor and send to the SLA schedule DLQ (`sqs:SendMessage`, plus `kms:Decrypt` and `kms:GenerateDataKey` on `kms_key` through SQS when set).
+The Step Functions execution role has permission to invoke the orchestrator and sla-monitor Lambdas.
 
 ### Dead-Letter Queues
 
-The module creates six SQS DLQs: two for failed DynamoDB stream processing, one for alerts that did not reach Slack, one for events the event-sink could not write, one for events EventBridge could not hand to the event-sink, and one for SLA alerts that were never published:
+The module creates five SQS DLQs: two for failed DynamoDB stream processing, one for alerts that did not reach Slack, one for events the event-sink could not write, and one for events EventBridge could not hand to the event-sink:
 
 | Queue | Source |
 |---|---|
@@ -403,7 +402,6 @@ The module creates six SQS DLQs: two for failed DynamoDB stream processing, one 
 | `{env}-interlock-alert-dlq` | Alert queue messages the alert-dispatcher failed to deliver |
 | `{env}-interlock-event-sink-dlq` | Events the event-sink failed to write |
 | `{env}-interlock-event-sink-delivery-dlq` | Events EventBridge could not hand to the event-sink |
-| `{env}-interlock-sla-schedule-dlq` | SLA warnings and breaches Scheduler could not deliver, or the sla-monitor failed on |
 
 Stream event source mappings use `bisect_batch_on_function_error` with 3 retry attempts before routing to the DLQ. An alert is tried 10 times with growing waits (see [Delivery retries](../../reference/alerting/#alert-dispatcher-slack)).
 
@@ -464,29 +462,6 @@ Then invoke the event-sink with `event.json` and delete the message once the out
 
 When done, remove the local files: `rm message.json event.json response.json`.
 
-#### Undelivered SLA Alerts
-
-Each SLA warning and breach schedule names `{env}-interlock-sla-schedule-dlq` as its DLQ, with a maximum event age of one hour: an invoke Scheduler could not make goes to the queue within an hour. Scheduler invokes the sla-monitor asynchronously, so an error in the function itself is outside that limit. It arrives in the same queue through the function's on-failure destination, after Lambda's own asynchronous retries (two by default, with a maximum event age of 6 hours). The queue keeps messages for 14 days, and the `{env}-interlock-dlq-sla_schedule-depth` alarm fires when one is in it.
-
-The queue holds two kinds of message:
-
-- From Scheduler: message attributes `CONTAINS_INVALID_PAYLOAD`, `ERROR_CODE`, `ERROR_MESSAGE`, `EXECUTION_ID`, `IS_PAYLOAD_TRUNCATED`, `RETRY_ATTEMPTS`, `SCHEDULED_TIME`, `SCHEDULE_ARN` and `TARGET_ARN`, plus `EXHAUSTED_RETRY_CONDITION` when Scheduler retried the invoke (an error it does not retry, such as `AccessDeniedException`, has none and `RETRY_ATTEMPTS` is `0`). The body is the Lambda Invoke request, `{"FunctionName": "<sla-monitor ARN>", "InvocationType": "Event", "Payload": "<SLA input>"}`, with the SLA input as a JSON string. The SLA input carries `mode`, `pipelineId`, `scheduleId`, `date`, `alertType`, `deadline`, `timezone` and `breachAt`.
-- From Lambda: the JSON record of the invocation, with the SLA input under `requestPayload`.
-
-To publish the alert after fixing the cause, receive the message as for [unwritten events](#unwritten-events), with `--message-attribute-names All` added, and save the SLA input as `input.json`:
-
-- From Scheduler: `jq -r '.Messages[0].Body' message.json | jq -r '.Payload' > input.json`
-- From Lambda: `jq -r '.Messages[0].Body' message.json | jq '.requestPayload' > input.json`
-
-Before invoking, check that its `mode` is `fire-alert` and that its `pipelineId` and `date` are ones you expect. Then invoke the sla-monitor with it, and delete the message once the output has no `FunctionError`:
-
-```bash
-aws lambda invoke --function-name dev-interlock-sla-monitor \
-  --cli-binary-format raw-in-base64-out --payload file://input.json response.json
-```
-
-A late replay is safe: before it publishes, the sla-monitor checks again that it is not for a dry run that has not started, that the date is not excluded by a calendar, has no SLA verdict and still has a `RUN#` or trigger row, and that its run has not finished, and it drops a warning at or after the breach time. Replaying the same message twice while the run is still open publishes the alert twice.
-
 ## Module Outputs
 
 | Output | Description |
@@ -501,7 +476,6 @@ A late replay is safe: before it publishes, the sla-monitor checks again that it
 | `event_bus_arn` | ARN of the EventBridge event bus |
 | `sfn_arn` | ARN of the pipeline state machine |
 | `sfn_name` | Name of the pipeline state machine |
-| `scheduler_group_name` | Name of the EventBridge Scheduler group for SLA alerts |
 | `sla_monitor_arn` | ARN of the SLA monitor Lambda function |
 
 Use these outputs to integrate Interlock with your existing infrastructure (e.g., create EventBridge rules, grant external services write access to the control table).

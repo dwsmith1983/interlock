@@ -6,24 +6,12 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
-	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/service/scheduler"
-
-	"github.com/dwsmith1983/interlock/internal/e2ehooks"
 	"github.com/dwsmith1983/interlock/internal/lambda"
 	"github.com/dwsmith1983/interlock/internal/store"
 )
-
-func e2eAWSConfig() aws.Config {
-	return aws.Config{
-		Region:      "us-east-1",
-		Credentials: aws.AnonymousCredentials{},
-	}
-}
 
 // servedTime is what the test clock server always answers.
 var servedTime = time.Date(2026, 3, 10, 12, 0, 0, 0, time.UTC)
@@ -38,71 +26,21 @@ func startTestClock(t *testing.T) {
 	t.Setenv("E2E_CLOCK_URL", srv.URL)
 }
 
-func TestApplyE2EHooks_SetsClockAndScheduler(t *testing.T) {
+// TestApplyE2EHooks_SetsClock: d and its store, when it has one, read time
+// from the served clock.
+func TestApplyE2EHooks_SetsClock(t *testing.T) {
 	startTestClock(t)
-	t.Setenv("E2E_SCHEDULE_TABLE", "e2e-schedules")
 
-	tests := []struct {
-		name      string
-		deps      func() *lambda.Deps
-		wantTable bool
-	}{
-		{
-			name: "store and scheduler rewired",
-			deps: func() *lambda.Deps {
-				return &lambda.Deps{
-					Store:     &store.Store{},
-					Scheduler: scheduler.New(scheduler.Options{Region: "us-east-1"}),
-				}
-			},
-			wantTable: true,
-		},
-		{
-			name:      "nil store and nil scheduler stay unset",
-			deps:      func() *lambda.Deps { return &lambda.Deps{} },
-			wantTable: false,
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			d := tt.deps()
-
-			lambda.ApplyE2EHooks(d, e2eAWSConfig())
+	for name, d := range map[string]*lambda.Deps{"with a store": {Store: &store.Store{}}, "without a store": {}} {
+		t.Run(name, func(t *testing.T) {
+			lambda.ApplyE2EHooks(d)
 
 			if got := d.Now(); !got.Equal(servedTime) {
 				t.Errorf("d.Now() = %v, want %v", got, servedTime)
 			}
-			if d.Store != nil {
-				if d.Store.Now == nil {
-					t.Fatal("d.Store.Now not set")
-				}
-				if got := d.Store.Now(); !got.Equal(servedTime) {
-					t.Errorf("d.Store.Now() = %v, want %v", got, servedTime)
-				}
-			}
-			_, isTable := d.Scheduler.(*e2ehooks.TableScheduler)
-			if isTable != tt.wantTable {
-				t.Errorf("Scheduler is *TableScheduler = %v, want %v (got %T)", isTable, tt.wantTable, d.Scheduler)
-			}
-			if !tt.wantTable && d.Scheduler != nil {
-				t.Errorf("Scheduler = %T, want nil", d.Scheduler)
+			if d.Store != nil && (d.Store.Now == nil || !d.Store.Now().Equal(servedTime)) {
+				t.Errorf("d.Store.Now not set to the served clock")
 			}
 		})
 	}
-}
-
-func TestApplyE2EHooks_PanicsWithoutScheduleTable(t *testing.T) {
-	startTestClock(t)
-	t.Setenv("E2E_SCHEDULE_TABLE", "")
-
-	defer func() {
-		r := recover()
-		if r == nil {
-			t.Fatal("ApplyE2EHooks did not panic with an empty E2E_SCHEDULE_TABLE")
-		}
-		if msg := fmt.Sprint(r); !strings.Contains(msg, "E2E_SCHEDULE_TABLE") {
-			t.Errorf("panic message %q does not name E2E_SCHEDULE_TABLE", msg)
-		}
-	}()
-	lambda.ApplyE2EHooks(&lambda.Deps{Scheduler: scheduler.New(scheduler.Options{Region: "us-east-1"})}, e2eAWSConfig())
 }

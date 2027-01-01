@@ -141,8 +141,8 @@ Events follow the standard EventBridge envelope format:
     "timestamp": "2026-03-01T10:00:00.482913Z",
     "detail": {
       "status": "RUNNING",
-      "source": "schedule",
-      "actionHint": "pipeline running \u2014 may complete before breach",
+      "source": "watchdog",
+      "actionHint": "no run of this date has succeeded yet, check it before the breach time",
       "deadline": "10:30",
       "timezone": "UTC",
       "breachAt": "2026-03-01T10:30:00Z"
@@ -324,7 +324,7 @@ An event the event-sink could not write is kept for 14 days in the event-sink DL
 
 An event EventBridge could not hand to the event-sink within an hour is kept for 14 days in the event-sink delivery DLQ, which also has an [alarm](#cloudwatch-alarms). See [Undelivered Events](../../deployment/terraform/#undelivered-events).
 
-An SLA warning or breach that Scheduler could not deliver within an hour, or that the sla-monitor failed on, is kept for 14 days in the SLA schedule DLQ, which also has an [alarm](#cloudwatch-alarms). See [Undelivered SLA Alerts](../../deployment/terraform/#undelivered-sla-alerts).
+An SLA warning or breach the watchdog could not publish is sent on its next pass, up to 24 hours after the breach time (see [Deadline Evaluation](../../configuration/schedules/#deadline-evaluation)).
 
 #### Querying Events
 
@@ -419,7 +419,7 @@ The Terraform module creates CloudWatch alarms that monitor infrastructure healt
 |---|---|---|---|
 | Lambda errors | 6 (one per function) | `Errors` | `>= 1` per 5-minute period |
 | Step Functions failures | 1 | `ExecutionsFailed` | `>= 1` per 5-minute period |
-| DLQ depth | 6 (control, joblog, alert, event-sink, event-sink delivery, SLA schedule) | `ApproximateNumberOfMessagesVisible` | `>= 1` |
+| DLQ depth | 5 (control, joblog, alert, event-sink, event-sink delivery) | `ApproximateNumberOfMessagesVisible` | `>= 1` |
 | Stream iterator age | 1 (stream-router, covers the control and joblog streams) | `IteratorAge` | `>= 300,000ms` (5 minutes) |
 | Alert rule delivery | 3 (the `alert_events`, `alert_bad_run_row` and `cw_alarm_alert` rules, which send alerts to the alert queue), plus one per level rule of `alert_sns_topic_arns` | `FailedInvocations` | `>= 1` per 5-minute period |
 | Watchdog heartbeat | 1 (`{environment}-interlock-watchdog-heartbeat`) | watchdog `Invocations` | `< 1` in every 5-minute period for `watchdog_heartbeat_minutes` (default 15); no data counts as breaching |
@@ -446,7 +446,7 @@ One fault often raises several alarms of a component, such as the stream-router'
 | `watchdog` | watchdog `Errors`, watchdog heartbeat |
 | `alerting` | alert-dispatcher `Errors`, every alert rule delivery alarm |
 
-The six DLQ depth alarms notify alone: a queue alarm stays in `ALARM` until the queue is drained, which would hold a composite in `ALARM` and hide later faults. The sla-monitor and event-sink `Errors` alarms notify alone too. CloudWatch notifies on a change of state only, so a second member going to `ALARM` while its composite is in `ALARM` sends nothing new; it is still an `INFRA_ALARM` row in the events table. The [Terraform guide](../../deployment/terraform/#one-notification-per-component) lists the alarm names.
+The five DLQ depth alarms notify alone: a queue alarm stays in `ALARM` until the queue is drained, which would hold a composite in `ALARM` and hide later faults. The sla-monitor and event-sink `Errors` alarms notify alone too. CloudWatch notifies on a change of state only, so a second member going to `ALARM` while its composite is in `ALARM` sends nothing new; it is still an `INFRA_ALARM` row in the events table. The [Terraform guide](../../deployment/terraform/#one-notification-per-component) lists the alarm names.
 
 ### SNS Integration
 

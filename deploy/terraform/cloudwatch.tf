@@ -29,7 +29,6 @@ locals {
     sr_joblog     = aws_sqs_queue.stream_router_joblog_dlq
     alert         = aws_sqs_queue.alert_dlq
     event_sink    = aws_sqs_queue.event_sink_dlq
-    sla_schedule  = aws_sqs_queue.sla_schedule_dlq
     sink_delivery = aws_sqs_queue.event_sink_delivery_dlq
   }
 

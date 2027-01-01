@@ -65,10 +65,6 @@ containers on `interlock-net`, where `localstack` is its network alias.
 
 ## What's skipped vs production
 
-- **EventBridge Scheduler**: Pro-only. `sla-monitor` and `watchdog` get
-  `SKIP_SCHEDULER=true` so their schedule-creation paths no-op. Scheduled
-  `SLA_WARNING` and `SLA_BREACH` alerts therefore do not fire locally; the
-  `SLA_MET` or `SLA_BREACH` published when a run ends still does.
 - **CloudWatch alarms** and alarm-driven EventBridge rules.
 - **KMS-encrypted SQS** — the LocalStack stubbed KMS is not representative.
 - **Reserved concurrency, the stream DLQs, secrets**: not meaningful for local
@@ -86,13 +82,10 @@ containers on `interlock-net`, where `localstack` is its network alias.
 expects Lambdas built with `EXTRA_TAGS=e2e bash deploy/localstack/build.sh`
 (tags `lambda.norpc,e2e`). Compared with a normal deploy it:
 
-- creates `local-interlock-schedules` (hash key `name`), where the e2e builds
-  of `sla-monitor` and `watchdog` record schedules instead of calling
-  EventBridge Scheduler, and drops `SKIP_SCHEDULER`;
 - sets `E2E_CLOCK_URL` (`$E2E_MOCK_URL/clock`, default
-  `http://mock:8080/clock`), `E2E_SCHEDULE_TABLE`,
-  `JOB_CHECK_INTERVAL_SECONDS=5` and `RETRY_DELAY_MAX_SECONDS=5` (which can
-  only shorten the wait before a job-failure retry) on every Lambda;
+  `http://mock:8080/clock`), `JOB_CHECK_INTERVAL_SECONDS=5` and
+  `RETRY_DELAY_MAX_SECONDS=5` (which can only shorten the wait before a
+  job-failure retry) on every Lambda;
 - skips the watchdog schedule rule, since the harness invokes the watchdog;
 - gives the alert-dispatcher a dummy token, a channel and `E2E_SLACK_URL`
   (`$E2E_MOCK_URL/slack/api`), so its e2e build posts to the mock, and
@@ -126,7 +119,7 @@ python deploy/localstack/deploy.py smoke
 The smoke check ensures:
 
 1. All 6 Interlock Lambdas are present.
-2. All 4 DynamoDB tables are present (the e2e schedules table is ignored).
+2. All 4 DynamoDB tables are present.
 3. `stream-router` has `AWS_ENDPOINT_URL` set in its environment.
 4. The watchdog runs: it is invoked synchronously with an empty scheduled
    event and must return without a function error. This fails when LocalStack

@@ -225,7 +225,7 @@ func (s *Store) putReportMarker(ctx context.Context, key map[string]ddbtypes.Att
 // GetConfig retrieves the pipeline configuration from the control table.
 // Returns nil, nil if the item does not exist.
 // It does not resolve schedule.exclude.calendars, so Skip is empty: a
-// caller that checks exclusions uses GetResolvedConfig or the ConfigCache.
+// caller that checks exclusions uses the ConfigCache.
 func (s *Store) GetConfig(ctx context.Context, pipelineID string) (*types.PipelineConfig, error) {
 	out, err := s.Client.GetItem(ctx, &dynamodb.GetItemInput{
 		TableName: &s.ControlTable,

@@ -1,6 +1,5 @@
-// sla-monitor Lambda handles SLA calculations, alert firing, and schedule
-// management for the Step Function workflow. Modes: calculate, fire-alert,
-// schedule, cancel, reconcile.
+// sla-monitor Lambda records a run's SLA verdict when the Step Functions run
+// ends. Mode: cancel.
 package main
 
 import (
@@ -13,7 +12,6 @@ import (
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/eventbridge"
-	"github.com/aws/aws-sdk-go-v2/service/scheduler"
 
 	ilambda "github.com/dwsmith1983/interlock/internal/lambda"
 	"github.com/dwsmith1983/interlock/internal/lambda/sla"
@@ -43,17 +41,13 @@ func main() {
 	}
 
 	deps := &ilambda.Deps{
-		Store:              s,
-		Mapping:            store.NewMappingCache(s, 5*time.Minute),
-		EventBridge:        eventbridge.NewFromConfig(cfg),
-		Scheduler:          scheduler.NewFromConfig(cfg),
-		EventBusName:       os.Getenv("EVENT_BUS_NAME"),
-		SLAMonitorARN:      os.Getenv("SLA_MONITOR_ARN"),
-		SchedulerRoleARN:   os.Getenv("SCHEDULER_ROLE_ARN"),
-		SchedulerGroupName: os.Getenv("SCHEDULER_GROUP_NAME"),
-		Logger:             logger,
+		Store:        s,
+		Mapping:      store.NewMappingCache(s, 5*time.Minute),
+		EventBridge:  eventbridge.NewFromConfig(cfg),
+		EventBusName: os.Getenv("EVENT_BUS_NAME"),
+		Logger:       logger,
 	}
-	ilambda.ApplyE2EHooks(deps, cfg)
+	ilambda.ApplyE2EHooks(deps)
 
 	lambda.Start(func(ctx context.Context, input ilambda.SLAMonitorInput) (ilambda.SLAMonitorOutput, error) {
 		return sla.HandleSLAMonitor(ctx, deps, input)

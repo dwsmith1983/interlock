@@ -13,11 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	ddbtypes "github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
-	"github.com/aws/aws-sdk-go-v2/service/scheduler"
-	schedulerTypes "github.com/aws/aws-sdk-go-v2/service/scheduler/types"
 
 	lambda "github.com/dwsmith1983/interlock/internal/lambda"
 	"github.com/dwsmith1983/interlock/internal/store"
@@ -42,25 +39,22 @@ func runsConfig(id string) types.PipelineConfig {
 	}
 }
 
-// runsScheduler records in calls, in order, each schedule name it is asked to
-// delete, answering with errs[name], and each PutItem or DeleteItem of the
-// runsDeps store ("PutItem <SK>").
-type runsScheduler struct {
-	lambda.SchedulerAPI
+// runsClient is the runsDeps store client: the fake, recording in calls, in
+// order, each PutItem or DeleteItem ("PutItem <SK>").
+type runsClient struct {
+	*storetest.FakeDynamo
 	calls []string
-	errs  map[string]error
 }
 
-func (s *runsScheduler) DeleteSchedule(_ context.Context, in *scheduler.DeleteScheduleInput, _ ...func(*scheduler.Options)) (*scheduler.DeleteScheduleOutput, error) {
-	s.calls = append(s.calls, aws.ToString(in.Name))
-	return &scheduler.DeleteScheduleOutput{}, s.errs[aws.ToString(in.Name)]
+// writesOf returns the client of a store runsDeps made.
+func writesOf(d *lambda.Deps) *runsClient {
+	return d.Store.Client.(*runsClient)
 }
 
-// runsDeps wires an in-memory store holding cfgs and a runsScheduler, with
-// the clock at now and the log in the returned buffer.
+// runsDeps wires an in-memory store holding cfgs, with its writes recorded
+// (writesOf), the clock at now and the log in the returned buffer.
 func runsDeps(t *testing.T, now time.Time, cfgs ...types.PipelineConfig) (*lambda.Deps, *storetest.FakeDynamo, *storetest.Mem, *bytes.Buffer) {
 	t.Helper()
-	t.Setenv("SKIP_SCHEDULER", "")
 	fake, mem := storetest.NewMem()
 	for _, cfg := range cfgs {
 		data, err := json.Marshal(cfg)
@@ -69,18 +63,18 @@ func runsDeps(t *testing.T, now time.Time, cfgs ...types.PipelineConfig) (*lambd
 		}
 		mem.Put("control", storetest.ConfigRow(types.PipelinePK(cfg.Pipeline.ID), string(data)))
 	}
-	sched, put, del := &runsScheduler{}, fake.PutItemFn, fake.DeleteItemFn
+	writes, put, del := &runsClient{FakeDynamo: fake}, fake.PutItemFn, fake.DeleteItemFn
 	fake.PutItemFn = func(ctx context.Context, in *dynamodb.PutItemInput) (*dynamodb.PutItemOutput, error) {
-		sched.calls = append(sched.calls, "PutItem "+skOf(in.Item))
+		writes.calls = append(writes.calls, "PutItem "+skOf(in.Item))
 		return put(ctx, in)
 	}
 	fake.DeleteItemFn = func(ctx context.Context, in *dynamodb.DeleteItemInput) (*dynamodb.DeleteItemOutput, error) {
-		sched.calls = append(sched.calls, "DeleteItem "+skOf(in.Key))
+		writes.calls = append(writes.calls, "DeleteItem "+skOf(in.Key))
 		return del(ctx, in)
 	}
-	s, logs := storetest.NewStore(fake), &bytes.Buffer{}
+	s, logs := storetest.NewStore(writes), &bytes.Buffer{}
 	return &lambda.Deps{Store: s, ConfigCache: store.NewConfigCache(s, time.Minute), NowFunc: func() time.Time { return now },
-		Scheduler: sched, Logger: slog.New(slog.NewTextHandler(logs, nil))}, fake, mem, logs
+		Logger: slog.New(slog.NewTextHandler(logs, nil))}, fake, mem, logs
 }
 
 // checkLaterPassChangesNothing reconciles again five minutes later, the
@@ -88,10 +82,10 @@ func runsDeps(t *testing.T, now time.Time, cfgs ...types.PipelineConfig) (*lambd
 // rewrite.
 func checkLaterPassChangesNothing(t *testing.T, d *lambda.Deps) {
 	t.Helper()
-	sched, later := d.Scheduler.(*runsScheduler), d.Now().Add(5*time.Minute)
-	sched.calls, d.NowFunc = nil, func() time.Time { return later }
-	if err := reconcileRuns(context.Background(), d); err != nil || len(sched.calls) != 0 {
-		t.Errorf("later pass: err %v, calls %v, want none", err, sched.calls)
+	writes, later := writesOf(d), d.Now().Add(5*time.Minute)
+	writes.calls, d.NowFunc = nil, func() time.Time { return later }
+	if err := reconcileRuns(context.Background(), d); err != nil || len(writes.calls) != 0 {
+		t.Errorf("later pass: err %v, calls %v, want none", err, writes.calls)
 	}
 }
 
@@ -107,16 +101,6 @@ func storedRuns(t *testing.T, d *lambda.Deps, id string) map[string]types.RunRec
 		byKey[r.RunKey] = r
 	}
 	return byKey
-}
-
-// slaNames returns the SLA schedule names of the pipeline's run key under
-// both schedule ids.
-func slaNames(id, key string) []string {
-	var names []string
-	for _, scheduleID := range []string{"cron", "stream"} {
-		names = append(names, lambda.SLAScheduleName(id, scheduleID, key, "warning"), lambda.SLAScheduleName(id, scheduleID, key, "breach"))
-	}
-	return names
 }
 
 // runFrom returns the run cfg's schedule gives for key.
@@ -306,9 +290,8 @@ func TestReconcileRuns_CreatedRowTimes(t *testing.T) {
 }
 
 // TestReconcileRuns_StoredRow: a stored row whose schedule changed is
-// rewritten, or deleted when the schedule dropped it, after the SLA schedules
-// of its run that may hold old times, dry runs included. A frozen row stays
-// as it was, and a later pass changes nothing.
+// rewritten, or deleted when the schedule dropped it, dry runs included. A
+// frozen row stays as it was, and a later pass changes nothing.
 func TestReconcileRuns_StoredRow(t *testing.T) {
 	const asScheduled = "13T06:00 13T12:00 13T09:30 13T10:00" // runsConfig's 2026-03-12
 	tests := []struct {
@@ -319,32 +302,30 @@ func TestReconcileRuns_StoredRow(t *testing.T) {
 		edit         func(*types.RunRecord)      // changes the stored row by hand
 		started      string                      // schedule id of a TRIGGER# row the listing returns
 		startsDuring string                      // schedule id of a TRIGGER# row only the read before the change returns
-		notFound     bool                        // the run has no SLA schedules
-		unschedule   string                      // the only schedule id whose SLA schedules are deleted, "none" for no delete, "" for both
 		want         string                      // "kept", "deleted", or the rewritten row's runTimesText
 	}{
-		{name: "cron hour changed", tweak: func(c *types.PipelineConfig) { c.Schedule.Cron = "0 8 * * *" }, unschedule: "stream", want: "13T08:00 13T12:00 13T09:30 13T10:00"},
+		{name: "cron hour changed", tweak: func(c *types.PipelineConfig) { c.Schedule.Cron = "0 8 * * *" }, want: "13T08:00 13T12:00 13T09:30 13T10:00"},
 		{name: "SLA deadline changed", tweak: func(c *types.PipelineConfig) { c.SLA.Deadline = "11:00" }, want: "13T06:00 13T12:00 13T10:30 13T11:00"},
 		{name: "SLA removed", tweak: func(c *types.PipelineConfig) { c.SLA = nil }, want: "13T06:00 13T12:00 - -"},
 		{name: "hourly SLA deadline changed, the later pass past :30", key: "2026-03-12T05", now: march(10, 5).Add(28 * time.Minute),
 			old: hourlySLA(":20"), tweak: hourlySLA(":30"), want: "12T06:05 13T12:00 12T06:20 12T06:30"},
-		{name: "cutoff changed", tweak: cutoff("13:00"), unschedule: "stream", want: "13T06:00 13T13:00 13T09:30 13T10:00"},
+		{name: "cutoff changed", tweak: cutoff("13:00"), want: "13T06:00 13T13:00 13T09:30 13T10:00"},
 		{name: "timezone changed", tweak: zone("America/New_York"), want: "13T10:00 13T16:00 13T13:30 13T14:00"},
-		{name: "period changed", tweak: func(c *types.PipelineConfig) { c.Schedule.Period = types.SchedulePeriodCurrent }, unschedule: "stream", want: "12T06:00 13T12:00 13T09:30 13T10:00"},
-		{name: "start-by passed, cutoff a second ahead", key: "2026-03-09", now: march(10, 12).Add(-time.Second), tweak: cutoff("13:00"), unschedule: "stream", want: "10T06:00 10T13:00 10T09:30 10T10:00"},
+		{name: "period changed", tweak: func(c *types.PipelineConfig) { c.Schedule.Period = types.SchedulePeriodCurrent }, want: "12T06:00 13T12:00 13T09:30 13T10:00"},
+		{name: "start-by passed, cutoff a second ahead", key: "2026-03-09", now: march(10, 12).Add(-time.Second), tweak: cutoff("13:00"), want: "10T06:00 10T13:00 10T09:30 10T10:00"},
 		{name: "a row without times", edit: func(r *types.RunRecord) { *r = types.RunRecord{RunKey: r.RunKey} }, want: asScheduled},
-		{name: "only scheduledFrom differs", edit: func(r *types.RunRecord) { r.ScheduledFrom = "old" }, unschedule: "stream", want: asScheduled},
-		{name: "only start-by differs", edit: func(r *types.RunRecord) { r.StartBy = march(13, 7) }, unschedule: "stream", want: asScheduled},
-		{name: "only the cutoff differs", edit: func(r *types.RunRecord) { r.CutoffAt = march(13, 13) }, unschedule: "stream", want: asScheduled},
+		{name: "only scheduledFrom differs", edit: func(r *types.RunRecord) { r.ScheduledFrom = "old" }, want: asScheduled},
+		{name: "only start-by differs", edit: func(r *types.RunRecord) { r.StartBy = march(13, 7) }, want: asScheduled},
+		{name: "only the cutoff differs", edit: func(r *types.RunRecord) { r.CutoffAt = march(13, 13) }, want: asScheduled},
 		{name: "only the SLA warning differs", edit: func(r *types.RunRecord) { *r.SLAWarningAt = march(13, 9) }, want: asScheduled},
 		{name: "only the SLA breach differs", edit: func(r *types.RunRecord) { r.SLABreachAt = nil }, want: asScheduled},
 
-		{name: "date dropped from include", old: includeDates("2026-03-12", "2026-03-13"), tweak: includeDates("2026-03-13"), unschedule: "none", want: "deleted"},
+		{name: "date dropped from include", old: includeDates("2026-03-12", "2026-03-13"), tweak: includeDates("2026-03-13"), want: "deleted"},
 		{name: "date newly excluded", tweak: excluding("2026-03-12"), want: "deleted"},
 		{name: "cron switched to include", tweak: includeDates("2026-03-13"), want: "deleted"},
 		{name: "include switched to a cron that has the date", old: includeDates("2026-03-12"), want: asScheduled},
-		{name: "include switched to an hourly cron", old: includeDates("2026-03-12"), tweak: hourly, unschedule: "none", want: "deleted"},
-		{name: "hourly switched to daily", old: hourly, key: "2026-03-12T05", unschedule: "none", want: "deleted"},
+		{name: "include switched to an hourly cron", old: includeDates("2026-03-12"), tweak: hourly, want: "deleted"},
+		{name: "hourly switched to daily", old: hourly, key: "2026-03-12T05", want: "deleted"},
 		{name: "a dropped date whose start-by is now", key: "2026-03-09", now: march(10, 6), tweak: excluding("2026-03-09"), want: "kept"},
 
 		{name: "started under cron", tweak: cutoff("13:00"), started: "cron", want: "kept"},
@@ -353,20 +334,18 @@ func TestReconcileRuns_StoredRow(t *testing.T) {
 		{name: "a dropped date starts under stream during the pass", tweak: excluding("2026-03-12"), startsDuring: "stream", want: "kept"},
 		{name: "last time is now", key: "2026-03-09", now: march(10, 12), tweak: cutoff("13:00"), want: "kept"},
 
-		{name: "no SLA schedules to find", tweak: cutoff("13:00"), notFound: true, unschedule: "stream", want: "13T06:00 13T13:00 13T09:30 13T10:00"},
-		{name: "dry run", tweak: func(c *types.PipelineConfig) { c.DryRun = true; cutoff("13:00")(c) }, unschedule: "stream", want: "13T06:00 13T13:00 13T09:30 13T10:00"},
+		{name: "dry run", tweak: func(c *types.PipelineConfig) { c.DryRun = true; cutoff("13:00")(c) }, want: "13T06:00 13T13:00 13T09:30 13T10:00"},
 		{name: "dry run, SLA deadline changed", tweak: func(c *types.PipelineConfig) { c.DryRun = true; c.SLA.Deadline = "11:00" }, want: "13T06:00 13T12:00 13T10:30 13T11:00"},
 		{name: "a dropped date in a dry run", tweak: func(c *types.PipelineConfig) { c.DryRun = true; excluding("2026-03-12")(c) }, want: "deleted"},
-		{name: "cron switched to include, same date and SLA", unschedule: "cron", want: "- 13T12:00 13T09:30 13T10:00",
+		{name: "cron switched to include, same date and SLA", want: "- 13T12:00 13T09:30 13T10:00",
 			tweak: func(c *types.PipelineConfig) {
 				c.Schedule.Cron, c.Schedule.Include = "", &types.InclusionConfig{Dates: []string{"2026-03-12"}}
 			}},
 		{name: "a row written by hand that the schedule dropped", edit: func(r *types.RunRecord) { *r = types.RunRecord{RunKey: r.RunKey} }, tweak: excluding("2026-03-12"), want: "deleted"},
-		{name: "rewritten past the SLA scheduling dates", key: "2026-03-13", tweak: cutoff("13:00"), unschedule: "none", want: "14T06:00 14T13:00 14T09:30 14T10:00"},
 
-		{name: "last day of the window", key: "2026-03-17", tweak: cutoff("13:00"), unschedule: "none", want: "18T06:00 18T13:00 18T09:30 18T10:00"},
+		{name: "last day of the window", key: "2026-03-17", tweak: cutoff("13:00"), want: "18T06:00 18T13:00 18T09:30 18T10:00"},
 		{name: "first day of the window", key: "2026-10-31", now: fallBackNow, old: openSinceFallBack,
-			tweak: func(c *types.PipelineConfig) { openSinceFallBack(c); cutoff("23:58")(c) }, unschedule: "none", want: "- 08T04:58 - -"},
+			tweak: func(c *types.PipelineConfig) { openSinceFallBack(c); cutoff("23:58")(c) }, want: "- 08T04:58 - -"},
 		{name: "first hour of the window at UTC+14, over the day before the window starts", key: "2026-03-02T00", now: march(10, 12).Add(30 * time.Minute),
 			old: hourlyAtUTC14, tweak: hourlyAtUTC14, edit: func(r *types.RunRecord) { *r = types.RunRecord{RunKey: r.RunKey, StartBy: march(20, 0)} }, want: "01T11:05 02T22:00 - -"},
 	}
@@ -384,7 +363,6 @@ func TestReconcileRuns_StoredRow(t *testing.T) {
 				tt.edit(&row)
 			}
 			d, fake, mem, logs := runsDeps(t, cmp.Or(tt.now, runsNow), cfg)
-			sched := d.Scheduler.(*runsScheduler)
 			if err := d.Store.WriteRun(ctx, "p", row); err != nil {
 				t.Fatalf("WriteRun: %v", err)
 			}
@@ -399,24 +377,14 @@ func TestReconcileRuns_StoredRow(t *testing.T) {
 				}
 				return get(ctx, in)
 			}
-			if tt.notFound {
-				sched.errs = map[string]error{}
-				for _, name := range slaNames("p", key) {
-					sched.errs[name] = &schedulerTypes.ResourceNotFoundException{}
-				}
-			}
-			sched.calls = nil
+			writes := writesOf(d)
+			writes.calls = nil
 
 			if err := reconcileRuns(ctx, d); err != nil {
 				t.Fatalf("reconcileRuns: %v", err)
 			}
 
 			var wantCalls []string
-			for _, name := range slaNames("p", key) {
-				if tt.want != "kept" && (tt.unschedule == "" || strings.HasPrefix(name, "p-"+tt.unschedule+"-")) {
-					wantCalls = append(wantCalls, name)
-				}
-			}
 			after, change := mem.Get("control", pk, sk), ""
 			switch tt.want {
 			case "kept":
@@ -424,19 +392,19 @@ func TestReconcileRuns_StoredRow(t *testing.T) {
 					t.Errorf("row = %v, want it as it was, %v", after, before)
 				}
 			case "deleted":
-				change, wantCalls = "deleted", append(wantCalls, "DeleteItem "+sk)
+				change, wantCalls = "deleted", []string{"DeleteItem " + sk}
 				if after != nil {
 					t.Errorf("row = %v, want it deleted", after)
 				}
 			default:
-				change, wantCalls = "rewritten", append(wantCalls, "PutItem "+sk)
+				change, wantCalls = "rewritten", []string{"PutItem " + sk}
 				got, scheduledFrom := storedRuns(t, d, "p")[key], runFrom(t, &cfg, key).ScheduledFrom
 				if runTimesText(got) != tt.want || got.ScheduledFrom != scheduledFrom {
 					t.Errorf("row = %s from %s, want %s from %s", runTimesText(got), got.ScheduledFrom, tt.want, scheduledFrom)
 				}
 			}
 			created := func(call string) bool { return strings.HasPrefix(call, "PutItem ") && call != "PutItem "+sk }
-			if got := slices.DeleteFunc(slices.Clone(sched.calls), created); !slices.Equal(got, wantCalls) {
+			if got := slices.DeleteFunc(slices.Clone(writes.calls), created); !slices.Equal(got, wantCalls) {
 				t.Errorf("calls = %v, want %v", got, wantCalls)
 			}
 			if line := "runKey=" + key + " change=" + change + "\n"; change != "" && strings.Count(logs.String(), line) != 1 {
@@ -447,37 +415,28 @@ func TestReconcileRuns_StoredRow(t *testing.T) {
 	}
 }
 
-// TestReconcileRuns_FailedChangeLeavesTheRow: when a run's SLA schedule
-// delete, its trigger read, or the write or delete of its row fails, the row
-// stays as it was and the error is returned, and the pipeline's other rows
-// and the other pipelines are still reconciled.
+// TestReconcileRuns_FailedChangeLeavesTheRow: when a run's trigger read, or
+// the write or delete of its row, fails, the row stays as it was and the error
+// is returned, and the pipeline's other rows and the other pipelines are still
+// reconciled.
 func TestReconcileRuns_FailedChangeLeavesTheRow(t *testing.T) {
 	wantErr := map[string]string{
-		"a-cron-schedule":   "run 2026-03-12 left as it was: delete schedule " + lambda.SLAScheduleName("a-cron-schedule", "cron", "2026-03-12", "warning") + ": throttled",
-		"b-stream-schedule": "run 2026-03-12 left as it was: delete schedule " + lambda.SLAScheduleName("b-stream-schedule", "stream", "2026-03-12", "breach") + ": throttled",
-		"c-trigger":         `get trigger "c-trigger"/stream/2026-03-12: throttled`,
-		"d-rewrite":         `write run row "2026-03-12" for "d-rewrite": throttled`,
-		"e-delete":          `delete run row "2026-03-12" for "e-delete": throttled`,
-		"f-healthy":         "",
+		"c-trigger": `get trigger "c-trigger"/stream/2026-03-12: throttled`,
+		"d-rewrite": `write run row "2026-03-12" for "d-rewrite": throttled`,
+		"e-delete":  `delete run row "2026-03-12" for "e-delete": throttled`,
+		"f-healthy": "",
 	}
 	var cfgs []types.PipelineConfig
 	for id := range wantErr {
 		cfg := runsConfig(id)
 		cutoff("13:00")(&cfg)
-		switch id {
-		case "a-cron-schedule":
-			cfg.SLA.Deadline = "11:00"
-		case "e-delete":
+		if id == "e-delete" {
 			excluding("2026-03-12", "2026-03-13")(&cfg)
 		}
 		cfgs = append(cfgs, cfg)
 	}
 	ctx, throttled, old := context.Background(), errors.New("throttled"), runsConfig("p")
 	d, fake, _, _ := runsDeps(t, runsNow, cfgs...)
-	d.Scheduler.(*runsScheduler).errs = map[string]error{
-		lambda.SLAScheduleName("a-cron-schedule", "cron", "2026-03-12", "warning"):    throttled,
-		lambda.SLAScheduleName("b-stream-schedule", "stream", "2026-03-12", "breach"): throttled,
-	}
 	for id := range wantErr {
 		for _, key := range []string{"2026-03-12", "2026-03-13"} {
 			if err := d.Store.WriteRun(ctx, id, runFrom(t, &old, key)); err != nil {
