@@ -49,11 +49,9 @@ const (
 	controlTable    = prefix + "-control"
 	eventsTable     = prefix + "-events"
 	joblogTable     = prefix + "-joblog"
-	schedulesTable  = prefix + "-schedules"
 	alertQueue      = prefix + "-alerts-capture" // the alert rule's second target; the dispatcher consumes the alert queue
 	sinkDLQ         = prefix + "-event-sink-dlq"
 	alertDLQ        = prefix + "-alert-dlq"
-	slaScheduleDLQ  = "arn:aws:sqs:us-east-1:000000000000:" + prefix + "-sla-schedule-dlq"
 	eventBus        = prefix + "-events"
 	snsQueuePrefix  = prefix + "-sns-capture-" // + level, a queue per topic
 	watchdogFn      = prefix + "-watchdog"
@@ -903,125 +901,3 @@ func parseAlert(t *testing.T, body string) alert {
 // unnamedConfig files a CONFIG_INVALID with no pipelineId under the invalid ID
 // its message names, marked so it never matches a real pipeline.
 func unnamedConfig(id string) string { return "unnamed-config:" + id }
-
-// schedule is one item the e2ehooks TableScheduler recorded.
-type schedule struct {
-	Name       string `dynamodbav:"name"`
-	Expression string `dynamodbav:"expression"`
-	Timezone   string `dynamodbav:"timezone"`
-	State      string `dynamodbav:"state"`
-	TargetArn  string `dynamodbav:"targetArn"`
-	Input      string `dynamodbav:"input"`
-	DLQArn     string `dynamodbav:"deadLetterArn"`
-	MaxAge     int    `dynamodbav:"maximumEventAgeInSeconds"`
-	at         time.Time
-}
-
-// fireDueSchedules stands in for EventBridge Scheduler for one pipeline's
-// schedules: those whose target input names pipeline. Every one that is
-// enabled and whose at(...) time is at or before the mock's now fires,
-// earliest first (ties by name): the item is deleted (the stand-in does not
-// record ActionAfterCompletion, and a failed invoke must not leave it for the
-// next scenario), then its target is invoked with its input. An empty state
-// counts as enabled, the Scheduler default; the Lambdas never set one. It
-// returns how many of the pipeline's schedules it scanned and how many it
-// fired. Other pipelines' schedules are left alone, so a scenario never
-// fires, or counts, what another one left behind.
-func fireDueSchedules(t *testing.T, pipeline string) (scanned, fired int) {
-	t.Helper()
-	due, scanned := dueSchedules(t, pipeline, mockNow(t))
-	for _, s := range due {
-		if s.TargetArn == "" {
-			t.Fatalf("schedule %s has no targetArn", s.Name)
-		}
-		ctx, cancel := callCtx()
-		_, err := ddb.DeleteItem(ctx, &dynamodb.DeleteItemInput{
-			TableName: aws.String(schedulesTable),
-			Key:       map[string]ddbtypes.AttributeValue{"name": &ddbtypes.AttributeValueMemberS{Value: s.Name}},
-		})
-		cancel()
-		if err != nil {
-			t.Fatalf("delete schedule %s: %v", s.Name, err)
-		}
-		invoke(t, s.TargetArn, []byte(s.Input)) // its own call context
-	}
-	return scanned, len(due)
-}
-
-// dueSchedules scans the schedules table for pipeline's schedules and returns
-// the enabled ones due at now, earliest first (ties by name), and how many of
-// the pipeline's schedules it scanned. A schedule belongs to the pipeline
-// named by the pipelineId in its target input (the SLA monitor payload); the
-// name is no key, since long names are hashed.
-func dueSchedules(t *testing.T, pipeline string, now time.Time) (due []schedule, scanned int) {
-	t.Helper()
-	ctx, cancel := callCtx()
-	defer cancel()
-	p := dynamodb.NewScanPaginator(ddb, &dynamodb.ScanInput{TableName: aws.String(schedulesTable), ConsistentRead: aws.Bool(true)})
-	for p.HasMorePages() {
-		page, err := p.NextPage(ctx)
-		if err != nil {
-			t.Fatalf("scan %s: %v", schedulesTable, err)
-		}
-		var batch []schedule
-		if err := attributevalue.UnmarshalListOfMaps(page.Items, &batch); err != nil {
-			t.Fatalf("decode schedules: %v", err)
-		}
-		for _, s := range batch {
-			if schedulePipeline(t, s) != pipeline {
-				continue
-			}
-			scanned++
-			if s.State != "" && s.State != "ENABLED" {
-				continue
-			}
-			at, err := parseScheduleTime(s.Expression, s.Timezone)
-			if err != nil {
-				t.Fatalf("schedule %s: %v", s.Name, err)
-			}
-			if !at.After(now) {
-				s.at = at
-				due = append(due, s)
-			}
-		}
-	}
-	slices.SortFunc(due, func(a, b schedule) int {
-		return cmp.Or(a.at.Compare(b.at), cmp.Compare(a.Name, b.Name))
-	})
-	return due, scanned
-}
-
-// schedulePipeline is the pipelineId in a schedule's target input. An input
-// that is not JSON or names no pipeline fails the test.
-func schedulePipeline(t *testing.T, s schedule) string {
-	t.Helper()
-	var in struct {
-		PipelineID string `json:"pipelineId"`
-	}
-	if err := json.Unmarshal([]byte(s.Input), &in); err != nil || in.PipelineID == "" {
-		t.Fatalf("schedule %s input names no pipeline (%v): %s", s.Name, err, s.Input)
-	}
-	return in.PipelineID
-}
-
-// parseScheduleTime reads a one-time "at(2006-01-02T15:04:05)" expression in
-// the IANA zone tz (UTC when empty).
-func parseScheduleTime(expr, tz string) (time.Time, error) {
-	inner, ok := strings.CutPrefix(expr, "at(")
-	inner, closed := strings.CutSuffix(inner, ")")
-	if !ok || !closed {
-		return time.Time{}, fmt.Errorf("%q is not an at(...) expression", expr)
-	}
-	loc := time.UTC
-	if tz != "" {
-		var err error
-		if loc, err = time.LoadLocation(tz); err != nil {
-			return time.Time{}, fmt.Errorf("timezone %q: %w", tz, err)
-		}
-	}
-	at, err := time.ParseInLocation("2006-01-02T15:04:05", inner, loc)
-	if err != nil {
-		return time.Time{}, fmt.Errorf("%q: %w", expr, err)
-	}
-	return at, nil
-}

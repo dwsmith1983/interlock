@@ -50,7 +50,6 @@ func TestHandleWatchdog_Reads(t *testing.T) {
 	}
 
 	query, get := storetest.ReadKey{Op: "Query", Table: "control"}, storetest.ReadKey{Op: "GetItem", Table: "control"}
-	jobs := storetest.ReadKey{Op: "Query", Table: "joblog"}
 	sources := []struct {
 		key          storetest.ReadKey
 		calls, items int
@@ -67,8 +66,7 @@ func TestHandleWatchdog_Reads(t *testing.T) {
 		{query, 1 + 1, 8 + 202},  // start-by: ListTriggersConsistent, daily 22 to 29 (none today) and hourly 22T00 to 30T09
 		{get, 1, 1},              // start-by: schedule-missed marker, today not started
 		{query, 3, 11 + 263 + 2}, // SLA: ListRunsConsistent for every pipeline, as for start-by, since a started run keeps its row's SLA with no sla in the config
-		{get, 1, 1},              // SLA: GetTrigger, daily today only (every other breach has passed, and hourly and relative have no sla.deadline)
-		{jobs, 1, 0},             // SLA: RunFinished reads job rows, no trigger row today
+		{get, 2, 2},              // SLA: daily 2026-11-29, 22h past its breach: marker (none), then GetTrigger (succeeded in time); today is before its warning
 		{query, 3, 11 + 263 + 2}, // cutoff: ListRunsConsistent, as for start-by
 		{query, 1 + 1, 8 + 202},  // cutoff: ListTriggersConsistent, daily 22 to 29 and hourly 22T00 to 30T09, none for relative, whose rows are all ahead
 		{query, 1, 8},            // post-run: ListTriggers, daily, 2026-11-22 to 29
@@ -164,11 +162,12 @@ func putReadsConfig(t *testing.T, mem *storetest.Mem, cfg types.PipelineConfig) 
 }
 
 // putCompleted writes a COMPLETED trigger row started at startedAt and
-// completed 50 minutes later.
+// completed, for the first time, 50 minutes later.
 func putCompleted(t *testing.T, mem *storetest.Mem, id, sk string, startedAt time.Time) {
 	t.Helper()
 	putRow(t, mem, types.ControlRecord{PK: types.PipelinePK(id), SK: sk, Status: types.TriggerStatusCompleted,
-		StartedAt: startedAt.Format(time.RFC3339), CompletedAt: startedAt.Add(50 * time.Minute).Format(time.RFC3339)})
+		StartedAt: startedAt.Format(time.RFC3339), CompletedAt: startedAt.Add(50 * time.Minute).Format(time.RFC3339),
+		FirstCompletedAt: startedAt.Add(50 * time.Minute).Format(time.RFC3339)})
 }
 
 func putSensor(t *testing.T, mem *storetest.Mem, id, key string, data map[string]interface{}) {

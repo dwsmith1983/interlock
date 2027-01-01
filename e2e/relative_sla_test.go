@@ -9,6 +9,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	ddbtypes "github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
+	"github.com/aws/aws-sdk-go-v2/service/sfn"
 
 	"github.com/dwsmith1983/interlock/pkg/types"
 )
@@ -88,6 +89,44 @@ func TestScenarioRelativeSLAFailedDate(t *testing.T) {
 	waitEvents(t, id, date, map[string]int{string(types.EventJobTriggered): 2, string(types.EventValidationPassed): 1,
 		string(types.EventJobFailed): 1, string(types.EventRetryExhausted): 1, warning: 1, breach: 1}, []string{warning, breach})
 	assertDetails(t, id, date, breach, map[string]any{"status": types.TriggerStatusFailedFinal, "source": "watchdog"})
+}
+
+// Each SLA kind alerts on its own. A pipeline has a 10:00 deadline and a 2h
+// relative SLA, both with expectedDuration 30m, and its first sensor arrives
+// a few seconds after 06:00. The job starts and keeps running, so the 07:31
+// and 08:01 passes send RELATIVE_SLA_WARNING and RELATIVE_SLA_BREACH, and the
+// 09:30 and 10:00 passes SLA_WARNING and SLA_BREACH.
+func TestScenarioBothSLAKinds(t *testing.T) {
+	const id = "sla-both-kinds"
+	start, date := startDay(t)
+	at := func(hour, minute int) time.Time {
+		return time.Date(start.Year(), start.Month(), start.Day(), hour, minute, 0, 0, time.UTC)
+	}
+	cfg := scenarioConfig(id)
+	cfg.SLA = &types.SLAConfig{Deadline: "10:00", MaxDuration: "2h", ExpectedDuration: "30m"}
+	putConfig(t, cfg)
+	invokeWatchdog(t)
+	writeReady(t, id, date)
+	runID := waitLaunch(t, id, 1)
+	t.Cleanup(func() {
+		ctx, cancel := callCtx()
+		defer cancel()
+		if _, err := sfnAPI.StopExecution(ctx, &sfn.StopExecutionInput{ExecutionArn: aws.String(executionARN(runID))}); err != nil {
+			t.Errorf("stop execution %s: %v", runID, err)
+		}
+	})
+	for _, clock := range []time.Time{at(7, 31), at(8, 1), at(9, 30), at(10, 0)} {
+		watchdogAt(t, clock)
+	}
+
+	rw, rb := string(types.EventRelativeSLAWarning), string(types.EventRelativeSLABreach)
+	warn, breach := string(types.EventSLAWarning), string(types.EventSLABreach)
+	waitEvents(t, id, date, map[string]int{string(types.EventJobTriggered): 2, string(types.EventValidationPassed): 1,
+		rw: 1, rb: 1, warn: 1, breach: 1}, []string{rw, rb, warn, breach})
+	for _, typ := range []string{rw, rb, warn, breach} {
+		assertDetails(t, id, date, typ, map[string]any{"status": types.TriggerStatusRunning, "source": "watchdog"})
+	}
+	waitAlerts(t, id, date, alert{id, date, rw}, alert{id, date, rb}, alert{id, date, warn}, alert{id, date, breach})
 }
 
 // A dry-run pipeline with a relative SLA (maxDuration 2h, expectedDuration

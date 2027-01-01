@@ -3,8 +3,8 @@
 package e2e
 
 // Each scenario starts a fresh simulated day with startDay and uses its own
-// pipeline, and reads only that pipeline's events, alerts and schedules, so
-// the scenarios do not depend on the order go test runs them in.
+// pipeline, and reads only that pipeline's events and alerts, so the
+// scenarios do not depend on the order go test runs them in.
 
 import (
 	"encoding/json"
@@ -245,29 +245,24 @@ func waitCompleted(t *testing.T, pipeline, date string) {
 	})
 }
 
-func assertNothingFires(t *testing.T, pipeline string, at time.Time) {
+// watchdogAt moves the clock to at and runs one watchdog pass.
+func watchdogAt(t *testing.T, at time.Time) {
 	t.Helper()
 	advanceTo(t, at)
-	if scanned, fired := fireDueSchedules(t, pipeline); scanned != 0 || fired != 0 {
-		t.Fatalf("at %s: %s schedules scanned=%d fired=%d, want 0 and 0", at.Format(time.RFC3339), pipeline, scanned, fired)
-	}
+	invokeWatchdog(t)
 }
 
 // Two pipelines share the 08:00 deadline, and the 06:00 watchdog pass writes
-// their RUN# rows. With deadlineDayOffset 0 ("sla-same-day") that pass
-// schedules the SLA alerts: the warning fires at 07:00 and the breach at
-// 08:00 while the pipeline has not started, and the 09:00 run's cancel
-// publishes its own SLA_BREACH verdict. With offset 1 ("sla-met") the
-// deadline is 08:00 the next day, so the 06:00 pass schedules nothing (the
-// warning is 25h away) and the next day's 02:00 pass does, along with
-// sla-same-day's alerts for that next day. Its cron puts the start-by at 23:00
-// on the run date, so that pass also publishes SCHEDULE_MISSED. The 03:00 run
-// finishes before the warning: CancelSLASchedules deletes both schedules and
-// publishes SLA_MET, so nothing is left to fire for the date. The mapping row
-// gives sla-same-day the level high, so every event of it (stream-router,
-// orchestrator and sla-monitor) is high, and every event of the unmapped
-// sla-met is critical. Every schedule the watchdog creates names the SLA
-// schedule DLQ and a maximum event age of one hour.
+// their RUN# rows. With deadlineDayOffset 0 ("sla-same-day") the 07:00 pass
+// sends the warning and the 08:00 pass the breach while the pipeline has not
+// started, and the 09:00 run's cancel step publishes its own SLA_BREACH
+// verdict. With offset 1 ("sla-met") the deadline is 08:00 the
+// next day. Its cron puts the start-by at 23:00 on the run date, so the next
+// day's 02:00 pass publishes SCHEDULE_MISSED. The 03:00 run finishes before
+// the warning and its cancel step publishes SLA_MET, so the 07:00 and 08:00
+// passes send nothing for the date. The mapping row gives sla-same-day the
+// level high, so every event of it (stream-router, orchestrator, watchdog
+// and sla-monitor) is high, and every event of the unmapped sla-met is critical.
 func TestScenarioSLAMet(t *testing.T) {
 	const metID, sameDayID = "sla-met", "sla-same-day"
 	start, date := startDay(t)
@@ -284,35 +279,9 @@ func TestScenarioSLAMet(t *testing.T) {
 	}
 
 	invokeWatchdog(t)
-	assertScheduled := func(id string, breachAt time.Time) {
-		t.Helper()
-		all, scanned := dueSchedules(t, id, breachAt)
-		got := map[string]time.Time{}
-		for _, s := range all {
-			got[s.Name] = s.at
-			if s.DLQArn != slaScheduleDLQ || s.MaxAge != 3600 {
-				t.Fatalf("schedule %s has DLQ %q and maximum event age %d, want %q and 3600", s.Name, s.DLQArn, s.MaxAge, slaScheduleDLQ)
-			}
-		}
-		want := map[string]time.Time{
-			id + "-" + cronScheduleID + "-" + date + "-sla-warning": breachAt.Add(-time.Hour),
-			id + "-" + cronScheduleID + "-" + date + "-sla-breach":  breachAt,
-		}
-		if scanned != 2 || !maps.EqualFunc(got, want, time.Time.Equal) {
-			t.Fatalf("%s schedules after the watchdog = %v (scanned %d), want %v", id, got, scanned, want)
-		}
-	}
-	assertScheduled(sameDayID, at(0, 8))
-	if _, scanned := dueSchedules(t, metID, at(1, 8)); scanned != 0 {
-		t.Fatalf("%s schedules 25h before the warning = %d, want 0", metID, scanned)
-	}
-
 	warn, breach := string(types.EventSLAWarning), string(types.EventSLABreach)
-	for i, hour := range []int{7, 8} {
-		advanceTo(t, at(0, hour))
-		if scanned, fired := fireDueSchedules(t, sameDayID); scanned != 2-i || fired != 1 {
-			t.Fatalf("%s at %02d:00: schedules scanned=%d fired=%d, want %d and 1", sameDayID, hour, scanned, fired, 2-i)
-		}
+	for _, hour := range []int{7, 8} {
+		watchdogAt(t, at(0, hour))
 	}
 	waitEvents(t, sameDayID, date, map[string]int{warn: 1, breach: 1}, []string{warn, breach})
 
@@ -326,15 +295,14 @@ func TestScenarioSLAMet(t *testing.T) {
 	run(sameDayID)
 	vp, jc, met := string(types.EventValidationPassed), string(types.EventJobCompleted), string(types.EventSLAMet)
 	jt := string(types.EventJobTriggered)
+	waitExecutionDone(t, launches(t, sameDayID)[0])
 	waitEvents(t, sameDayID, date, map[string]int{jt: 2, vp: 1, jc: 1, warn: 1, breach: 2},
 		[]string{warn, breach, vp, jc}, []string{vp, breach})
-	assertDetails(t, sameDayID, date, warn, slaDetail("schedule", "not started", at(0, 8)))
-	assertDetails(t, sameDayID, date, breach, slaDetail("schedule", "not started", at(0, 8)),
+	assertDetails(t, sameDayID, date, warn, slaDetail("watchdog", "not started", at(0, 8)))
+	assertDetails(t, sameDayID, date, breach, slaDetail("watchdog", "not started", at(0, 8)),
 		slaDetail("cancel", types.TriggerStatusCompleted, at(0, 8)))
 
-	advanceTo(t, at(1, 2))
-	invokeWatchdog(t)
-	assertScheduled(metID, at(1, 8))
+	watchdogAt(t, at(1, 2))
 	advanceTo(t, at(1, 3))
 	run(metID)
 	missed := string(types.EventScheduleMissed)
@@ -342,12 +310,9 @@ func TestScenarioSLAMet(t *testing.T) {
 		[]string{missed, vp, jc}, []string{vp, met})
 	assertDetails(t, metID, date, met, slaDetail("cancel", types.TriggerStatusCompleted, at(1, 8)))
 
-	assertNothingFires(t, metID, at(1, 7))
-	assertNothingFires(t, metID, at(1, 8))
-	// The 02:00 pass scheduled the next day's alerts: only this date's must be gone.
-	if due, _ := dueSchedules(t, sameDayID, at(1, 8)); slices.ContainsFunc(due, func(s schedule) bool { return strings.Contains(s.Name, date) }) {
-		t.Fatalf("%s schedules for %s still due: %+v", sameDayID, date, due)
-	}
+	waitExecutionDone(t, launches(t, metID)[0])
+	watchdogAt(t, at(1, 7))
+	watchdogAt(t, at(1, 8))
 	waitAlerts(t, metID, date, alert{metID, date, missed}, alert{metID, date, jc}, alert{metID, date, met})
 	waitAlerts(t, sameDayID, date, alert{sameDayID, date, warn}, alert{sameDayID, date, breach},
 		alert{sameDayID, date, jc}, alert{sameDayID, date, breach})
@@ -933,12 +898,11 @@ func TestScenarioStepFunctionRunDate(t *testing.T) {
 }
 
 // The SLA stays live through a CompleteTrigger retry. At 06:00, two hours
-// before the breach, the watchdog writes the RUN# row and schedules the
-// alerts, and run A starts. A fails, and its CompleteTrigger starts <A>-r1
-// and keeps the trigger row RUNNING, so the newest job row is A's fail while
-// B polls. The warning fires at 07:00 and must publish SLA_WARNING. B
-// succeeds before the breach, and its CancelSLASchedules deletes the breach
-// schedule and publishes SLA_MET.
+// before the breach, the watchdog writes the RUN# row and
+// run A starts. A fails, and its CompleteTrigger starts <A>-r1 and keeps the
+// trigger row RUNNING, so the newest job row is A's fail while B polls. The
+// 07:00 pass must publish SLA_WARNING. B succeeds before the breach, its
+// CancelSLASchedules publishes SLA_MET, and the 08:00 pass sends no breach.
 func TestScenarioSLAWarningDuringRetry(t *testing.T) {
 	const id = "sla-warn-retry"
 	start, date := startDay(t)
@@ -962,10 +926,7 @@ func TestScenarioSLAWarningDuringRetry(t *testing.T) {
 		return executionStatus(t, runA) != sfntypes.ExecutionStatusRunning
 	})
 
-	advanceTo(t, warnAt)
-	if scanned, fired := fireDueSchedules(t, id); scanned != 2 || fired != 1 {
-		t.Fatalf("at the warning: schedules scanned=%d fired=%d, want 2 and 1", scanned, fired)
-	}
+	watchdogAt(t, warnAt)
 	assertTriggerStatus(t, id, date, types.TriggerStatusRunning)
 	warn := string(types.EventSLAWarning)
 	waitFor(t, settleTimeout, id+" SLA_WARNING event", func() bool {
@@ -979,10 +940,10 @@ func TestScenarioSLAWarningDuringRetry(t *testing.T) {
 	waitEvents(t, id, date,
 		map[string]int{string(types.EventJobTriggered): 3, vp: 2, jf: 1, warn: 1, jc: 1, met: 1},
 		[]string{vp, vp, jc}, []string{warn, jc}, []string{warn, met})
-	assertDetails(t, id, date, warn, slaDetail("schedule", types.TriggerStatusRunning, breachAt))
+	assertDetails(t, id, date, warn, slaDetail("watchdog", types.TriggerStatusRunning, breachAt))
 	assertDetails(t, id, date, met, slaDetail("cancel", types.TriggerStatusCompleted, breachAt))
 
-	assertNothingFires(t, id, breachAt)
+	watchdogAt(t, breachAt)
 	waitAlerts(t, id, date, alert{id, date, jf}, alert{id, date, warn}, alert{id, date, jc}, alert{id, date, met})
 	assertLaunches(t, id, 2)
 	assertTriggerStatus(t, id, date, types.TriggerStatusCompleted)

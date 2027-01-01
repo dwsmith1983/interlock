@@ -94,13 +94,13 @@ Supported checks: `exists`, `equals`, `gt`, `gte`, `lt`, `lte`, `age_lt`.
                                             ┌────────┴────────┐
                                             ▼                 ▼
                                       orchestrator       sla-monitor
-                                      (evaluate,         (fire and cancel
-                                       trigger,           SLA alerts)
-                                       check-job)               ▲
-                                                                │ fires
-EventBridge rate rule ──► watchdog ──► EventBridge Scheduler ───┘
+                                      (evaluate,         (SLA verdict
+                                       trigger,           when a run
+                                       check-job)         ends)
+
+EventBridge rate rule ──► watchdog
                           (stale runs, start-by,
-                           SLA schedules, cutoffs)
+                           SLA alerts, cutoffs)
 ```
 
 ### Lambda Functions
@@ -109,8 +109,8 @@ EventBridge rate rule ──► watchdog ──► EventBridge Scheduler ──�
 |----------|---------|
 | `stream-router` | Routes DynamoDB Stream events, starts Step Function executions, evaluates post-run drift |
 | `orchestrator` | Multi-mode handler: evaluate rules, trigger jobs, check status, complete triggers |
-| `sla-monitor` | Publishes SLA alerts when the watchdog's Scheduler entries fire; cancels unfired entries and records the verdict when a run ends |
-| `watchdog` | Runs on an EventBridge rate rule (every 5 minutes by default), outside Step Functions. Detects stale triggers, missed start-by times, passed cutoffs and missing post-run sensors; schedules SLA alerts for `RUN#` dates; reminds about open problems at their level's interval and clears them once resolved |
+| `sla-monitor` | Publishes and records `SLA_MET` or `SLA_BREACH` when a run ends |
+| `watchdog` | Runs on an EventBridge rate rule (every 5 minutes by default), outside Step Functions. Detects stale triggers, missed start-by times, passed cutoffs and missing post-run sensors; sends SLA alerts for `RUN#` dates; reminds about open problems at their level's interval and clears them once resolved |
 | `event-sink` | Writes all EventBridge events to the events table for centralized logging |
 | `alert-dispatcher` | Delivers Slack notifications from SQS alert queue with message threading |
 
@@ -392,7 +392,7 @@ interlock/
 ├── cmd/lambda/
 │   ├── stream-router/       # DynamoDB Stream → Step Functions
 │   ├── orchestrator/        # Evaluate, trigger, check-job, complete-trigger
-│   ├── sla-monitor/         # Fires scheduled SLA alerts, cancels schedules at run end
+│   ├── sla-monitor/         # SLA verdict at run end
 │   ├── watchdog/            # Missed schedule + stale run detection
 │   ├── event-sink/          # EventBridge → events table
 │   └── alert-dispatcher/    # SQS → Slack (Bot API with threading)
@@ -431,7 +431,7 @@ make audit           # lint, test, e2e-check and guards in one run
 
 ### Local Development with LocalStack
 
-Run the full Interlock stack locally against [LocalStack](https://localstack.cloud/) Community (real Lambdas, DynamoDB streams, Step Functions and EventBridge) without an AWS account. LocalStack Community has no EventBridge Scheduler, so scheduled `SLA_WARNING` and `SLA_BREACH` alerts do not fire locally: the deploy sets `SKIP_SCHEDULER=true` on `sla-monitor` and the watchdog, which then create no schedules. The `SLA_MET` or `SLA_BREACH` that the cancel step publishes when a run ends still arrives. LocalStack starts each Lambda in its own container, so it needs the Docker socket, which `localstack-up` mounts (`/var/run/docker.sock`). Prerequisites: Docker, Go 1.26+, `zip`, `curl`, Python 3.11+ on the `PATH` as `python`, and `boto3` (`pip install -r deploy/localstack/requirements.txt`).
+Run the full Interlock stack locally against [LocalStack](https://localstack.cloud/) Community (real Lambdas, DynamoDB streams, Step Functions and EventBridge) without an AWS account. The watchdog sends `SLA_WARNING` and `SLA_BREACH` on its passes, so they fire locally too, and the cancel step publishes `SLA_MET` or `SLA_BREACH` when a run ends. LocalStack starts each Lambda in its own container, so it needs the Docker socket, which `localstack-up` mounts (`/var/run/docker.sock`). Prerequisites: Docker, Go 1.26+, `zip`, `curl`, Python 3.11+ on the `PATH` as `python`, and `boto3` (`pip install -r deploy/localstack/requirements.txt`).
 
 ```bash
 make -f deploy/localstack/Makefile localstack-all

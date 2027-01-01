@@ -5,7 +5,7 @@ weight: 10
 
 # Step Functions State Machine
 
-This guide explains the ASL patterns used in Interlock's Step Functions state machine. The state machine uses 35 states to orchestrate pipeline evaluation, job triggering, and SLA monitoring via EventBridge Scheduler.
+This guide explains the ASL patterns used in Interlock's Step Functions state machine. The state machine uses 35 states to orchestrate pipeline evaluation, job triggering, and the SLA verdict.
 
 ## Architecture Overview
 
@@ -43,7 +43,7 @@ Evaluate, ValidationExhausted or CheckJob fails after its retries
 
 `FailValidationExhausted` is a guard: a Trigger state that succeeds always writes `$.triggerResult`, so it is not reached in normal runs.
 
-SLA monitoring uses EventBridge Scheduler instead of a parallel branch. The watchdog creates one-time Scheduler entries for each run date with a `RUN#` row, at most 6 hours before its warning; at their exact timestamps they invoke the sla-monitor Lambda, which fires the alert. When the job completes, unfired entries are cancelled.
+SLA alerts come from the watchdog instead of a parallel branch: it sends `SLA_WARNING` and `SLA_BREACH` for each run date with a `RUN#` row, on its first pass at or after each time. When the job completes, the cleanup records the date's verdict.
 
 ## Retry Backoff
 
@@ -220,7 +220,7 @@ Once triggered, the state machine polls job status via `check-job` mode. The `Is
 
 ## SLA Cleanup
 
-SLA alerts are scheduled outside the state machine: the watchdog creates the warning and breach Scheduler entries for each `RUN#` date at most 6 hours before its warning, and each entry invokes the sla-monitor Lambda with `mode=fire-alert` at its time. The state machine only cleans up when the run ends.
+SLA alerts are sent outside the state machine: the watchdog sends the warning and the breach for each `RUN#` date at their times. The state machine only records the verdict when the run ends.
 
 ```json
 {
@@ -260,9 +260,9 @@ SLA alerts are scheduled outside the state machine: the watchdog creates the war
 ### How it works
 
 1. **SetRunStatus** (after CompleteTrigger) and **SetRunStatusFailedFinal** (after TriggerRetryExhausted, whether it returned or was caught) write how this execution's run ended to `runStatus`. Every route into CancelSLASchedules sets it: a missing path would be `States.Runtime`, which no Catch intercepts, so the execution would fail without the verdict and the cleanup.
-2. Every execution runs the cleanup. The input always carries `config.sla`, with empty fields when the config has none (a missing path there would be `States.Runtime`), and the sla-monitor then judges the run by its `RUN#` row alone, so a run that had an SLA is still judged after `sla` is removed and the date is rerun. A row with no SLA times (a pipeline that never had an SLA) gets no Scheduler call and no verdict; such a pipeline pays one sla-monitor invoke and one `RUN#` read per execution.
-3. **CancelSLASchedules** deletes any unfired Scheduler entries and publishes `SLA_MET` if the run completed before the breach time, and `SLA_BREACH` once the breach time has passed. A date gets one verdict from this step, from the first run that yields one, recorded as `slaVerdict` on its trigger row: the cleanup of a later rerun (late data, drift or manual) publishes neither, even one that ends after the breach time. A first run that yields no verdict (it failed before the breach time) leaves its rerun to be judged. `SLA_MET` is judged by `runStatus`, not the trigger row: late data or drift handled between the run's completion and this step starts a rerun that sets the row `RUNNING`, and the run that completed still gets its `SLA_MET`.
-4. If CompleteTrigger itself fails after its retries, **CancelSLAOnCompleteTriggerFailure** cancels the schedules before the execution ends in **CompleteTriggerFailed**. This path passes no `status`, so it publishes no `SLA_MET` unless the trigger row was already `COMPLETED` (the failure came after the status write). While the row stays `RUNNING`, the watchdog schedules the warning and breach that are still ahead again, until it closes the stale row.
+2. Every execution runs the cleanup. The input always carries `config.sla`, with empty fields when the config has none (a missing path there would be `States.Runtime`), and the sla-monitor then judges the run by its `RUN#` row alone, so a run that had an SLA is still judged after `sla` is removed and the date is rerun. A row with no SLA times (a pipeline that never had an SLA) gets no verdict; such a pipeline pays one sla-monitor invoke and one `RUN#` read per execution.
+3. **CancelSLASchedules** publishes `SLA_MET` if the run completed before the breach time, and `SLA_BREACH` once the breach time has passed. A date gets one verdict from this step, from the first run that yields one, recorded as `slaVerdict` on its trigger row: the cleanup of a later rerun (late data, drift or manual) publishes neither, even one that ends after the breach time. A first run that yields no verdict (it failed before the breach time) leaves its rerun to be judged. `SLA_MET` is judged by `runStatus`, not the trigger row: late data or drift handled between the run's completion and this step starts a rerun that sets the row `RUNNING`, and the run that completed still gets its `SLA_MET`.
+4. If CompleteTrigger itself fails after its retries, **CancelSLAOnCompleteTriggerFailure** judges the run before the execution ends in **CompleteTriggerFailed**. This path passes no `status`, so it publishes no `SLA_MET` unless the trigger row was already `COMPLETED` (the failure came after the status write). While the row stays `RUNNING`, the watchdog still sends the warning and breach that are ahead.
 
 ## Error Handling
 

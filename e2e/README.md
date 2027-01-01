@@ -69,11 +69,10 @@ without repository activity.
   which came first.
 - Write a pipeline's config before the first invocation that reads it.
 - The watchdog scans every pipeline, so a watchdog call also acts on the
-  other scenarios' pipelines. `fireDueSchedules(t, pipeline)` fires only the
-  given pipeline's schedules.
-- The watchdog creates a date's SLA schedules once its warning is at most 6
-  hours away on the simulated clock, so move the clock there before the
-  `invokeWatchdog` that should create them.
+  other scenarios' pipelines.
+- The watchdog sends `SLA_WARNING` and `SLA_BREACH` on its first pass at or
+  after their times on the simulated clock, so `watchdogAt(t, at)` moves the
+  clock and runs that pass.
 
 ## Adding a scenario
 
@@ -92,24 +91,14 @@ feature (as `relative_sla_test.go`, `watch_window_test.go` and
 4. Wait for the effects with `waitCompleted`, `waitEvents`, `waitAlerts`
    and `waitSNS`, then check `assertLaunches` and `assertTriggerStatus`.
 
-Use `advanceTo` to move the clock, `invokeWatchdog` for the watchdog's
-EventBridge rule and `fireDueSchedules` for EventBridge Scheduler. Read the
+Use `advanceTo` to move the clock and `invokeWatchdog` for the watchdog's
+EventBridge rule. Read the
 code path first and assert the exact values it produces.
 
 ## What it cannot catch
 
 - IAM. LocalStack Community does not enforce it: the missing watchdog
   `DeleteItem` permission fixed in #92 would have passed.
-- The real EventBridge Scheduler. LocalStack Community has none, so no
-  scheduled SLA alert fires on its own. A DynamoDB table stands in for it
-  and only records the schedules; `fireDueSchedules` invokes sla-monitor for
-  the due ones, so a scheduled `SLA_WARNING` or `SLA_BREACH` arrives only in
-  a scenario that calls it.
-- The SLA schedule DLQ. `TestScenarioSLAMet` checks that every schedule the
-  watchdog records names the queue and a maximum event age of one hour, but
-  Scheduler's delivery and retries, its sends to the DLQ, the sla-monitor's
-  on-failure destination and the roles' SQS and KMS permissions do not run:
-  deploy.py gives the watchdog a queue ARN and creates no queue.
 - The event-sink delivery DLQ. deploy.py creates the queue and gives the
   sink rule's target its DLQ and one-hour retry policy, but LocalStack 3.7.2
   logs an event it could not hand to the function and drops it, without
@@ -157,8 +146,8 @@ code path first and assert the exact values it produces.
   one CompleteTrigger retry (a reported `fail`, `maxRetries: 1`, a `-r1`
   retry that then succeeds) and `TestScenarioRetriesExhausted` the
   `RETRY_EXHAUSTED` path when both attempts fail.
-  `TestScenarioSLAWarningDuringRetry` fires the SLA warning while the
-  `-r1` retry polls (trigger row `RUNNING`, newest job row the first
+  `TestScenarioSLAWarningDuringRetry` runs the warning's watchdog pass while
+  the `-r1` retry polls (trigger row `RUNNING`, newest job row the first
   attempt's `fail`) and expects `SLA_WARNING`, then `SLA_MET` once the
   retry succeeds. `TestScenarioLambdaFunctionError` covers a `PERMANENT`
   failure: a `lambda` function error writes a `PERMANENT` `fail` row, the
@@ -254,21 +243,17 @@ code path first and assert the exact values it produces.
   a relative SLA, a calendar-excluded date and a failed publish being
   retried. Unit tests cover all of these but delivery.
 - Part of one SLA verdict per date. In `TestScenarioSLAVerdictFirstRun` the
-  06:00 watchdog pass writes the date's `RUN#` row and creates the warning and
-  breach entries. A first run meets its 08:00 deadline (`SLA_MET`) and its
-  cancel step deletes both. Late data at 07:30 starts a rerun; a watchdog
-  pass while it is `RUNNING` creates no entry for the date, and at 08:30
-  nothing is due to fire. The rerun completes after the breach, and a manual
+  06:00 watchdog pass writes the date's `RUN#` row. A first run meets its
+  08:00 deadline (`SLA_MET`). Late data at 07:30 starts a rerun, and the
+  08:30 pass while it is `RUNNING` sends no breach, since the first run
+  succeeded in time. The rerun completes after the breach, and a manual
   `RERUN_REQUEST` runs the date a third time: no `SLA_WARNING` or
   `SLA_BREACH` in the events or alerts, and the trigger row ends with
   `slaVerdict` `SLA_MET` and with `firstCompletedAt` still the first run's
   completion time while `completedAt` holds the third run's. Not run: a drift rerun, a relative SLA rerun, a
   first run that failed before the breach (its rerun is judged), a failed
   verdict write and the sla-monitor's `UpdateItem` permission. Unit tests
-  cover these but the permission, which `make tf-test` checks. With no entry
-  left for the date, the 08:30 check never invokes fire-alert, so its
-  suppression for a date with a verdict is covered only by
-  `TestSLAFireAlert_DateWithVerdict`.
+  cover these but the permission, which `make tf-test` checks.
   LocalStack cannot hit on demand the race where late data or drift starts a
   rerun between a run's completion and its cancel step, so judging `SLA_MET`
   by the run's own status is covered by `TestSLACancel_JudgedByRunStatus` and
@@ -276,23 +261,27 @@ code path first and assert the exact values it produces.
   CompleteTrigger without starting a retry goes through `SetRunStatus`;
   `SetRunStatusFailedFinal`, after the trigger runs out of launch attempts, is
   not run.
-- Part of the check a scheduled SLA alert makes when it fires.
-  `TestScenarioSLAAlertChecksRun` lets four pipelines' warnings go out, then
-  deletes one's `RUN#` row, switches one to dry run before it starts, and
-  starts a third before switching it to dry run. The breach schedules of the
-  first two fire and publish nothing. The run in progress and the untouched
-  pipeline each get `SLA_BREACH`, published and alerted. Not run: a run whose
+- Part of the checks before a deadline SLA alert.
+  `TestScenarioSLAAlertChecksRun` lets five pipelines' warnings go out from
+  the watchdog, then drops one's date from its schedule (its `RUN#` row is
+  deleted), switches one to dry run before it starts, starts a third before
+  switching it to dry run and fails a fourth. The 08:00 pass sends the first
+  two no breach. The run in progress, the failed date and the untouched
+  pipeline each get one `SLA_BREACH` with `source` `watchdog`, published and
+  alerted, and the failed date gets no reminder of it. Not run: a run whose
   trigger row is under the other schedule ID, an hourly date, a `RUN#` row
-  that does not read, and a failed config, trigger or `RUN#` read (each
-  alerts). Unit tests cover these.
+  that does not read, and failed marker, trigger or `RUN#` reads. Unit tests
+  cover these. `TestScenarioBothSLAKinds` gives one pipeline a 10:00
+  deadline and a 2h `maxDuration` from a 06:00 arrival: its run still going,
+  the passes at 07:31, 08:01, 09:30 and 10:00 send `RELATIVE_SLA_WARNING`,
+  `RELATIVE_SLA_BREACH`, `SLA_WARNING` and `SLA_BREACH` in that order.
 - Part of the SLA times a started run keeps. `TestScenarioSLAFromRunRow`
-  starts two runs more than 6 hours before their warning, then moves one
-  pipeline's `sla.deadline` later and removes the other's `sla`. The pass at
-  the lead creates both entries at the `RUN#` row's times, with the row's
-  `breachAt` and the config's `deadline` text (none without `sla`), and both
-  breaches fire then as `SLA_BREACH`. Not run: a row written by hand, a row
-  with no SLA times, a run not started losing its entries when `sla` is
-  removed, an hourly date and a failed `RUN#` read. Unit tests cover these.
+  starts two runs, then moves one pipeline's `sla.deadline` later and removes
+  the other's `sla`. The watchdog sends both warnings and breaches at the
+  `RUN#` row's times, with the row's `breachAt` and the config's `deadline`
+  text (none without `sla`). Not run: a row written by hand, a row with no
+  SLA times, a run not started losing its alerts when `sla` is removed, an
+  hourly date and a failed `RUN#` read. Unit tests cover these.
 - Part of the SLA verdict a started run gets from its `RUN#` row.
   `TestScenarioSLAVerdictFromRunRow` starts a run whose row holds a 16:00
   breach, then sets the config's `sla.deadlineDayOffset` to 1, with the
@@ -303,9 +292,8 @@ code path first and assert the exact values it produces.
   hand or that does not read, a relative SLA beside a row, and a failed
   `RUN#` read. Unit tests in `TestSLACancel_RunRow` cover these.
   `TestScenarioSLAVerdictAfterSLARemoved` fails a run with a 16:00 breach on
-  its row, removes `sla` and reruns the date. The 09:00 watchdog pass creates
-  both entries at the row's times, and the rerun's cancel step, with empty
-  `sla` fields in its input, deletes them and publishes `SLA_MET` with the row's
+  its row, removes `sla` and reruns the date. The rerun's cancel step, with
+  empty `sla` fields in its input, publishes `SLA_MET` with the row's
   `breachAt`. `TestScenarioRerunIgnoresPreviousFailure`, with no `sla`, runs
   `CancelSLASchedules` and gets no SLA event. Not run: the CompleteTrigger
   failure path, a row with no SLA times or one that does not read, a relative
@@ -315,8 +303,8 @@ code path first and assert the exact values it produces.
 - Part of the switch to dry run while a run goes on.
   `TestScenarioStartedRunStaysReal` switches a pipeline whose job is running,
   then fails the job: `JOB_FAILED` alerts, and the retry launches and
-  completes. Not run: a rerun request, a relative SLA alert, new SLA schedules
-  and a reminder for such a date, a date closed at its cutoff, a trigger row
+  completes. Not run: a rerun request, a relative SLA alert, a deadline SLA
+  alert and a reminder for such a date, a date closed at its cutoff, a trigger row
   under the other schedule ID and failed reads. Unit tests cover these.
   `TestScenarioCompletedRunStaysReal` switches a pipeline after its run
   completed, then writes a post-run sensor that drifts: `POST_RUN_DRIFT`
@@ -378,7 +366,7 @@ code path first and assert the exact values it produces.
   problem and one Slack post naming the key. The next pass sends no second
   alert. Once the row is deleted, the pass after clears the problem and
   alerts the start-by. e2e runs run reconciliation and the start-by check
-  with a bad key, which alert it once: the cutoff and SLA scheduling checks
+  with a bad key, which alert it once: the cutoff and SLA alert checks
   with one, a failed `RUN#` read and the reminders are covered by unit tests
   only. e2e does not check that a `WATCHDOG_DEGRADED` check failure stays out
   of Slack: the Terraform tests pin both rule patterns. Not run either:

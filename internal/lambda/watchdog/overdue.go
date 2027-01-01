@@ -61,7 +61,7 @@ func detectOverdueRuns(ctx context.Context, d *lambda.Deps) error {
 		if !ok || now.Before(at) {
 			continue
 		}
-		if watched, ok := slaWatched(ctx, d, cfg, cur, id, schedule, date, now); ok && !watched {
+		if watched, ok := slaWatched(ctx, d, cfg, cur, id, date, now); ok && !watched {
 			alertOverdue(ctx, d, cur, id, schedule, date, at)
 		}
 	}
@@ -87,13 +87,12 @@ func overdueAt(d *lambda.Deps, tr types.ControlRecord) (time.Time, bool) {
 	return started.Add(time.Duration(tr.OverdueAfter) * time.Second), true
 }
 
-// slaWatched reports whether an SLA still watches the date's run: its SLA
-// alerts are not over (lambda.SLAAlertsOver, so no verdict for a RUNNING row)
-// and the config has sla.maxDuration or lambda.RunSLATimes gives a breach
-// time. ok is false when the RUN# row could not be read or its times not
-// worked out, which is logged.
-func slaWatched(ctx context.Context, d *lambda.Deps, cfg *types.PipelineConfig, tr *types.ControlRecord, id, schedule, date string, now time.Time) (watched, ok bool) {
-	if over, _ := lambda.SLAAlertsOver(ctx, d, tr, id, schedule, date); over {
+// slaWatched reports whether an SLA still watches the date's RUNNING run: the
+// date has no SLA verdict and the config has sla.maxDuration or
+// lambda.RunSLATimes gives a breach time. ok is false when the RUN# row could
+// not be read or its times not worked out, which is logged.
+func slaWatched(ctx context.Context, d *lambda.Deps, cfg *types.PipelineConfig, tr *types.ControlRecord, id, date string, now time.Time) (watched, ok bool) {
+	if tr.SLAVerdict != "" {
 		return false, true
 	}
 	if cfg.SLA != nil && cfg.SLA.MaxDuration != "" {

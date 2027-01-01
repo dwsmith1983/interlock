@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	ddbtypes "github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 
@@ -341,8 +340,8 @@ func TestRelativeSLARunDates(t *testing.T) {
 }
 
 // TestRelativeSLAQueryError: a pipeline whose arrival query fails is logged,
-// and the other pipeline is still checked. The first query of the pass fails,
-// whichever pipeline it is for, and the pass returns its error.
+// and the other pipeline is still checked. The first arrival query of the
+// pass fails, whichever pipeline it is for, and the pass returns its error.
 func TestRelativeSLAQueryError(t *testing.T) {
 	d, mem, rec := slaDeps(t, types.TriggerStatusRunning, "")
 	var logs bytes.Buffer
@@ -360,7 +359,8 @@ func TestRelativeSLAQueryError(t *testing.T) {
 	fake := d.Store.Client.(*storetest.FakeDynamo)
 	failed, query := "", fake.QueryFn
 	fake.QueryFn = func(ctx context.Context, in *dynamodb.QueryInput) (*dynamodb.QueryOutput, error) {
-		if aws.ToString(in.TableName) == "control" && in.IndexName == nil && failed == "" {
+		from, _ := in.ExpressionAttributeValues[":from"].(*ddbtypes.AttributeValueMemberS)
+		if from != nil && strings.HasPrefix(from.Value, types.SensorSK("first-sensor-arrival#")) && failed == "" {
 			failed = strings.TrimPrefix(in.ExpressionAttributeValues[":pk"].(*ddbtypes.AttributeValueMemberS).Value, types.PipelinePK(""))
 			return nil, errors.New("throttled")
 		}
