@@ -148,16 +148,22 @@ jobs:
   # The LocalStack stack and the harness run in containers, so the job needs
   # only the checkout. make e2e streams the compose logs and tears down.
   e2e:
-    name: E2E (LocalStack)
+    name: E2E (LocalStack) ${{ matrix.shard }}/3
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
-    # Keep this above the go test -timeout in e2e/docker-compose.yml plus image build and deploy time.
-    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    # Keep this above the shard go test -timeout in e2e/run.sh plus image build and deploy time.
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
 
       - name: Run the e2e suite
+        env:
+          E2E_SHARD: ${{ matrix.shard }}/3
         run: make e2e
 
   deploy-scripts:
