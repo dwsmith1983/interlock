@@ -64,10 +64,11 @@ services:
       AWS_REGION: us-east-1
       AWS_DEFAULT_REGION: us-east-1
       E2E_MOCK_URL: http://mock:8080
+      E2E_SHARD: ${E2E_SHARD:-}
     command:
       - bash
       - -c
       - >-
         EXTRA_TAGS=e2e bash deploy/localstack/build.sh &&
         python deploy/localstack/deploy.py deploy --e2e &&
-        go test -tags e2e -count=1 -timeout 30m -v ./e2e/...
+        bash e2e/run.sh

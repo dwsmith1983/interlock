@@ -14,8 +14,9 @@ make e2e
 
 This builds the images, starts LocalStack, the mock and the harness with
 `docker-compose.yml`, builds the Lambdas with `EXTRA_TAGS=e2e`, deploys them
-with `deploy.py deploy --e2e`, runs `go test -tags e2e ./e2e/...`, streams the
-compose services' logs as it goes and tears the stack down. It needs Docker and
+with `deploy.py deploy --e2e`, runs the tests with `run.sh` (`go test -tags e2e`
+on `./e2e/` and `./e2e/mock/`, 30 minute timeout), streams the compose
+services' logs as it goes and tears the stack down. It needs Docker and
 nothing else. The Lambdas run in containers LocalStack starts, outside compose,
 so when a test fails the harness prints the last 200 lines of each Lambda's
 CloudWatch log group.
@@ -36,6 +37,14 @@ CI runs the suite in the `E2E (LocalStack)` job of `ci.yml` when code changes,
 and every night in `e2e-nightly.yml`. A failed nightly run emails only whoever
 last changed that workflow, and GitHub pauses scheduled workflows after 60 days
 without repository activity.
+
+The `ci.yml` job runs the suite as 3 shards, `E2E (LocalStack) 1/3` to `3/3`.
+Each shard is a separate stack, with its own LocalStack and clock, that runs
+every third top-level test in order (shard 1 also runs `./e2e/mock/`), with a
+15 minute go test timeout. `E2E_SHARD=k/n make e2e` runs shard k of n locally.
+Adding a test moves others to a different shard, so every scenario must pass
+without the scenarios before it: start from `startDay` or the live clock and
+use your own pipeline ID. The nightly job runs the whole suite on one stack.
 
 ## Harness rules
 
