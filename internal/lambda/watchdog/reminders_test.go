@@ -1,12 +1,15 @@
 package watchdog
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -74,7 +77,13 @@ func clearCases() []clearCase {
 		{name: "sla breach, completed", date: "2026-11-12", eventType: "SLA_BREACH", status: completed, wantDeleted: true},
 		{name: "sla breach, running", date: "2026-11-13", eventType: "SLA_BREACH", status: running},
 		{name: "sla breach, rerun running on a date with a verdict", date: "2026-12-03", eventType: "SLA_BREACH", status: running, verdict: "SLA_BREACH"},
-		{name: "relative sla breach, failed final", date: "2026-11-14", eventType: "RELATIVE_SLA_BREACH", status: failed, wantDeleted: true},
+		{name: "sla breach, failed final", date: "2026-12-09", eventType: "SLA_BREACH", status: failed},
+		{name: "sla breach, no trigger row", date: "2026-12-10", eventType: "SLA_BREACH"},
+		{name: "sla breach, succeeded then rerun running", date: "2026-12-11", eventType: "SLA_BREACH", status: running, completedAt: done, wantDeleted: true},
+		{name: "sla breach, succeeded then rerun failed", date: "2026-12-12", eventType: "SLA_BREACH", status: failed, completedAt: done, wantDeleted: true},
+		{name: "relative sla breach, failed final", date: "2026-11-14", eventType: "RELATIVE_SLA_BREACH", status: failed},
+		{name: "relative sla breach, completed", date: "2026-12-13", eventType: "RELATIVE_SLA_BREACH", status: completed, wantDeleted: true},
+		{name: "retries exhausted, earlier success and failed rerun", date: "2026-12-14", eventType: "RETRY_EXHAUSTED", status: failed, completedAt: done},
 		{name: "run overdue, running", date: "2026-12-07", eventType: "RUN_OVERDUE", status: running},
 		{name: "run overdue, failed final", date: "2026-12-08", eventType: "RUN_OVERDUE", status: failed, wantDeleted: true},
 		{name: "manual rerun, new completion", date: "2026-11-15", eventType: rerun, status: completed, completedAt: "2026-11-30T09:00:00Z", raisedFor: done, wantDeleted: true},
@@ -350,4 +359,113 @@ func skOf(key map[string]ddbtypes.AttributeValue) string {
 		return ""
 	}
 	return sk.Value
+}
+
+// TestSendReminders_Rollover: orders-daily's run of 2026-11-30 reaches its
+// start-by at 06:00 on 2026-12-01. Rows first seen at 08:05 on 2026-11-30
+// remind at 05:59, and the 06:00 pass deletes every unresolved date problem,
+// with its breaker row, and publishes nothing. A RUN# row problem, a
+// rejected config, a firstSeen that does not parse and an include date with
+// no later one keep their rows and remind at 06:10. A failed trigger read
+// keeps its row and sends nothing, and a failed breaker delete is returned
+// and keeps the row.
+func TestSendReminders_Rollover(t *testing.T) {
+	const (
+		running, completed, failed      = types.TriggerStatusRunning, types.TriggerStatusCompleted, types.TriggerStatusFailedFinal
+		done, missed                    = "2026-11-30T07:00:00Z", "SCHEDULE_MISSED"
+		stopped, unapplied, deleteFails = "2026-11-17", "2026-11-18", "2026-11-19"
+	)
+	rolls := []clearCase{
+		{date: "2026-11-01", eventType: missed}, {date: "2026-11-02", eventType: "SLA_BREACH", status: failed},
+		{date: "2026-11-03", eventType: "RELATIVE_SLA_BREACH"}, {date: "2026-11-04", eventType: "RUN_OVERDUE", status: running},
+		{date: "2026-11-05", eventType: "RETRY_EXHAUSTED", status: failed}, {date: "2026-11-06", eventType: "VALIDATION_EXHAUSTED", status: failed},
+		{date: "2026-11-07", eventType: "SENSOR_DEADLINE_EXPIRED", status: failed}, {date: "2026-11-08", eventType: "SFN_TIMEOUT", status: failed},
+		{date: "2026-11-09", eventType: "INFRA_FAILURE", status: running}, {date: "2026-11-10", eventType: "JOB_OUTCOME_UNKNOWN", status: failed},
+		{date: "2026-11-11", eventType: "MANUAL_RERUN_REQUIRED", status: completed, completedAt: done, raisedFor: done},
+		{pipeline: "roll-dates", date: "2026-11-30", eventType: "IRREGULAR_SCHEDULE_MISSED"},
+		{date: stopped, eventType: missed}, {date: unapplied, eventType: missed},
+	}
+	keeps := []clearCase{{pipeline: "orders-broken", date: "2026-11-30", eventType: missed},
+		{pipeline: "orders-dates", date: "2026-11-24", eventType: "IRREGULAR_SCHEDULE_MISSED"}, {date: deleteFails, eventType: missed}}
+	d, rec, mem := reminderDeps(t)
+	putConfig(t, mem, "roll-dates", func(c *types.PipelineConfig) {
+		c.Schedule.Time, c.Schedule.Include = "06:00", &types.InclusionConfig{Dates: []string{"2026-11-30", "2026-12-01"}}
+	})
+	fake := d.Store.Client.(*storetest.FakeDynamo)
+	memGet, memDelete := fake.GetItemFn, fake.DeleteItemFn
+	fake.GetItemFn = func(ctx context.Context, in *dynamodb.GetItemInput) (*dynamodb.GetItemOutput, error) {
+		if skOf(in.Key) == types.TriggerSK("cron", readFailsDate) {
+			return nil, errThrottled
+		}
+		return memGet(ctx, in)
+	}
+	fake.DeleteItemFn = func(ctx context.Context, in *dynamodb.DeleteItemInput) (*dynamodb.DeleteItemOutput, error) {
+		if skOf(in.Key) == types.StopRemindersSK(deleteFails, missed) {
+			return nil, errThrottled
+		}
+		return memDelete(ctx, in)
+	}
+	var logs bytes.Buffer
+	d.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+	clock := mustTime(t, "2026-11-30T08:05:00Z")
+	d.NowFunc, d.Store.Now = func() time.Time { return clock }, func() time.Time { return clock }
+	ctx := context.Background()
+	readFails := clearCase{date: readFailsDate, eventType: missed}
+	for _, c := range append(append([]clearCase{readFails}, rolls...), keeps...) {
+		seedClearCase(ctx, t, d.Store, c)
+	}
+	mem.Put("control", sItem("PK", types.PipelinePK("orders-daily"), "SK", types.RunSK("2026-03-10x")))
+	bad, err := d.Store.OpenBadRunRowProblem(ctx, "orders-daily", "2026-03-10x")
+	must(t, err)
+	mem.Put("control", sItem("PK", types.PipelinePK("orders-daily"), "SK", types.ProblemSK("2026-11-12", missed), "schedule", "cron",
+		"firstSeen", "x", "lastSent", "2026-11-30T08:05:00Z", types.LiveAttr, types.LiveProblem))
+	keeps = append(keeps, clearCase{date: bad.Date, eventType: bad.Type}, clearCase{date: "2026-11-12", eventType: missed})
+	breaker := func(date string) {
+		mem.Put("control", sItem("PK", types.PipelinePK("orders-daily"), "SK", types.StopRemindersSK(date, missed)))
+	}
+	sent := func(typ string, cs ...clearCase) (out []string) {
+		for _, c := range cs {
+			out = append(out, fmt.Sprintf("%s %s %s %s", typ, c.pipelineID(), c.date, c.eventType))
+		}
+		return out
+	}
+	pass := func(at string, wantErr bool, want ...string) {
+		t.Helper()
+		clock, rec.events, rec.details = mustTime(t, at), nil, nil
+		if err := sendReminders(ctx, d); (err != nil) != wantErr {
+			t.Errorf("%s: err = %v, want one: %v", at, err, wantErr)
+		}
+		var got []string
+		for i, e := range rec.details {
+			got = append(got, fmt.Sprintf("%s %s %s %v", rec.events[i], e.PipelineID, e.Date, e.Detail["problemType"]))
+		}
+		slices.Sort(got)
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: published %q, want %q", at, got, want)
+		}
+	}
+
+	breaker(stopped)
+	pass("2026-12-01T05:59:00Z", false, append(sent("ALERT_REMINDER", append(slices.Clone(keeps), slices.DeleteFunc(slices.Clone(rolls),
+		func(c clearCase) bool { return c.date == stopped })...)...), sent("REMINDERS_STOPPED", clearCase{date: stopped, eventType: missed})...)...)
+	breaker(unapplied)
+	breaker(deleteFails)
+	pass("2026-12-01T06:00:00Z", true)
+	if want := `date=2026-11-01 type=SCHEDULE_MISSED reason="next start-by passed" nextRunKey=2026-11-30 startBy=2026-12-01T06:00:00Z`; !strings.Contains(logs.String(), want) {
+		t.Errorf("logs hold no %q:\n%s", want, logs.String())
+	}
+	for _, c := range append(append([]clearCase{readFails}, rolls...), keeps...) {
+		kept := mem.Get("control", types.PipelinePK(c.pipelineID()), types.ProblemSK(c.date, c.eventType)) != nil
+		if wantKept := !slices.Contains(rolls, c); kept != wantKept {
+			t.Errorf("%s %s %s: kept = %v, want %v", c.pipelineID(), c.date, c.eventType, kept, wantKept)
+		}
+	}
+	for date, want := range map[string]bool{stopped: false, unapplied: false, deleteFails: true} {
+		if got := mem.Get("control", types.PipelinePK("orders-daily"), types.StopRemindersSK(date, missed)) != nil; got != want {
+			t.Errorf("breaker row for %s left = %v, want %v", date, got, want)
+		}
+	}
+	pass("2026-12-01T06:10:00Z", true, sent("ALERT_REMINDER", slices.DeleteFunc(slices.Clone(keeps),
+		func(c clearCase) bool { return c.date == deleteFails })...)...)
 }

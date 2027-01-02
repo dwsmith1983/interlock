@@ -59,10 +59,11 @@ func sendReminders(ctx context.Context, d *lambda.Deps) error {
 }
 
 // clearOrRemind deletes p's breaker row, if any, then p's row when its problem
-// has cleared, else applies the breaker or reminds when due (stopOrRemind); a
-// rejected config is not a removed pipeline, so it never clears. A failed check
-// is logged and sends nothing; a failed delete or publish is returned, and a
-// failed breaker delete keeps p's row for the next pass.
+// has cleared or rolled over (rolledOver), publishing nothing, else applies the
+// breaker or reminds when due (stopOrRemind); a rejected config is not a
+// removed pipeline, so it never clears. A failed check is logged and sends
+// nothing; a failed delete or publish is returned, and a failed breaker delete
+// keeps p's row for the next pass.
 func clearOrRemind(ctx context.Context, d *lambda.Deps, cfg *types.PipelineConfig, m *types.Mapping, p store.Problem, isRejected bool) error {
 	if isRejected {
 		return stopOrRemind(ctx, d, m, p, nil)
@@ -73,8 +74,13 @@ func clearOrRemind(ctx context.Context, d *lambda.Deps, cfg *types.PipelineConfi
 			"pipelineId", p.PipelineID, "date", p.Date, "type", p.Type, "error", err)
 		return nil
 	}
+	reason := []any{"reason", "resolved"}
 	if !cleared {
-		return stopOrRemind(ctx, d, m, p, tr)
+		key, at, rolled := rolledOver(ctx, d, cfg, p)
+		if !rolled {
+			return stopOrRemind(ctx, d, m, p, tr)
+		}
+		reason = []any{"reason", "next start-by passed", "nextRunKey", key, "startBy", at.UTC().Format(time.RFC3339)}
 	}
 	// A breaker left behind would stop a later problem with the same key.
 	if p.Stop != nil {
@@ -86,7 +92,7 @@ func clearOrRemind(ctx context.Context, d *lambda.Deps, cfg *types.PipelineConfi
 	if err != nil || !deleted {
 		return err
 	}
-	d.Logger.InfoContext(ctx, "problem cleared", "pipelineId", p.PipelineID, "date", p.Date, "type", p.Type)
+	d.Logger.InfoContext(ctx, "problem cleared", append([]any{"pipelineId", p.PipelineID, "date", p.Date, "type", p.Type}, reason...)...)
 	return nil
 }
 
@@ -139,9 +145,10 @@ func stopReminders(ctx context.Context, d *lambda.Deps, p store.Problem) error {
 // config, for a dry run (lambda.IsDryRun), a type that does not repeat, a
 // calendar-excluded date or a level whose reminder is none; otherwise by type,
 // from the date's trigger row. A missed schedule clears once the run started
-// (runStarted), an SLA breach or an overdue run once the run finished, a
-// manual rerun once the row is not the COMPLETED one it was raised for, and
-// the rest once a run COMPLETED. A bad RUN# row clears once it reads or is gone (RunRowBad). It
+// (runStarted), an SLA breach once a run of the date succeeded
+// (dateSucceeded), an overdue run once the run finished, a manual rerun once
+// the row is not the COMPLETED one it was raised for, and the rest once a run
+// COMPLETED. A bad RUN# row clears once it reads or is gone (RunRowBad). It
 // returns the trigger row it read, if any. A failed read is returned.
 func problemCleared(ctx context.Context, d *lambda.Deps, cfg *types.PipelineConfig, m *types.Mapping, p store.Problem) (bool, *types.ControlRecord, error) {
 	if cfg != nil && p.RunKey != "" {
@@ -166,7 +173,9 @@ func problemCleared(ctx context.Context, d *lambda.Deps, cfg *types.PipelineConf
 	switch types.EventDetailType(p.Type) {
 	case types.EventScheduleMissed:
 		return tr != nil && runStarted(*tr), tr, nil
-	case types.EventSLABreach, types.EventRelativeSLABreach, types.EventRunOverdue:
+	case types.EventSLABreach, types.EventRelativeSLABreach:
+		return dateSucceeded(tr), tr, nil
+	case types.EventRunOverdue:
 		finished, _ := lambda.RunFinished(ctx, d, tr, p.PipelineID, p.Schedule, p.Date)
 		return finished, tr, nil
 	case types.EventManualRerunRequired:
@@ -247,6 +256,13 @@ func inclusionDateCleared(ctx context.Context, d *lambda.Deps, cfg *types.Pipeli
 		return false, err
 	}
 	return slices.ContainsFunc(rows, runStarted), nil
+}
+
+// dateSucceeded reports whether a run of the trigger row's date succeeded:
+// one completed first (firstCompletedAt), so a rerun that is running or
+// failed since keeps it, or the row is COMPLETED, as one completed by hand is.
+func dateSucceeded(tr *types.ControlRecord) bool {
+	return tr != nil && (tr.FirstCompletedAt != "" || tr.Status == types.TriggerStatusCompleted)
 }
 
 // runStarted reports whether a trigger row shows its run started: the job

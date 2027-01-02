@@ -110,7 +110,7 @@ EventBridge rate rule ──► watchdog
 | `stream-router` | Routes DynamoDB Stream events, starts Step Function executions, evaluates post-run drift |
 | `orchestrator` | Multi-mode handler: evaluate rules, trigger jobs, check status, complete triggers |
 | `sla-monitor` | Records `SLA_MET` or `SLA_BREACH` when a run ends, and publishes `SLA_MET` |
-| `watchdog` | Runs on an EventBridge rate rule (every 5 minutes by default), outside Step Functions. Detects stale triggers, missed start-by times, passed cutoffs and missing post-run sensors; sends SLA alerts for `RUN#` dates; reminds about open problems at their level's interval and clears them once resolved |
+| `watchdog` | Runs on an EventBridge rate rule (every 5 minutes by default), outside Step Functions. Detects stale triggers, missed start-by times, passed cutoffs and missing post-run sensors; sends SLA alerts for `RUN#` dates; reminds about open problems at their level's interval and clears them once resolved or once the pipeline's next run reaches its start-by |
 | `event-sink` | Writes all EventBridge events to the events table for centralized logging |
 | `alert-dispatcher` | Delivers Slack notifications from SQS alert queue with message threading |
 
@@ -225,7 +225,7 @@ No Step Function executions, no job triggers, no rerun requests. Remove `dryRun:
 
 ## Alerting
 
-Alert events go to Slack when `slack_secret_arn` and `slack_channel_id` are set. Problem events (failures, SLA breaches, missed schedules and the like) also go to SNS topics by the pipeline's criticality level from the mapping file, set with `alert_sns_topic_arns`, so a critical pipeline can page while a low one only posts. An open problem repeats as `ALERT_REMINDER` at its level's interval until it clears, and a breaker row (`STOP_REMINDERS#`) stops the reminders for one problem. See the [alerting reference](https://dwsmith1983.github.io/interlock/docs/reference/alerting/) and the [stopping reminders guide](https://dwsmith1983.github.io/interlock/docs/guides/stopping-reminders/).
+Alert events go to Slack when `slack_secret_arn` and `slack_channel_id` are set. Problem events (failures, SLA breaches, missed schedules and the like) also go to SNS topics by the pipeline's criticality level from the mapping file, set with `alert_sns_topic_arns`, so a critical pipeline can page while a low one only posts. An open problem repeats as `ALERT_REMINDER` at its level's interval until it clears or the pipeline's next run reaches its start-by, and a breaker row (`STOP_REMINDERS#`) stops the reminders for one problem. See the [alerting reference](https://dwsmith1983.github.io/interlock/docs/reference/alerting/) and the [stopping reminders guide](https://dwsmith1983.github.io/interlock/docs/guides/stopping-reminders/).
 
 ## Trigger Types
 

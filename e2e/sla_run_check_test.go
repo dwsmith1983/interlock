@@ -4,10 +4,12 @@ package e2e
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	ddbtypes "github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 	"github.com/aws/aws-sdk-go-v2/service/sfn"
 
 	"github.com/dwsmith1983/interlock/pkg/types"
@@ -20,9 +22,9 @@ import (
 // to dry run before it starts, one starts its job and is switched to dry run
 // while the job runs, and one starts and fails. The run in progress is a real
 // run, so the 08:00 pass sends the breach for it, the untouched pipeline and
-// the failed date. The failed date's breach problem clears on the first pass
-// after the event sink opens it, so the 08:15 pass reminds only of its
-// RETRY_EXHAUSTED (its level reminds every 10 minutes).
+// the failed date. No run of the failed date succeeded, so its breach problem
+// stays open, and the 08:15 pass reminds of it beside its RETRY_EXHAUSTED (its
+// level reminds every 10 minutes).
 func TestScenarioSLAAlertChecksRun(t *testing.T) {
 	const keptID, droppedID, dryID, startedID, failedID = "sla-run-kept", "sla-run-dropped", "sla-run-dry", "sla-run-started", "sla-run-failed"
 	ids := []string{droppedID, dryID, startedID, keptID, failedID}
@@ -93,8 +95,78 @@ func TestScenarioSLAAlertChecksRun(t *testing.T) {
 	advanceTo(t, at(8, 15))
 	invokeWatchdog(t)
 	reminder := string(types.EventAlertReminder)
-	waitEvents(t, failedID, date, map[string]int{warn: 1, jt: 2, vp: 1, jf: 1, ex: 1, breach: 1, reminder: 2},
+	waitEvents(t, failedID, date, map[string]int{warn: 1, jt: 2, vp: 1, jf: 1, ex: 1, breach: 1, reminder: 3},
 		[]string{warn, breach})
 	assertDetails(t, failedID, date, breach, slaDetail("watchdog", types.TriggerStatusFailedFinal, at(8, 0)))
-	assertDetails(t, failedID, date, reminder, map[string]any{"problemType": ex}, map[string]any{"problemType": ex})
+	assertReminded(t, failedID, date, ex, ex, breach)
+}
+
+// A pipeline with the 08:00 deadline (critical, 10m reminders) fails its only
+// run at 07:55, so its date is FAILED_FINAL at the breach. The 08:00 pass
+// sends SLA_BREACH and the 08:10:30 pass a reminder of it beside one of the
+// RETRY_EXHAUSTED. A RERUN_REQUEST then runs the date again and the job
+// succeeds, so the 08:20:30 pass deletes both problem rows.
+func TestScenarioSLABreachRemindsAfterFailedRun(t *testing.T) {
+	const id = "sla-failed-reminds"
+	start, date := startDay(t)
+	at := func(hour, minute, second int) time.Time {
+		return time.Date(start.Year(), start.Month(), start.Day(), hour, minute, second, 0, time.UTC)
+	}
+	putMapping(t, types.Mapping{Pipelines: map[string]types.PipelineLevel{id: {Criticality: types.LevelCritical}},
+		Levels: map[string]types.LevelConfig{types.LevelCritical: {Reminder: "10m"}}})
+	t.Cleanup(func() { putMapping(t, types.Mapping{}) })
+	cfg := scenarioConfig(id)
+	cfg.SLA = &types.SLAConfig{Deadline: slaDeadline, ExpectedDuration: slaExpected}
+	putConfig(t, cfg)
+	warn, breach, ex := string(types.EventSLAWarning), string(types.EventSLABreach), string(types.EventRetryExhausted)
+	jt, vp, jf := string(types.EventJobTriggered), string(types.EventValidationPassed), string(types.EventJobFailed)
+
+	invokeWatchdog(t)
+	watchdogAt(t, at(7, 0, 0))
+	advanceTo(t, at(7, 55, 0))
+	writeReady(t, id, date)
+	reportJob(t, id, date, waitLaunch(t, id, 1), types.JobEventFail)
+	waitFor(t, settleTimeout, id+" trigger row FAILED_FINAL", func() bool {
+		return triggerStatus(t, id, date) == types.TriggerStatusFailedFinal
+	})
+	watchdogAt(t, at(8, 0, 0))
+	waitEvents(t, id, date, map[string]int{warn: 1, jt: 2, vp: 1, jf: 1, ex: 1, breach: 1}, []string{warn, breach})
+	waitFor(t, settleTimeout, id+" "+breach+" problem row", func() bool { return problemRow(t, id, date, breach) != nil })
+	watchdogAt(t, at(8, 10, 30))
+	reminder := string(types.EventAlertReminder)
+	waitEvents(t, id, date, map[string]int{warn: 1, jt: 2, vp: 1, jf: 1, ex: 1, breach: 1, reminder: 2})
+	assertReminded(t, id, date, ex, breach)
+
+	putItem(t, map[string]ddbtypes.AttributeValue{
+		"PK":          &ddbtypes.AttributeValueMemberS{Value: types.PipelinePK(id)},
+		"SK":          &ddbtypes.AttributeValueMemberS{Value: types.RerunRequestSK(cronScheduleID, date)},
+		"reason":      &ddbtypes.AttributeValueMemberS{Value: "manual"},
+		"requestedAt": &ddbtypes.AttributeValueMemberS{Value: mockNow(t).UTC().Format(time.RFC3339)},
+	})
+	reportJob(t, id, date, waitLaunch(t, id, 2), types.JobEventSuccess)
+	waitCompleted(t, id, date)
+	watchdogAt(t, at(8, 20, 30))
+	for _, typ := range []string{breach, ex} {
+		if row := problemRow(t, id, date, typ); row != nil {
+			t.Fatalf("%s problem row = %v after the rerun succeeded, want it deleted", typ, row)
+		}
+	}
+}
+
+// assertReminded fails unless the problem types of the pipeline's
+// ALERT_REMINDER events for date, in sorted order, are want. Reminders sent in
+// one pass can share a millisecond, so their order is not asserted.
+func assertReminded(t *testing.T, pipeline, date string, want ...string) {
+	t.Helper()
+	var got []string
+	for _, e := range ofDate(events(t, pipeline), date, eventDate) {
+		if e.Type == string(types.EventAlertReminder) {
+			got = append(got, fmt.Sprint(e.Detail["problemType"]))
+		}
+	}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("%s reminders for %s are of %v, want %v", pipeline, date, got, want)
+	}
 }
