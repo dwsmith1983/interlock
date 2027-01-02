@@ -5,7 +5,7 @@ weight: 40
 
 # Stopping a Problem's Reminders
 
-An open problem reminds at its level's interval until it clears (see [Reminders](../../reference/alerting/#reminders)). Some problems never clear on their own: a source feed was retired, or a date will never run. To stop the reminders for one such problem, write a breaker row to the control table. Deleting the row undoes it.
+An open problem reminds at its level's interval until it clears or the pipeline's next run reaches its start-by (see [Reminders](../../reference/alerting/#reminders)). Some problems never clear on their own: a source feed was retired, or a date will never run. To stop the reminders for one such problem, write a breaker row to the control table. Deleting the row undoes it.
 
 ## The Row
 
@@ -57,13 +57,14 @@ The next pass resumes the reminders. If the level's interval has passed since th
 
 ## Scope
 
-A breaker row covers one pipeline, one date and one type. Another problem on the same date, such as an `SLA_BREACH` beside a `SCHEDULE_MISSED`, still alerts and reminds, and so does the same type on another date. The watchdog deletes the breaker row on the pass that sees its problem clear. If a `MANUAL_RERUN_REQUIRED` date's rerun completes and the date needs a manual rerun again before a watchdog pass sees the first problem clear, the new problem keeps the old breaker row, and `REMINDERS_STOPPED` is published again for it.
+A breaker row covers one pipeline, one date and one type. Another problem on the same date, such as an `SLA_BREACH` beside a `SCHEDULE_MISSED`, still alerts and reminds, and so does the same type on another date. The watchdog deletes the breaker row on the pass that sees its problem clear or roll over. If a `MANUAL_RERUN_REQUIRED` date's rerun completes and the date needs a manual rerun again before a watchdog pass sees the first problem clear, the new problem keeps the old breaker row, and `REMINDERS_STOPPED` is published again for it.
 
 ## Other Ways a Problem Clears
 
 A breaker row is for a problem that will not clear. A problem also clears, and its reminders end, when:
 
 - a rerun of the date succeeds, or the run of a missed date starts;
+- a later run of the pipeline reaches its start-by (see [Rollover](../../architecture/watchdog/#rollover));
 - the date is added to a calendar the pipeline excludes;
 - the pipeline's level has its reminder set to `none`;
 - the pipeline is removed (its `CONFIG` row deleted).

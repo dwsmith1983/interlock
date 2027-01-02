@@ -279,10 +279,15 @@ code path first and assert the exact values it produces.
   switching it to dry run and fails a fourth. The 08:00 pass sends the first
   two no breach. The run in progress, the failed date and the untouched
   pipeline each get one `SLA_BREACH` with `source` `watchdog`, published and
-  alerted, and the failed date gets no reminder of it. Not run: a run whose
-  trigger row is under the other schedule ID, an hourly date, a `RUN#` row
-  that does not read, and failed marker, trigger or `RUN#` reads. Unit tests
-  cover these. `TestScenarioBothSLAKinds` gives one pipeline a 10:00
+  alerted, and the failed date gets a reminder of it 15 minutes later.
+  `TestScenarioSLABreachRemindsAfterFailedRun` fails a date's only run before
+  its 08:00 breach: the 08:00 pass sends `SLA_BREACH`, the 08:10:30 pass a
+  reminder of it beside one of the `RETRY_EXHAUSTED`, and once a
+  `RERUN_REQUEST` succeeds the next pass deletes both problem rows. Not run:
+  a run whose trigger row is under the other schedule ID, an hourly date, a
+  `RUN#` row that does not read, failed marker, trigger or `RUN#` reads, a
+  relative SLA breach after a failed run and a rerun that fails after a
+  success. Unit tests cover these. `TestScenarioBothSLAKinds` gives one pipeline a 10:00
   deadline and a 2h `maxDuration` from a 06:00 arrival: its run still going,
   the passes at 07:31, 08:01, 09:30 and 10:00 send `RELATIVE_SLA_WARNING`,
   `RELATIVE_SLA_BREACH`, `SLA_WARNING` and `SLA_BREACH` in that order.
@@ -364,6 +369,14 @@ code path first and assert the exact values it produces.
   the grace and failures, a breaker row deleted with its cleared problem, the
   console steps of the Stopping Reminders guide and real SNS delivery. Unit
   tests cover all but the last two.
+- Part of the reminder rollover. `TestScenarioReminderRollover` gives a
+  critical pipeline an hourly cron whose runs never start: `T08` gets
+  `SCHEDULE_MISSED` and one reminder, the 09:00:30 pass after `T09`'s start-by
+  deletes the `T08` problem row with no reminder, `T09` gets its own
+  `SCHEDULE_MISSED`, and the 09:15:30 pass reminds of `T09` only. Not run: a
+  rollover across a day boundary, include dates, exclusions, DST, a schedule
+  change, a breaker row at the rollover and a problem raised late. Unit tests
+  cover these.
 - Part of `CONFIG_INVALID`. `TestScenarioBadConfigIsolated` writes rows
   with a bad pipeline ID, an unknown job type, an unknown time zone and no
   schedule (neither `schedule.cron` nor `schedule.include`), with a malformed

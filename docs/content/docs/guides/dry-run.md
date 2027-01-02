@@ -161,7 +161,7 @@ For a date that has started:
 - a failed job publishes `JOB_FAILED`, `JOB_CANCELLED` or `JOB_OUTCOME_UNKNOWN`, even if the date has a `DRY_RUN#` marker, and is retried within its [retry budgets](../../configuration/pipelines/#retry-budgets)
 - a `RERUN_REQUEST` starts a real run, after the usual checks
 - `SLA_WARNING`, `SLA_BREACH`, `RELATIVE_SLA_WARNING` and `RELATIVE_SLA_BREACH` are sent
-- its open problems keep reminding until they clear
+- its open problems keep reminding until they clear or the next run reaches its start-by
 - a trigger sensor write is late data, as for a live pipeline (`LATE_DATA_ARRIVAL` and a late-data rerun inside the watch window); it never takes a trigger lock
 - a post-run sensor write is checked against the post-run rules and the baseline (`POST_RUN_DRIFT` and a drift rerun, `POST_RUN_PASSED` or `POST_RUN_FAILED`), and the watchdog sends `POST_RUN_SENSOR_MISSING` when none arrives
 
